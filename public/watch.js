@@ -6,7 +6,9 @@
    Drift is measured per displayed frame: playback clock minus the frame's own timestamp. In sync that sits within a few
    tens of milliseconds either side of zero; a lagging picture shows up as a steady positive number. */
 function PlaybackWatch(video, opts) {
-  const o = { warmupMs: 10000, windowMs: 6000, minFrames: 100, dropRatio: 0.08, stallCount: 3, stallSpanMs: 30000, driftMs: 150, driftSamples: 24, settleMs: 1200, ...opts };
+  const o = { warmupMs: 10000, windowMs: 6000, minFrames: 100, dropRatio: 0.08, stallCount: 3, stallSpanMs: 30000, driftMs: 200, driftSamples: 24, settleMs: 1200, ...opts };
+  // diagnostics: who this watcher belongs to ({ key, kind }) is added to everything it logs
+  const dlog = (type, f = {}) => { if (typeof Diag !== 'undefined') Diag.log(type, { ...(o.diag ? o.diag() : {}), ...f }); };
   let startedAt = 0, last = null, stalls = [], strikes = 0, lastStrikeAt = 0, timer = null;
 
   const quality = () => {
@@ -26,6 +28,7 @@ function PlaybackWatch(video, opts) {
     if (Date.now() - lastStrikeAt > 5 * 60 * 1000) strikes = 0;
     strikes++; lastStrikeAt = Date.now();
     reset(false);
+    dlog('restart', { reason, strike: strikes });
     o.onBehind(reason, strikes);
   }
 
@@ -36,6 +39,7 @@ function PlaybackWatch(video, opts) {
     if (now.at - last.at >= o.windowMs) {
       const frames = now.total - last.total, dropped = now.dropped - last.dropped;
       last = now;
+      if (frames >= 50 && dropped / frames > 0.02) dlog('frames', { dropped, frames });
       if (frames >= o.minFrames && dropped / frames > o.dropRatio) return report('dropped');
     }
     stalls = stalls.filter((t) => Date.now() - t < o.stallSpanMs);
@@ -43,7 +47,7 @@ function PlaybackWatch(video, opts) {
   }
 
   // ---- picture vs clock drift: checked after every seek and every few seconds while playing ----
-  const drift = { samples: [], settleUntil: 0, strikes: 0, lastFixAt: 0 };
+  const drift = { samples: [], settleUntil: 0, strikes: 0, lastFixAt: 0, bad: 0 };
   const median = (a) => { const b = [...a].sort((x, y) => x - y); return b[b.length >> 1]; };
   function driftReset(settleMs) { drift.samples = []; drift.settleUntil = Date.now() + settleMs; }
   /** One evaluation of the drift samples; callable directly (the tests do). Returns the median drift in ms, or null if undecided. */
@@ -51,9 +55,13 @@ function PlaybackWatch(video, opts) {
     if (!o.onDrift || !healthy() || Date.now() < drift.settleUntil || drift.samples.length < o.driftSamples) return null;
     const m = median(drift.samples);
     drift.samples = drift.samples.slice(-Math.floor(o.driftSamples / 2));
-    if (m < o.driftMs) { if (Date.now() - drift.lastFixAt > 20000) drift.strikes = 0; return m; }   // in sync (and stayed that way): forget earlier fixes
+    if (m >= 100) dlog('drift', { ms: Math.round(m) });
+    if (m < o.driftMs) { drift.bad = 0; if (Date.now() - drift.lastFixAt > 20000) drift.strikes = 0; return m; }   // in sync (and stayed that way): forget earlier fixes
+    if (++drift.bad < 2) return m;                                 // act only on a lag seen in two checks in a row, never on one reading
+    drift.bad = 0;
     drift.strikes++; drift.lastFixAt = Date.now();
     driftReset(o.settleMs + 1500);                                  // give the fix time to take effect before judging again
+    dlog('drift.fix', { ms: Math.round(m), strike: drift.strikes });
     o.onDrift(m, drift.strikes);
     return m;
   }
@@ -72,6 +80,18 @@ function PlaybackWatch(video, opts) {
   video.addEventListener('playing', () => driftReset(o.settleMs));
   video.addEventListener('ratechange', () => driftReset(o.settleMs));          // fast playback through a lead-in isn't drift
 
+  // ---- stalls, for the diagnostics log: how long, and whether right after a skip or a (re)start ----
+  let stallAt = 0, lastSeekAt = 0, played = false;
+  const endStall = (extra) => {
+    if (!stallAt) return;
+    const ms = Date.now() - stallAt;
+    if (ms >= 300) dlog('stall', { start: stallAt, ms, afterSeek: stallAt - lastSeekAt < 4000, atStart: !played, pos: Math.round(video.currentTime), ...extra });
+    stallAt = 0;
+  };
+  video.addEventListener('waiting', () => { if (!stallAt) stallAt = Date.now(); });
+  video.addEventListener('playing', () => { endStall(); played = true; });
+  video.addEventListener('seeking', () => { lastSeekAt = Date.now(); });
+  video.addEventListener('emptied', () => { endStall({ closed: true }); played = false; });
   video.addEventListener('waiting', () => { if (video.currentTime > 0 && Date.now() - startedAt >= o.warmupMs) stalls.push(Date.now()); });
   timer = setInterval(() => { check(); driftCheck(); }, 2000);
   reset(true);

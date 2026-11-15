@@ -36,6 +36,7 @@ const DEFAULTS = {
   subtitles: true,
   calendarNba: true,           // show NBA games on the calendar
   animeAudio: 'sub',           // anime: sub (Japanese audio + subtitles) | dub (dubbed audio)
+  diagnostics: true,           // keep a diagnostics log (stalls, provider speed, background work) to send when something misbehaves
   autoplayNext: true,          // start the next episode automatically when one ends
   downloadDir: '',             // where downloads and recordings are saved ('' = ~/Videos/StreamSnap)
   themeColor: 'violet',        // see COLORS in public/app.js
@@ -72,7 +73,9 @@ function saveConfig(patch) {
 }
 
 const DATA_DEFAULTS = { library: [], progress: {}, watched: {}, pinned: [], liveFavorites: [], liveHiddenCats: [], skips: {} };
-function loadData() { return { ...DATA_DEFAULTS, ...readJson(dataFile, {}) }; }
-function saveData(data) { writeJson(dataFile, data); }
+// Timed: data.json grows with watch history, and reading or writing it holds up every stream for that long (logged when slow).
+const timed = (name, fn) => require('./diag').timeSync(name, fn, 15);
+function loadData() { return timed('read data.json', () => ({ ...DATA_DEFAULTS, ...readJson(dataFile, {}) })); }
+function saveData(data) { timed('write data.json', () => writeJson(dataFile, data)); }
 
 module.exports = { DEFAULTS, loadConfig, saveConfig, loadData, saveData, dir };

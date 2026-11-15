@@ -514,6 +514,34 @@ async function detail(type, id) {
 }
 
 // ---------- settings ----------
+/** Settings > Diagnostics: what the log saw in the last day, and the report to send when playback misbehaves. */
+function diagCard(check) {
+  const sum = h('div', { class: 'subtle', style: 'margin:6px 0 10px' }, 'Loading…');
+  const where = h('small', { class: 'subtle' });
+  api('/diagnostics').then((d) => {
+    const s = d.last24h;
+    where.textContent = `Log file: ${d.file}`;
+    sum.replaceChildren(h('div', {}, `Last 24 hours: ${s.stalls.count} stall${s.stalls.count === 1 ? '' : 's'} (${s.stalls.seconds} s)` + (s.stalls.afterSkips ? `, plus ${s.stalls.afterSkips} short wait${s.stalls.afterSkips === 1 ? '' : 's'} after skipping` : '') + (s.provider.medianKbps ? ` · provider delivered a median ${(s.provider.medianKbps / 1000).toFixed(1)} Mbit/s` : '')),
+      h('ul', { class: 'diag-findings' }, s.findings.map((f) => h('li', {}, f))));
+  }).catch(() => { sum.textContent = 'Couldn’t read the log.'; });
+  const save = async () => {
+    try {
+      const r = await fetch('/api/diagnostics/report?days=7');
+      if (!r.ok) throw new Error('The report couldn’t be made.');
+      const blob = new Blob([JSON.stringify(await r.json(), null, 1)], { type: 'application/json' });
+      const a = h('a', { href: URL.createObjectURL(blob), download: `streamsnap-diagnostics-${new Date().toISOString().slice(0, 10)}.json` });
+      document.body.append(a); a.click(); a.remove();
+      toast('Report saved. Send that file back to have the buffering looked at.');
+    } catch (e) { toast(e.message); }
+  };
+  const clear = async () => { await api('/diagnostics/clear', {}).catch(() => {}); toast('Diagnostics log cleared'); sum.textContent = 'Nothing recorded yet.'; };
+  return h('div', { class: 'card2' }, h('h2', {}, 'Diagnostics'),
+    check('diagnostics', 'Keep a diagnostics log', 'Records stalls, how fast your provider delivers, and what the app was doing at the time. No web addresses, keys or passwords are recorded.'),
+    sum,
+    h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn', onclick: save }, 'Save diagnostics report'), h('button', { type: 'button', class: 'btn ghost', onclick: clear }, 'Clear log')),
+    where);
+}
+
 async function settings() {
   const [cfg, info] = await Promise.all([api('/config'), api('/info')]);
   const f = h('form', { class: 'settings' });
@@ -594,6 +622,7 @@ async function settings() {
       field('Anime audio', select('animeAudio', { sub: 'Subbed: Japanese audio with subtitles', dub: 'Dubbed: audio in my language' }), 'What Play starts with for anime. You can switch while watching.'),
       check('autoplayNext', 'Autoplay next episode', 'When an episode ends, the next one starts after a short countdown. You can cancel it.'),
       check('subtitles', 'Fetch captions in my language', 'Captions are always off until you turn them on in the player.')),
+    diagCard(check),
     h('div', { class: 'card2' }, h('h2', {}, 'Playback'),
       field('Player', select('player', { browser: 'Built-in player (quality switching, captions, next episode)', auto: 'External: mpv → VLC', mpv: 'External: mpv', vlc: 'External: VLC' }),
         `Detected: ${[p.mpv && 'mpv', p.vlc && 'VLC', p.ffmpeg && 'ffmpeg'].filter(Boolean).join(', ') || 'nothing'}.` + (p.ffmpeg ? '' : ' Install ffmpeg (sudo apt install ffmpeg) so the built-in player can convert unsupported audio/video formats.'))),

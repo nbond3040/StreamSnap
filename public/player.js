@@ -46,6 +46,7 @@ const Player = (() => {
     info = await api('/probe?ref=' + s.ref + alParam()).catch(() => ({ mode: 'direct' }));
     if (my !== token) return;
     adoptEmbeddedSubs(s);
+    Diag.log('play', { key: `vod:${s.ref}`, title: String(ctx.title || '').slice(0, 80), episode: ctx.subtitleLine ? String(ctx.subtitleLine).slice(0, 60) : undefined, res: s.resolution, mode: info.mode === 'compat' || (audioDelay !== 0 && info.ffmpeg) ? 'compat' : 'direct', video: info.video || '', audio: info.audio || '', copy: !!info.copyVideo, sizeMB: s.size ? Math.round(s.size / 1e6) : null, mins: info.duration ? Math.round(info.duration / 60) : null, at: Math.round(at || 0), anime: ctx.anime ? ctx.anime.kind : undefined });
     duration = info.duration || 0;
     segs = info.segments || {};
     mode = info.mode === 'compat' || (audioDelay !== 0 && info.ffmpeg) ? 'compat' : 'direct';
@@ -73,7 +74,12 @@ const Player = (() => {
         if (k && Number.isFinite(k.start)) start = k.start;
       }
       offset = start;
-      if (play && at - start > 0.7 && at - start < 30) { pendingSeek = at - start; video.defaultPlaybackRate = 8; watchLeadIn(); }
+      // the lead-in plays at up to 8x, which needs the file 8x faster than normal: only as fast as a ~30 Mbit/s link allows for this
+      // file's bitrate, and not at all for heavy files (a 4K stream at 8x would stall); then it simply starts at the keyframe
+      const kbps = stream.size && info.duration ? (stream.size * 8) / info.duration / 1000 : 0;
+      const rate = kbps ? Math.min(8, Math.floor(30000 / kbps)) : 4;
+      if (play && at - start > 0.7 && at - start < 12 && rate >= 2) { pendingSeek = at - start; video.defaultPlaybackRate = rate; watchLeadIn(); }
+      Diag.log('seek.open', { key: `vod:${stream.ref}`, at: Math.round(at), start: Math.round(start * 10) / 10, leadIn: Math.round((at - start) * 10) / 10, rate: pendingSeek ? rate : 1, kbps: Math.round(kbps) || null });
       video.src = `/api/compat/${stream.ref}?t=${start}&a=${audioDelay / 1000}${alParam()}` + (maxH < 1080 ? `&q=${maxH}` : '');
     } else {
       offset = 0; video.src = `/api/stream/${stream.ref}`;
@@ -130,6 +136,7 @@ const Player = (() => {
     }
     // Find out why before giving up: a stale link is fixed by asking the provider again, and anything else gets a real reason.
     const check = await api('/stream-check?ref=' + bad.ref).catch(() => null);
+    Diag.log('play.error', { key: `vod:${bad.ref}`, code: video.error ? video.error.code : null, mode, ok: check ? !!check.ok : null, reason: check && check.reason ? String(check.reason).slice(0, 160) : undefined });
     if (my !== token || stream !== bad) return;
     if (check && check.ok && retriedFresh !== bad.ref) { retriedFresh = bad.ref; fellBack = false; setSource(cur(), true); return; }
     const actions = [h('button', { class: 'btn', onclick: () => { retriedFresh = null; load(bad, cur(), true); } }, 'Try again')];
@@ -172,7 +179,7 @@ const Player = (() => {
     warn.replaceChildren(h('span', {}, msg), ...actions, h('button', { class: 'btn ghost sm', onclick: () => (warn.hidden = true) }, 'Dismiss'));
     warn.hidden = false;
   }
-  const watch = PlaybackWatch(video, { onBehind: (reason, n) => {
+  const watch = PlaybackWatch(video, { diag: () => ({ key: stream ? `vod:${stream.ref}` : '', kind: 'vod' }), onBehind: (reason, n) => {
     if (root.hidden || !ctx || !stream) return;
     if (n === 1) { toast('Playback was falling behind, so the stream was restarted.'); const t = cur(), paused = video.paused; load(stream, t, !paused); return; }
     const lower = ctx.picks[ctx.picks.findIndex((x) => x === pick) + 1];
@@ -181,7 +188,9 @@ const Player = (() => {
   }, onDrift: (ms, n) => {
     // the picture is lagging the clock (typically right after a skip): flush the decoder, then restart the stream here, then suggest a lighter quality
     if (root.hidden || !ctx || !stream || video.paused) return;
-    if (n === 1) { const t = video.currentTime; video.currentTime = Math.max(0, t - 0.05); return; }
+    // a converted stream can't be seeked inside the browser (a seek there jumps back to where the stream began), so only a direct one
+    // gets the gentle flush; either way a stream is restarted only if the lag is still there after that
+    if (n === 1) { if (mode === 'direct') { const t = video.currentTime; video.currentTime = Math.max(0, t - 0.05); } return; }
     if (n === 2) { toast('Re-syncing picture and sound…'); load(stream, cur(), true); return; }
     const lower = ctx.picks[ctx.picks.findIndex((x) => x === pick) + 1];
     showWarn(`The picture keeps falling ${Math.round(ms)} ms behind the sound at ${resLabel(pick.resolution)}; your computer may be struggling with it.`,
@@ -193,6 +202,7 @@ const Player = (() => {
   function toggle() { video.paused ? video.play().catch(() => {}) : video.pause(); }
   function seekTo(t) {
     t = Math.min(Math.max(0, t), Math.max(0, total() - 1));
+    Diag.log('seek', { key: stream ? `vod:${stream.ref}` : '', from: Math.round(cur()), to: Math.round(t), mode });
     if (mode === 'compat') setSource(t, true);          // a converted stream can't be seeked inside the browser: re-open it there
     else video.currentTime = t;
   }
@@ -291,6 +301,7 @@ const Player = (() => {
     if (!p || p === pick) return;
     const t = cur(), wasPaused = video.paused;
     pick = p; updateQuality();
+    Diag.log('quality', { to: res, at: Math.round(t) });
     load(p.stream, t, !wasPaused).then(() => { if (wasPaused) video.pause(); });
     toast(`Switched to ${resLabel(res)}`);
   }
@@ -371,13 +382,18 @@ const Player = (() => {
     const t = subTracks[i];
     if (t && !t.cues) {
       if (t.sub.url) toast('Reading the subtitles from the file…');
-      try {
-        const r = await fetch(t.sub.url || `/api/sub/${t.sub.ref}.vtt`);
-        if (!r.ok) throw new Error('subtitle request failed');
-        t.cues = parseVtt(await r.text());
-      } catch { t.cues = []; toast('Couldn’t load captions'); }
-      shiftCues();
+      await loadCues(t);
     }
+  }
+  /** Fetch a track's cues. Subtitles read from inside the file arrive in stages: keep collecting while the track is on. */
+  async function loadCues(t) {
+    try {
+      const r = await fetch(t.sub.url || `/api/sub/${t.sub.ref}.vtt`);
+      if (!r.ok) throw new Error('subtitle request failed');
+      t.cues = parseVtt(await r.text());
+      if (r.headers.get('x-complete') === '0') setTimeout(() => { if (subTracks.includes(t) && subTracks[activeSub] === t) loadCues(t); }, 20000);
+    } catch { if (!t.cues) { t.cues = []; toast('Couldn’t load captions'); } }
+    shiftCues();
   }
   /** Cue times are absolute; in compatibility mode the video restarts at `offset`, so re-add shifted cues. */
   function shiftCues() {

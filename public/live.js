@@ -309,6 +309,8 @@ const Live = (() => {
     $('#lpNow').textContent = '';
     setFavIcon();
     status('spin', `Tuning to ${disp(current)}…`);
+    Diag.log('tune', { key: `live:${current.id}`, name: String(disp(current)).slice(0, 80), q: liveMaxH, refresh: !!ch });
+    warnIfRecording();
     video.src = `/api/live/stream/${current.id}?t=${Date.now()}` + (liveMaxH < 1080 ? `&q=${liveMaxH}` : ''); // fresh connection every time, so a refresh really restarts it   // switching src drops the old request, which stops the old ffmpeg
     video.play().catch(() => {});
     watchdog(35000);
@@ -317,6 +319,17 @@ const Live = (() => {
     info(); wake(true);
   }
 
+  // a recording uses its own connection to the provider: on a one-connection plan, watching while recording will buffer or fail
+  let recWarned = 0;
+  function warnIfRecording() {
+    if (Date.now() - recWarned < 10 * 60 * 1000) return;
+    api('/dvr/active').then((r) => {
+      if (!r.recording) return;
+      recWarned = Date.now();
+      Diag.log('live.whileRecording', { recordings: r.recording });
+      toast(`A recording is running and uses its own connection to your provider${r.maxConnections === 1 ? ', and your plan allows only one' : ''}. Live TV may buffer until it ends.`);
+    }).catch(() => {});
+  }
   function info() {
     const list = (epg.get(current.id) || {}).list, now = nowOf(list), next = nextOf(list);
     $('#lpNow').textContent = now ? now.title : '';
@@ -492,7 +505,7 @@ const Live = (() => {
   }
   // playback health: restart the channel once on its own, then explain and offer the options
   const warn = $('#lpWarn');
-  const watch = PlaybackWatch(video, { onBehind: (reason, n) => {
+  const watch = PlaybackWatch(video, { diag: () => ({ key: current ? `live:${current.id}` : '', kind: 'live' }), onBehind: (reason, n) => {
     if ($('#livePlayer').hidden || !current) return;
     if (n === 1) { toast('Picture was falling behind, so the channel was restarted.'); tune(true, current); return; }
     warn.replaceChildren(h('span', {}, `This channel keeps ${reason === 'dropped' ? 'dropping frames' : 'stalling'}; your computer may be struggling with it.`),
@@ -502,7 +515,8 @@ const Live = (() => {
     warn.hidden = false;
   }, onDrift: (ms, n) => {
     if ($('#livePlayer').hidden || !current || video.paused) return;
-    if (n === 1) { toast('Re-syncing picture and sound…'); tune(true, current); return; }
+    // live: never restart a channel on its own for this (a restart is a re-buffer); say so once it's confirmed, and offer Refresh
+    if (n < 2) return;
     warn.replaceChildren(h('span', {}, `The picture keeps falling ${Math.round(ms)} ms behind the sound; your computer may be struggling with it.`),
       h('button', { class: 'btn sm', onclick: () => { warn.hidden = true; refresh(); } }, 'Refresh'),
       h('button', { class: 'btn ghost sm', onclick: () => (warn.hidden = true) }, 'Dismiss'));

@@ -2,6 +2,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const crypto = require('crypto');
 const { Readable } = require('stream');
 const { spawn, execFile } = require('child_process');
@@ -30,12 +31,18 @@ const kitsu = require('./lib/kitsu');
 const animeaudio = require('./lib/animeaudio');
 const anime = require('./lib/anime');
 const franchise = require('./lib/franchise');
+const diag = require('./lib/diag');
 const TITLE_ID = /^(tt\d+|kitsu:\d+)$/;                          // a movie, show or anime: IMDb or Kitsu id
 const EPISODE_ID = /^(tt\d+(:\d+:\d+)?|kitsu:\d+(:\d+)?)$/;   // ...or one of its episodes
 const langName = (tag) => { const k = String(tag || '').toLowerCase(); return (Object.values(LANGS).find((l) => l.iso3 === k) || LANGS[k] || {}).name || ''; };
 const metaFor = (type, id) => (anime.isKitsuId(id) ? kitsu.meta(id) : cinemeta.meta(type, id));
 const personCache = new Map();   // name -> { at, out }
 const resolved = new Map();     // ref -> { url, at }
+/** Keep a map from growing without end: newest entries last, oldest dropped past `max` (these used to grow for as long as the app ran). */
+function remember(map, key, value, max) {
+  map.delete(key); map.set(key, value);
+  while (map.size > max) map.delete(map.keys().next().value);
+}
 
 class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 
@@ -44,8 +51,9 @@ async function resolveFinal(ref, { fresh = false } = {}) {
   if (hit && Date.now() - hit.at < 15 * 60 * 1000) return hit.url;
   const s = streamsByRef.get(ref);
   if (!s) throw new HttpError(404, 'Stream expired, reload the stream list.');
+  remember(streamsByRef, ref, s, 6000);   // in use: keep it
   const url = await resolveDirect(s.url);
-  resolved.set(ref, { url, at: Date.now() });
+  remember(resolved, ref, { url, at: Date.now() }, 2000);
   return url;
 }
 
@@ -75,6 +83,11 @@ async function checkedUrl(ref) {
 }
 
 async function resolveDirect(url, attempts = 3) {
+  const t0 = Date.now();
+  try { const out = await resolveDirectInner(url, attempts); diag.log('resolve', { ms: Date.now() - t0, ok: true }); return out; }
+  catch (e) { diag.log('resolve', { ms: Date.now() - t0, ok: false, reason: String(e.message).slice(0, 160) }); throw e; }
+}
+async function resolveDirectInner(url, attempts) {
   let last = 'Real-Debrid didn’t answer';
   for (let i = 0; i < attempts; i++) {
     if (i) await sleep(500 * 2 ** (i - 1));
@@ -232,7 +245,7 @@ async function ffmpegInfo(url) {
 
 /** Ask ffprobe what's inside the file so we know whether Chromium can play it directly. */
 async function probe(ref, lang) {
-  if (!probes.has(ref)) probes.set(ref, rawProbe(ref));
+  if (!probes.has(ref)) remember(probes, ref, rawProbe(ref), 800);
   const raw = await probes.get(ref);
   const cfg = config.loadConfig();
   const idx = nativeAudioIndex(raw.audioTracks, lang || cfg.nativeLanguage);   // `lang`: anime asks for Japanese (sub) or the dub language
@@ -262,7 +275,9 @@ async function rawProbe(ref) {
     const stream = streamsByRef.get(ref), remembered = probecache.get(stream);
     if (remembered) return { ...info, ...remembered, ffmpeg: info.ffmpeg };          // seen this exact release before: no network at all
     const url = await resolveFinal(ref);
+    const tp = Date.now();
     const found = avail.ffprobe ? await ffprobeInfo(url) : await ffmpegInfo(url);
+    diag.log('probe', { ref, ms: Date.now() - tp, ok: !!found, file: (stream && stream.filename || '').slice(0, 120) });
     if (found) { Object.assign(info, found, { probed: true }); probecache.set(stream, { ...found, probed: true }); }
   }
   return info;
@@ -299,9 +314,11 @@ async function keyframeBefore(ref, t) {
   const key = `${ref}|${Math.round(t * 10)}`;
   if (keyframeCache.has(key)) return keyframeCache.get(key);
   const url = await checkedUrl(ref);
+  const tk = Date.now();
   const { stdout } = await run('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-read_intervals', `${t}%+#1`, '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', url]);
   const k = parseFloat(String(stdout).split('\n')[0]);
   const out = Number.isFinite(k) && k <= t + 0.05 && t - k < 60 ? k : null;
+  diag.log('keyframe', { ref, t: Math.round(t), start: out, ms: Date.now() - tk });
   if (out != null) { keyframeCache.set(key, out); if (keyframeCache.size > 300) keyframeCache.delete(keyframeCache.keys().next().value); }
   return out;
 }
@@ -311,8 +328,10 @@ async function compatStream(req, res, ref, t, delay = 0, maxH = 1080, lang) {
   const url = await checkedUrl(ref);
   const info = await probe(ref, lang);
   const { copyVideo, args } = compatArgs(url, info, { t, delay, maxH });
+  const t0 = Date.now();
   const ff = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
-  const entry = health.track(`vod:${ref}`, { kind: 'vod', mode: copyVideo ? 'copy' : 'transcode' });
+  ff.stdout.once('data', () => diag.log('compat.firstbyte', { ref, t: Math.round(t), ms: Date.now() - t0, copy: copyVideo, maxH }));
+  const entry = health.track(`vod:${ref}`, { kind: 'vod', mode: copyVideo ? 'copy' : 'transcode', label: (streamsByRef.get(ref) || {}).filename || '' });
   health.watchFfmpeg(entry, ff);
   res.writeHead(200, { 'content-type': 'video/mp4', 'cache-control': 'no-store' });
   ff.stdout.pipe(res);
@@ -344,7 +363,7 @@ async function animeStreamList(cfg, ids) {
 async function animeStreams(cfg, id, wanted) {
   const t0 = Date.now();
   const all = await animeStreamList(cfg, /^kitsu:\d+$/.test(id) ? [id, `${id}:1`] : [id]);
-  for (const s of all) streamsByRef.set(s.ref, s);
+  for (const s of all) remember(streamsByRef, s.ref, s, 6000);
   const by = {};
   for (const kind of ['sub', 'dub']) {
     const sel = selectStreams(anime.forKind(all, kind), cfg, { ...rankOpts('series'), ignoreLanguage: true });   // anime audio isn't about the native-language flag
@@ -361,31 +380,68 @@ async function animeStreams(cfg, id, wanted) {
   };
 }
 
-// Embedded text subtitles (anime releases carry theirs inside the file) extracted to WebVTT. It has to read the whole file, so it runs
-// once per file, in the background, and the result is kept.
-const embeddedSubs = new Map();   // "ref:n" -> Promise<string>
-function embeddedVtt(ref, n) {
+// Embedded text subtitles (anime releases carry theirs inside the file) extracted to WebVTT. That means reading the whole file, which
+// used to happen as fast as the connection allowed, right beside the video, competing with it. Now it reads at a limited multiple of
+// the video's own rate (so the video keeps most of the line), and the subtitles found so far are served while it carries on.
+const embeddedSubs = new Map();   // "ref:n" -> { text, done, error, waiters }
+let readrateOk = null;
+async function supportsReadrate() {
+  if (readrateOk == null) { const { stdout } = await run('ffmpeg', ['-hide_banner', '-h', 'full']); readrateOk = /-readrate\b/.test(String(stdout || '')); }
+  return readrateOk;
+}
+function embeddedJob(ref, n) {
   const key = `${ref}:${n}`;
   if (embeddedSubs.has(key)) return embeddedSubs.get(key);
-  const job = (async () => {
-    const url = await checkedUrl(ref);
-    return new Promise((resolve, reject) => {
-      const ff = spawn('ffmpeg', ['-v', 'error', '-nostdin', '-i', url, '-map', `0:s:${n}`, '-f', 'webvtt', 'pipe:1'], { stdio: ['ignore', 'pipe', 'ignore'] });
-      const chunks = []; let size = 0;
-      const timer = setTimeout(() => { ff.kill('SIGKILL'); reject(new Error('Extracting the subtitles took too long.')); }, 5 * 60 * 1000);
-      ff.stdout.on('data', (c) => { size += c.length; if (size > 25e6) ff.kill('SIGKILL'); else chunks.push(c); });
-      ff.on('error', (e) => { clearTimeout(timer); reject(e); });
-      ff.on('close', (code) => {
-        clearTimeout(timer);
-        const text = Buffer.concat(chunks).toString('utf8');
-        if (code === 0 && text.startsWith('WEBVTT')) resolve(text); else reject(new Error('Couldn’t read the subtitles in this file.'));
-      });
-    });
-  })();
+  const job = { text: '', done: false, error: null, waiters: [] };
+  const wake = () => { const w = job.waiters; job.waiters = []; w.forEach((f) => f()); };
   embeddedSubs.set(key, job);
-  job.catch(() => embeddedSubs.delete(key));
   while (embeddedSubs.size > 30) embeddedSubs.delete(embeddedSubs.keys().next().value);
+  (async () => {
+    const url = await checkedUrl(ref);
+    const raw = probes.has(ref) ? await probes.get(ref).catch(() => null) : null, st = streamsByRef.get(ref) || {};
+    const kbps = raw && raw.duration && st.size ? (st.size * 8) / raw.duration / 1000 : 0;
+    // ~25 Mbit/s for the subtitle read at most, never slower than 2x the video (or a long episode would take forever)
+    const rate = kbps ? Math.max(2, Math.min(20, Math.round(25000 / kbps))) : 6;
+    const limit = (await supportsReadrate()) ? ['-readrate', String(rate)] : [];
+    const done = diag.begin('subtitle-extract', { ref, rate: limit.length ? rate : null });
+    const ff = spawn('ffmpeg', ['-v', 'error', '-nostdin', ...limit, '-i', url, '-map', `0:s:${n}`, '-flush_packets', '1', '-f', 'webvtt', 'pipe:1'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    let size = 0;
+    const timer = setTimeout(() => ff.kill('SIGKILL'), 30 * 60 * 1000);
+    ff.stdout.setEncoding('utf8');
+    ff.stdout.on('data', (c) => { size += c.length; if (size > 25e6) { ff.kill('SIGKILL'); return; } job.text += c; wake(); });
+    ff.on('error', (e) => { clearTimeout(timer); job.error = e.message; job.done = true; done({ ok: false }); wake(); });
+    ff.on('close', (code) => {
+      clearTimeout(timer);
+      job.done = true;
+      if (code !== 0 && !job.text.startsWith('WEBVTT')) job.error = 'Couldn’t read the subtitles in this file.';
+      done({ ok: !job.error, kb: Math.round(size / 1024) });
+      wake();
+      if (job.error) embeddedSubs.delete(key);
+    });
+  })().catch((e) => { job.error = e.message; job.done = true; embeddedSubs.delete(key); wake(); });
   return job;
+}
+/** What has been extracted so far (waiting a little for the first cues), and whether that's all of it. */
+async function embeddedVtt(ref, n) {
+  const job = embeddedJob(ref, n);
+  const deadline = Date.now() + 15000;
+  while (!job.done && !/-->/.test(job.text) && Date.now() < deadline) await new Promise((r) => { job.waiters.push(r); setTimeout(r, 1000); });
+  if (job.error && !job.text) throw new Error(job.error);
+  return { text: job.text.startsWith('WEBVTT') ? job.text : 'WEBVTT\n\n', complete: job.done };
+}
+
+let ffmpegVersion = null;
+async function diagEnvironment() {
+  if (ffmpegVersion == null) { const { stdout } = await run('ffmpeg', ['-hide_banner', '-version']); ffmpegVersion = String(stdout || '').split('\n')[0].slice(0, 120) || 'not installed'; }
+  const cfg = config.loadConfig();
+  let version = '';
+  try { version = require('../package.json').version; } catch { /* unknown */ }
+  return {
+    app: version, node: process.versions.node, electron: process.versions.electron || null, chrome: process.versions.chrome || null,
+    os: `${os.type()} ${os.release()} ${os.arch()}`, cpus: os.cpus().length, cpuModel: (os.cpus()[0] || {}).model, ramGB: Math.round(os.totalmem() / 1e9), ffmpeg: ffmpegVersion,
+    players: player.available(), throughputKbps: Math.round(health.throughput()) || null,
+    settings: { player: cfg.player, preferredResolution: cfg.preferredResolution, resolutions: cfg.resolutions, verifyAudio: cfg.verifyAudio, allowUncached: cfg.allowUncached, hdrPolicy: cfg.hdrPolicy, liveTv: !!cfg.xtreamUrl, animeAudio: cfg.animeAudio, customTorrentio: !!cfg.torrentioUrl },
+  };
 }
 
 let guarded = false;
@@ -512,7 +568,7 @@ function createServer(port) {
       let all;
       try { all = await torrentio.fetchStreams(cfg, type, id); } catch (e) { throw new HttpError(502, e.message); }
       const tFetch = Date.now() - t0;
-      for (const s of all) streamsByRef.set(s.ref, s);
+      for (const s of all) remember(streamsByRef, s.ref, s, 6000);
       let { picks, hidden } = selectStreams(all, cfg, rankOpts(type));
       const t1 = Date.now();
       let verified = await verifyAudio(picks, cfg, hidden);
@@ -523,6 +579,7 @@ function createServer(port) {
         const any = selectStreams(all, cfg, { ...rankOpts(type), ignoreLanguage: true });
         if (any.picks.length) { verified = any.picks; hidden = { ...any.hidden, language: 0 }; languageFallback = true; }
       }
+      diag.log('streams', { id, fetchMs: tFetch, verifyMs: tVerify, total: all.length });
       return {
         timings: { fetchMs: tFetch, verifyMs: tVerify, totalMs: Date.now() - t0 },
         languageFallback,
@@ -712,6 +769,28 @@ function createServer(port) {
       }
       return { game, streams: streams.slice(0, 8), hasLive: !!cfg.xtreamUrl, ends: game.start + nba.GAME_MS };
     },
+    // ---- Diagnostics ----
+    // Events from the player (stalls, skips, re-syncs...). Each stall gets what the server knew at the time attached to it.
+    async 'POST /api/diag'(req) {
+      const b = await readBody(req);
+      for (const e of (Array.isArray(b.events) ? b.events : []).slice(0, 300)) {
+        if (!e || typeof e.type !== 'string' || !/^[a-z][\w.-]{0,39}$/.test(e.type)) continue;
+        const f = {};
+        for (const [k, v] of Object.entries(e)) if (k !== 'type' && k !== 't' && /^[a-zA-Z]\w{0,23}$/.test(k) && (typeof v === 'number' || typeof v === 'boolean' || (typeof v === 'string' && v.length <= 200) || v === null)) f[k] = v;
+        if (e.type === 'stall' && Number.isFinite(f.start)) Object.assign(f, diag.context(typeof f.key === 'string' ? f.key : '', f.start, f.start + (f.ms || 0)));
+        diag.log(e.type, { src: 'player', ...f });
+      }
+      return { ok: true };
+    },
+    async 'GET /api/diagnostics'() {
+      const r = diag.summarize(diag.report({ days: 1 }).events, Date.now() - 86400000);
+      return { enabled: diag.enabled(), file: diag.file(), last24h: r };
+    },
+    async 'GET /api/diagnostics/report'(req, q) {
+      const days = Math.min(30, Math.max(1, Number(q.get('days')) || 7));
+      return diag.report({ days, environment: await diagEnvironment() });
+    },
+    async 'POST /api/diagnostics/clear'() { diag.clear(); return { ok: true }; },
     // ---- Downloads and DVR ----
     async 'GET /api/offline'() { return offline.list(); },
     async 'POST /api/offline/download'(req) {
@@ -732,7 +811,7 @@ function createServer(port) {
       const ref = crypto.createHash('sha1').update('offline:' + j.id + ':' + path.basename(j.file)).digest('hex').slice(0, 20);
       const isRec = !!j.channelId;
       const st = { ref, url: `http://${req.headers.host}/api/file/${j.id}`, name: j.title, filename: path.basename(j.file), resolution: isRec ? 'Recording' : j.resolution, size: j.bytes || j.total || 0, seeders: 0, provider: 'Offline', languageLine: '', cached: true, hdr: false, source: '', codec: '', forceCompat: isRec };
-      streamsByRef.set(ref, st);
+      remember(streamsByRef, ref, st, 6000);
       resolved.delete(ref);
       return { stream: publicStream(st), meta: j.meta || {}, title: j.title, subtitle: j.subtitle || '', recording: isRec, id: j.id };
     },
@@ -750,6 +829,7 @@ function createServer(port) {
       }
       catch (e) { throw new HttpError(e.status || 400, e.message); }
     },
+    async 'GET /api/dvr/active'() { return { recording: [...offline.active.values()].filter((a) => a.kind === 'rec').length }; },
     async 'POST /api/dvr/stop'(req) { offline.stopRecording(String((await readBody(req)).id)); return { ok: true }; },
     async 'GET /api/library'() {
       const data = config.loadData();
@@ -806,6 +886,10 @@ function createServer(port) {
     },
   };
 
+  diag.start(() => health.active() > 0);
+  diag.log('app.start', { port, pid: process.pid });
+  const sampler = setInterval(() => health.sample(), 5000);
+  if (sampler.unref) sampler.unref();
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
     try {
@@ -827,8 +911,8 @@ function createServer(port) {
       if ((m = /^\/api\/compat\/([0-9a-f]{20})$/.exec(url.pathname)) && req.method === 'GET') return await compatStream(req, res, m[1], parseFloat(url.searchParams.get('t')) || 0, parseFloat(url.searchParams.get('a')) || 0, [1080, 720, 480].includes(Number(url.searchParams.get('q'))) ? Number(url.searchParams.get('q')) : 1080, /^[a-z]{2,3}$/.test(url.searchParams.get('al') || '') ? url.searchParams.get('al') : undefined);
       if ((m = /^\/api\/embsub\/([0-9a-f]{20})\/(\d{1,2})\.vtt$/.exec(url.pathname)) && req.method === 'GET') {
         let vtt; try { vtt = await embeddedVtt(m[1], Number(m[2])); } catch (e) { throw new HttpError(502, e.message); }
-        res.writeHead(200, { 'content-type': 'text/vtt; charset=utf-8', 'cache-control': 'no-store' });
-        return res.end(vtt);
+        res.writeHead(200, { 'content-type': 'text/vtt; charset=utf-8', 'cache-control': 'no-store', 'x-complete': vtt.complete ? '1' : '0' });
+        return res.end(vtt.text);
       }
       if ((m = /^\/api\/sub\/([0-9a-f]{20})\.vtt$/.exec(url.pathname)) && req.method === 'GET') {
         const vtt = await subtitles.fetchVtt(m[1]);
@@ -858,7 +942,7 @@ function createServer(port) {
     } catch { /* try again next tick */ }
   }, 4000);
   timer.unref();
-  server.on('close', () => clearInterval(timer));
+  server.on('close', () => { clearInterval(timer); clearInterval(sampler); });
   return server;
 }
 
@@ -880,6 +964,7 @@ async function proxyStream(req, res, ref) {
   let up = await fetch(url, { headers, signal: ac.signal });
   if (bad(up)) {   // the link we remembered has gone stale (or never was one): ask for a fresh one once before giving up
     up.body && up.body.cancel().catch(() => {});
+    diag.log('proxy.stale', { ref, status: up.status });
     resolved.delete(ref);
     url = await resolveFinal(ref, { fresh: true });
     up = await fetch(url, { headers, signal: ac.signal });
@@ -897,7 +982,7 @@ async function proxyStream(req, res, ref) {
   if (!e) {
     const total = Number((/\/(\d+)$/.exec(out['content-range'] || '') || [])[1]) || Number(out['content-length']) || 0;
     const raw = probes.has(ref) ? await probes.get(ref).catch(() => null) : null;
-    e = health.track(key, { kind: 'vod', mode: 'direct', needKbps: raw && raw.duration && total ? (total * 8) / raw.duration / 1000 : 0 });
+    e = health.track(key, { kind: 'vod', mode: 'direct', label: (streamsByRef.get(ref) || {}).filename || '', needKbps: raw && raw.duration && total ? (total * 8) / raw.duration / 1000 : 0 });
     e.refs = 0;
   }
   e.refs++;

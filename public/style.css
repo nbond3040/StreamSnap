@@ -548,3 +548,5 @@ a.season.on { background:var(--accent); border-color:var(--accent); color:#fff; 
 .extras { display:grid; gap:4px; margin-top:8px; }
 a.extra { display:flex; justify-content:space-between; gap:12px; padding:8px 12px; border-radius:8px; color:var(--fg2); text-decoration:none; } a.extra:hover { background:var(--s2); color:var(--fg); }
 a.extra.on { background:var(--s3); color:var(--fg); } a.extra small { color:var(--dim); white-space:nowrap; }
+
+.diag-findings { margin:6px 0 0; padding-left:20px; color:var(--fg2); } .diag-findings li { margin:3px 0; }

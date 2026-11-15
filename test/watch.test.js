@@ -18,7 +18,10 @@ test('a picture lagging the clock is reported, with the strike count rising each
   const v = fakeVideo(), calls = [], w = make(v, calls);
   v.frame(300, 8); open(w);
   assert.equal(Math.round(w.driftCheck()), 300);
+  assert.deepEqual(calls, []);                                   // one reading is never enough to act on
+  v.frame(300, 8); open(w); w.driftCheck();
   assert.deepEqual(calls, [[300, 1]]);
+  v.frame(320, 8); open(w); w.driftCheck();
   v.frame(320, 8); open(w); w.driftCheck();
   assert.deepEqual(calls.map((c) => c[1]), [1, 2]);          // still behind after the first fix: escalate
   w.stop();
@@ -28,6 +31,7 @@ test('a picture in sync is left alone, and earlier strikes are forgotten once it
   const v = fakeVideo(), calls = [], w = make(v, calls);
   v.frame(-12, 8); open(w); w.driftCheck();
   assert.deepEqual(calls, []);
+  v.frame(400, 8); open(w); w.driftCheck();
   v.frame(400, 8); open(w); w.driftCheck();
   assert.equal(w._drift.strikes, 1);
   w._drift.lastFixAt -= 30000;                                 // calm for a long stretch...

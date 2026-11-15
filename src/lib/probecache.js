@@ -16,8 +16,7 @@ function load() {
   return map;
 }
 function save() {
-  clearTimeout(timer);
-  timer = setTimeout(() => {
+  require('./idle').whenIdle('probe-cache', () => {
     try {
       fs.mkdirSync(config.dir, { recursive: true, mode: 0o700 });
       const tmp = file() + '.tmp';
@@ -25,7 +24,6 @@ function save() {
       fs.renameSync(tmp, file());
     } catch { /* a read-only home is fine: we just won't remember */ }
   }, 2000);
-  if (timer.unref) timer.unref();
 }
 
 /** A release is identified by its file name and size, which are stable across sessions (unlike the signed URL). */

@@ -4,6 +4,7 @@
 //  - transcode streams are limited by whichever is slower: the provider or the CPU running ffmpeg
 const fs = require('fs');
 const os = require('os');
+const diag = require('./diag');
 
 const streams = new Map();            // key -> entry, for streams that are running right now
 const TICK = 100;                     // Linux clock ticks per second (USER_HZ)
@@ -18,9 +19,10 @@ function cpuTicks(pid) {
 }
 
 /** Start tracking a stream. mode: 'copy' | 'transcode' | 'direct'. */
-function track(key, { kind, mode, needKbps = 0 }) {
-  const e = { key, kind, mode, needKbps, startedAt: Date.now(), speed: null, cpuPct: null, inBytes: 0, samples: [], errors: '', stop: null };
+function track(key, { kind, mode, needKbps = 0, label = '' }) {
+  const e = { key, kind, mode, needKbps, label, startedAt: Date.now(), speed: null, cpuPct: null, inBytes: 0, samples: [], errors: '', stop: null };
   streams.set(key, e);
+  diag.log('stream.start', { key, kind, mode, needKbps: Math.round(needKbps) || null, label: String(label).slice(0, 120) });
   return e;
 }
 
@@ -30,7 +32,11 @@ const throughput = () => measuredKbps;
 function untrack(e) {
   const k = e.samples && e.samples.length > 3 ? inKbps(e) : null;
   if (k && e.kind !== 'live' && e.mode === 'direct') measuredKbps = Math.max(k, measuredKbps * 0.9);
-  if (streams.get(e.key) === e) streams.delete(e.key);
+  if (streams.get(e.key) === e) {
+    streams.delete(e.key);
+    const secs = (Date.now() - e.startedAt) / 1000;
+    diag.log('stream.end', { key: e.key, kind: e.kind, mode: e.mode, secs: Math.round(secs), mb: Math.round(e.inBytes / 1e5) / 10, avgKbps: secs > 0 && e.inBytes ? Math.round((e.inBytes * 8) / secs / 1000) : null, errors: e.errors ? e.errors.trim().split('\n').slice(-3).join(' | ').slice(0, 300) : undefined });
+  }
   if (e.stop) e.stop();
 }
 
@@ -98,6 +104,14 @@ function snapshot(key) {
 }
 
 const active = () => streams.size;
+/** One health line per running stream, for the diagnostics log. */
+function sample() {
+  const load = Math.round(os.loadavg()[0] * 10) / 10;
+  for (const e of streams.values()) {
+    const k = inKbps(e);
+    diag.log('health', { key: e.key, kind: e.kind, mode: e.mode, inKbps: k == null ? null : Math.round(k), needKbps: e.needKbps ? Math.round(e.needKbps) : null, speed: e.speed, cpuPct: e.cpuPct == null ? null : Math.round(e.cpuPct), load, verdict: verdict(e) });
+  }
+}
 const entry = (key) => streams.get(key) || null;
 
-module.exports = { throughput, track, untrack, entry, watchFfmpeg, countIn, inKbps, verdict, snapshot, active, PROGRESS };
+module.exports = { sample, throughput, track, untrack, entry, watchFfmpeg, countIn, inKbps, verdict, snapshot, active, PROGRESS };

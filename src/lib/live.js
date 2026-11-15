@@ -4,6 +4,7 @@
 const { spawn, execFile } = require('child_process');
 const player = require('./player');
 const health = require('./health');
+const diag = require('./diag');
 
 const probes = new Map();   // channel -> { at, info } so a channel we've seen before starts without waiting to inspect it
 const COPYABLE = new Set(['h264', 'vp9', 'av1']);
@@ -79,6 +80,7 @@ async function streamLive(res, url, key, delayMs = 0, maxH = 1080) {
   const errText = () => entry.errors;
   const fail = (code, reason) => {
     if (over) return; over = true;
+    diag.log('live.fail', { key, code, reason: String(reason || '').slice(0, 160) });
     failures.set(key, { reason, at: Date.now() });
     ac.abort(); if (ff) ff.kill('SIGKILL'); health.untrack(entry);
     if (!res.headersSent) { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: reason })); } else res.end();
@@ -96,7 +98,8 @@ async function streamLive(res, url, key, delayMs = 0, maxH = 1080) {
   };
 
   let resp;
-  try { resp = await connect(); }
+  const tc = Date.now();
+  try { resp = await connect(); diag.log('live.connect', { key, ms: Date.now() - tc, status: resp.status }); }
   catch (e) { return silent ? fail(504, reasonFrom('')) : fail(502, over ? '' : reasonFrom(String(e.cause?.code || e.message))); }
   if (!resp.ok) return fail(502, reasonFrom(String(resp.status)));
 
@@ -131,7 +134,9 @@ async function streamLive(res, url, key, delayMs = 0, maxH = 1080) {
   health.watchFfmpeg(entry, ff);
   ff.stdin.on('error', () => {});
   const deadline = setTimeout(() => { if (!gotData) fail(504, "This channel's video couldn't be read. It may use a format StreamSnap can't convert."); }, 25000);
+  const tf = Date.now();
   ff.stdout.once('data', (first) => {
+    diag.log('live.firstbyte', { key, ms: Date.now() - tf, sinceConnectMs: Date.now() - tc, mode: entry.mode, video: info.video || '', audio: info.audio || '' });
     if (over) return;
     gotData = true; clearTimeout(deadline);
     res.writeHead(200, { 'content-type': 'video/mp4', 'cache-control': 'no-store' });
@@ -149,7 +154,8 @@ async function streamLive(res, url, key, delayMs = 0, maxH = 1080) {
         let r;
         try { r = await reader.read(); } catch { r = { done: true, error: true }; }
         if (r.done) {                      // the provider closed or dropped the connection: reconnect a few times
-          if (over || ++retries > 3) break;
+          if (over || ++retries > 3) { if (!over) diag.log('live.gaveup', { key }); break; }
+          diag.log('live.reconnect', { key, attempt: retries, error: !!r.error });
           await sleep(800 * retries);
           try { resp = await connect(); if (!resp.ok) break; reader = resp.body.getReader(); } catch { break; }
           continue;

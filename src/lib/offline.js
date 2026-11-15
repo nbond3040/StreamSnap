@@ -9,6 +9,7 @@ const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { Readable } = require('stream');
 const config = require('./config');
+const diag = require('./diag');
 
 const PAD_BEFORE = 30 * 1000, PAD_AFTER = 2 * 60 * 1000;   // programme recordings start a little early and end a little late
 const MAX_CONCURRENT_DOWNLOADS = 2;
@@ -28,7 +29,11 @@ const newId = () => crypto.randomBytes(8).toString('hex');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function load() { const d = config.loadData(); return { downloads: d.downloads || [], recordings: d.recordings || [] }; }
+// Downloads and recordings change only through mutate(), so the 4-second check can skip reading the data file when nothing changed
+// and nothing is due (it used to read it three times every tick, during playback too).
+let dirty = true, dlDirty = true, nextDue = 0;
 function mutate(fn) {
+  dirty = true; dlDirty = true;
   const d = config.loadData();
   d.downloads = d.downloads || []; d.recordings = d.recordings || [];
   const out = fn(d);
@@ -85,6 +90,7 @@ function addDownload({ title, subtitle, resolution, size, meta, src, filename })
 async function downloadOne(job, resolve) {
   const ac = new AbortController();
   active.set(job.id, { abort: () => ac.abort(), kind: 'dl' });
+  const done = diag.begin('download', { title: String(job.title || '').slice(0, 80) });
   patch('downloads', job.id, { status: 'downloading', error: '' });
   const part = job.file + '.part';
   try {
@@ -120,12 +126,15 @@ async function downloadOne(job, resolve) {
   } catch (e) {
     if (ac.signal.aborted) return;                                                    // paused or cancelled: whoever aborted set the state
     patch('downloads', job.id, { status: 'error', error: e.message || String(e), bytes: job.bytes || 0 });
-  } finally { active.delete(job.id); rates.delete(job.id); }
+  } finally { active.delete(job.id); rates.delete(job.id); done({ mb: Math.round((job.bytes || 0) / 1e6) }); }
 }
 
 /** Start queued downloads (never while something is streaming, so a download can't cause buffering). */
 function pumpDownloads(resolve, busy) {
+  if (!dlDirty && ![...active.values()].some((a) => a.kind === 'dl')) return;   // nothing queued or running
+  dlDirty = false;
   const { downloads } = load();
+  if (downloads.some((j) => j.status === 'queued' || j.status === 'downloading')) dlDirty = true;
   if (busy) {
     for (const j of downloads) if (j.status === 'downloading' && active.has(j.id)) { active.get(j.id).abort(); patch('downloads', j.id, { status: 'queued', error: '', waiting: true }); }
     return;
@@ -165,10 +174,13 @@ async function recordOne(rec, liveUrl) {
   const out = fs.createWriteStream(file, { flags: 'a' });
   let bytes = 0, lastErr = '';
   const stopAt = setTimeout(() => ac.abort(), Math.max(1000, rec.end - Date.now()));
+  const done = diag.begin('recording', { channel: rec.channelId });
+  let connects = 0;
   try {
     while (!ac.signal.aborted && Date.now() < rec.end) {
       if (freeBytes(path.dirname(file)) < 300 * 1e6) { lastErr = 'The disk is nearly full.'; break; }
       try {
+        if (connects++) diag.log('recording.reconnect', { channel: rec.channelId, attempt: connects - 1, error: lastErr.slice(0, 120) });
         const r = await fetch(liveUrl, { signal: ac.signal, headers: { 'user-agent': 'StreamSnap' } });
         if (!r.ok || !r.body) throw new Error(`The provider answered ${r.status}`);
         for await (const chunk of Readable.fromWeb(r.body)) { bytes += chunk.length; if (!out.write(chunk)) await new Promise((ok) => out.once('drain', ok)); }
@@ -176,7 +188,7 @@ async function recordOne(rec, liveUrl) {
       if (!ac.signal.aborted && Date.now() < rec.end) await sleep(2000);                // the provider dropped us: reconnect and keep appending
     }
   } finally {
-    clearTimeout(stopAt);
+    clearTimeout(stopAt); done({ mb: Math.round(bytes / 1e6) });
     await new Promise((ok) => out.end(ok));
     active.delete(rec.id);
     const size = (() => { try { return fs.statSync(file).size; } catch { return 0; } })();
@@ -190,8 +202,13 @@ async function recordOne(rec, liveUrl) {
 /** Start whatever is due. Called every few seconds. */
 function tick({ liveUrlFor }) {
   const now = Date.now();
-  if (!remuxing.size) { const r = load().recordings.find((x) => x.status === 'done' && /\.ts$/i.test(x.file || '') && !x.remuxFailed && !active.has(x.id)); if (r) remux(r.id); }
-  for (const r of load().recordings) {
+  if (!dirty && now < nextDue && ![...active.values()].some((a) => a.kind === 'rec')) return;
+  dirty = false; nextDue = Infinity;
+  const { recordings } = load();
+  if (!remuxing.size) { const r = recordings.find((x) => x.status === 'done' && /\.ts$/i.test(x.file || '') && !x.remuxFailed && !active.has(x.id)); if (r) remux(r.id); }
+  for (const r of recordings) {
+    if (r.status === 'done' && /\.ts$/i.test(r.file || '') && !r.remuxFailed) dirty = true;   // more remuxing to do next time
+    if (r.status === 'scheduled' && r.start > now) nextDue = Math.min(nextDue, r.start);
     if (r.status === 'recording' && !active.has(r.id)) patch('recordings', r.id, { status: 'done' });   // the app restarted mid-recording: keep what was saved
     if (r.status !== 'scheduled') continue;
     if (r.end <= now) { patch('recordings', r.id, { status: 'error', error: 'StreamSnap wasn\'t running at the scheduled time.' }); continue; }
@@ -211,6 +228,7 @@ function remux(id) {
   const j = load().recordings.find((x) => x.id === id);
   if (!j || j.status !== 'done' || !j.file || !/\.ts$/i.test(j.file) || j.remuxFailed || !fs.existsSync(j.file)) return Promise.resolve(false);
   const out = j.file.replace(/\.ts$/i, '.mkv'), tmp = out + '.part';
+  const finish = diag.begin('remux');
   const p = new Promise((resolve) => {
     const ff = spawn('ffmpeg', ['-v', 'error', '-nostdin', '-y', '-fflags', '+genpts+discardcorrupt', '-i', j.file, '-map', '0:v:0?', '-map', '0:a?', '-c', 'copy', '-avoid_negative_ts', 'make_zero', '-f', 'matroska', tmp], { stdio: 'ignore' });
     const fail = () => { try { fs.unlinkSync(tmp); } catch { /* none */ } patch('recordings', id, { remuxFailed: true }); resolve(false); };
@@ -224,7 +242,7 @@ function remux(id) {
     });
   });
   remuxing.set(id, p);
-  p.finally(() => remuxing.delete(id));
+  p.finally(() => { remuxing.delete(id); finish(); });
   return p;
 }
 

@@ -292,11 +292,15 @@
     return d;
   }
 
+  // polled once per frame, but only while a controller is connected: the loop stops a couple of seconds after the last one goes away
+  let looping = false, idleFrames = 0;
+  function startLoop() { idleFrames = 0; if (!looping) { looping = true; requestAnimationFrame(frame); } }
   function frame(now) {
-    requestAnimationFrame(frame);
     const pads = (navigator.getGamepads && navigator.getGamepads()) || [];
     pad = [...pads].find((p) => p && p.connected) || null;
-    if (!pad) { held.clear(); return; }
+    if (!pad) { held.clear(); if (++idleFrames > 150) { looping = false; return; } requestAnimationFrame(frame); return; }
+    idleFrames = 0;
+    requestAnimationFrame(frame);
     if (!document.hasFocus()) return;
 
     const down = dirsDown(pad);
@@ -340,6 +344,7 @@
   addEventListener('mousemove', () => { if (Date.now() - lastPad > 300) document.body.classList.remove('gp-on'); legend(false); }, { passive: true });
 
   addEventListener('gamepadconnected', (e) => {
+    startLoop();
     const g = e.gamepad || {};
     const name = (g.id || 'Controller').replace(/\s*\(.*$/, '').replace(/Vendor.*$/i, '').trim() || 'Controller';
     toastMsg(`Controller connected: ${name}` + (g.mapping === 'standard' || !g.id ? '' : ' (non-standard layout, some buttons may differ)'));
@@ -347,7 +352,7 @@
   });
   addEventListener('gamepaddisconnected', () => { if (osk) closeOsk(); document.body.classList.remove('gp-on'); });
   addEventListener('hashchange', () => { if (osk) closeOsk(); });
-  requestAnimationFrame(frame);
+  if (((navigator.getGamepads && navigator.getGamepads()) || []).some((p) => p && p.connected)) startLoop();
 
   window.PadControl = { mode, move, back, openOsk };   // for tests
 })();

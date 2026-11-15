@@ -59,16 +59,14 @@ function ids() {
   return idMap;
 }
 function saveIds() {
-  clearTimeout(idTimer);
-  idTimer = setTimeout(() => {
+  require('./idle').whenIdle('tmdb-ids', () => {
     try {
       fs.mkdirSync(config.dir, { recursive: true, mode: 0o700 });
       const tmp = idFile() + '.tmp';
       fs.writeFileSync(tmp, JSON.stringify([...ids().entries()].slice(-20000)), { mode: 0o600 });
       fs.renameSync(tmp, idFile());
     } catch { /* read-only home: just don't remember */ }
-  }, 2000);
-  if (idTimer.unref) idTimer.unref();
+  });
 }
 async function imdbOf(kind, id, key) {
   const k = `${kind}:${id}`, m = ids();

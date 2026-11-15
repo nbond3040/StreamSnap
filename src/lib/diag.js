@@ -1,0 +1,163 @@
+'use strict';
+// Diagnostics: a rolling log of what happened around playback (stalls, what the provider delivered, what this computer was busy
+// with), kept in memory and in <config>/logs/diagnostics.jsonl, and a report the user can save from Settings and send back.
+// Nothing here records a URL, a key or a password: only names, sizes, timings and rates.
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { monitorEventLoopDelay } = require('perf_hooks');
+const config = require('./config');
+
+const RING = 6000, FILE_MAX = 5 * 1024 * 1024;
+const ring = [];
+let pending = [], flushTimer = null, enabledCache = { at: 0, on: true };
+const busy = new Map();                  // background activity name -> how many are running
+
+const dir = () => path.join(config.dir, 'logs');
+const file = () => path.join(dir(), 'diagnostics.jsonl');
+
+function enabled() {
+  if (Date.now() - enabledCache.at > 10000) enabledCache = { at: Date.now(), on: config.loadConfig().diagnostics !== false };
+  return enabledCache.on;
+}
+
+function flush() {
+  flushTimer = null;
+  if (!pending.length) return;
+  const lines = pending.join('\n') + '\n'; pending = [];
+  fs.mkdir(dir(), { recursive: true, mode: 0o700 }, () => {
+    fs.stat(file(), (err, st) => {
+      const write = () => fs.appendFile(file(), lines, { mode: 0o600 }, () => {});
+      if (!err && st.size > FILE_MAX) fs.rename(file(), file() + '.1', write); else write();
+    });
+  });
+}
+
+/** Record one event. `fields` must be plain data: never put a URL or a secret in here. */
+// Error text from ffmpeg or a provider can quote the address it was reading, and an IPTV address carries the account's username and
+// password: every string is cleaned before it's kept.
+const scrub = (v) => (typeof v === 'string'
+  ? v.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s'"<>]+/gi, '<address>').replace(/\/(live|movie|series)\/[^/\s]+\/[^/\s]+\//gi, '/$1/<login>/')
+  : Array.isArray(v) ? v.map(scrub) : v);
+function log(type, fields = {}) {
+  if (!enabled()) return;
+  const clean = {};
+  for (const [k, v] of Object.entries(fields)) if (v !== undefined) clean[k] = scrub(v);
+  const e = { t: Date.now(), type, ...clean };
+  ring.push(e); if (ring.length > RING) ring.shift();
+  pending.push(JSON.stringify(e));
+  if (!flushTimer) { flushTimer = setTimeout(flush, 1500); if (flushTimer.unref) flushTimer.unref(); }
+}
+
+/** Mark a background job as running (it's attached to any stall that happens meanwhile). Returns the function that ends it. */
+function begin(name, fields = {}) {
+  busy.set(name, (busy.get(name) || 0) + 1);
+  const t0 = Date.now();
+  log('busy.start', { name, ...fields });
+  let done = false;
+  return (more = {}) => {
+    if (done) return; done = true;
+    busy.set(name, Math.max(0, (busy.get(name) || 1) - 1));
+    log('busy.end', { name, ms: Date.now() - t0, ...more });
+  };
+}
+const busyNow = () => [...busy.entries()].filter(([, n]) => n > 0).map(([k]) => k);
+
+/** Time a synchronous piece of work and log it when it's slow enough to matter (it holds up every stream while it runs). */
+function timeSync(name, fn, minMs = 15) {
+  const t0 = process.hrtime.bigint();
+  try { return fn(); } finally {
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+    if (ms >= minMs) log('slow', { name, ms: Math.round(ms) });
+  }
+}
+
+// ---- how long the server's event loop was blocked: every stream byte passes through it ----
+let loopMon = null, loopTimer = null, isPlaying = () => false;
+function start(playing) {
+  if (loopMon) return;
+  isPlaying = playing || isPlaying;
+  loopMon = monitorEventLoopDelay({ resolution: 20 }); loopMon.enable();
+  loopTimer = setInterval(() => {
+    const max = loopMon.max / 1e6, p99 = loopMon.percentile(99) / 1e6;
+    loopMon.reset();
+    if (isPlaying() || max > 150) log('loop', { p99: Math.round(p99), max: Math.round(max), mem: Math.round(process.memoryUsage().rss / 1e6) });
+  }, 10000);
+  if (loopTimer.unref) loopTimer.unref();
+}
+
+// ---- the report ----
+function readAll() {
+  // the file holds more history than memory; fall back to memory alone if it can't be read
+  const out = [];
+  for (const f of [file() + '.1', file()]) {
+    try { for (const line of fs.readFileSync(f, 'utf8').split('\n')) if (line) { try { out.push(JSON.parse(line)); } catch { /* torn line */ } } } catch { /* none */ }
+  }
+  const seen = new Set(out.map((e) => `${e.t}|${e.type}`));
+  for (const e of ring) if (!seen.has(`${e.t}|${e.type}`)) out.push(e);
+  return out.sort((a, b) => a.t - b.t);
+}
+
+function summarize(events, sinceMs) {
+  const ev = events.filter((e) => e.t >= sinceMs);
+  const stalls = ev.filter((e) => e.type === 'stall');
+  const real = stalls.filter((s) => !s.afterSeek && !s.atStart);
+  const secs = (list) => Math.round(list.reduce((n, s) => n + (s.ms || 0), 0) / 1000);
+  const by = {};
+  for (const s of real) { const k = s.verdict || 'unknown'; by[k] = (by[k] || 0) + 1; }
+  const health = ev.filter((e) => e.type === 'health' && e.inKbps != null);
+  const starved = health.filter((h) => h.needKbps && h.inKbps < h.needKbps);
+  const loops = ev.filter((e) => e.type === 'loop');
+  const loopBad = loops.filter((l) => l.max >= 100);
+  const slow = ev.filter((e) => e.type === 'slow');
+  const withBusy = real.filter((s) => s.busy && s.busy.length);
+  const counts = (type) => ev.filter((e) => e.type === type).length;
+  const findings = [];
+  if (real.length && by.provider >= real.length / 2) findings.push(`Most stalls (${by.provider} of ${real.length}) happened while the provider was delivering less than the stream needs: the provider or the network is the bottleneck.`);
+  if (by.local) findings.push(`${by.local} stall(s) happened while this computer was the bottleneck (converting video too slowly).`);
+  if (withBusy.length) {
+    const tally = {}; withBusy.forEach((s) => s.busy.forEach((b) => { tally[b] = (tally[b] || 0) + 1; }));
+    findings.push(`${withBusy.length} stall(s) overlapped background work: ${Object.entries(tally).map(([k, n]) => `${k} ×${n}`).join(', ')}.`);
+  }
+  if (loopBad.length) findings.push(`The app's server froze for 100 ms or more ${loopBad.length} time(s) (worst ${Math.max(...loopBad.map((l) => l.max))} ms).`);
+  if (counts('drift.fix')) findings.push(`Automatic re-sync acted ${counts('drift.fix')} time(s).`);
+  if (counts('restart')) findings.push(`Playback was restarted automatically ${counts('restart')} time(s) because it fell behind.`);
+  if (counts('live.reconnect')) findings.push(`The live provider dropped the connection ${counts('live.reconnect')} time(s) (reconnected).`);
+  if (!real.length) findings.push('No stalls recorded in this period.');
+  return {
+    period: { from: new Date(sinceMs).toISOString(), to: new Date().toISOString() },
+    stalls: { count: real.length, seconds: secs(real), byCause: by, afterSkips: stalls.filter((s) => s.afterSeek).length, atStart: stalls.filter((s) => s.atStart).length },
+    provider: { samples: health.length, belowNeeded: starved.length, medianKbps: median(health.map((h) => h.inKbps)) },
+    serverFreezes: { over100ms: loopBad.length, worstMs: loops.length ? Math.max(...loops.map((l) => l.max)) : 0 },
+    slowWork: Object.entries(slow.reduce((m, s) => { m[s.name] = Math.max(m[s.name] || 0, s.ms); return m; }, {})).map(([name, worstMs]) => ({ name, worstMs })),
+    findings,
+  };
+}
+const median = (a) => { if (!a.length) return null; const b = [...a].sort((x, y) => x - y); return Math.round(b[b.length >> 1]); };
+
+function report({ days = 7, environment = {} } = {}) {
+  const events = readAll();
+  const since = Date.now() - days * 86400000;
+  return { generatedAt: new Date().toISOString(), environment, summary: summarize(events, since), events: events.filter((e) => e.t >= since).slice(-20000) };
+}
+
+function clear() {
+  ring.length = 0; pending = [];
+  for (const f of [file(), file() + '.1']) { try { fs.unlinkSync(f); } catch { /* none */ } }
+}
+
+/** What else was going on during [from, to]: background jobs running and the provider rate for `key` (from the log itself). */
+function context(key, from, to) {
+  const running = new Map(), overlapping = new Set();
+  let last = null;
+  for (const e of ring) {
+    if (e.t > to) break;
+    if (e.type === 'busy.start') { running.set(e.name, (running.get(e.name) || 0) + 1); if (e.t >= from) overlapping.add(e.name); }
+    else if (e.type === 'busy.end') { if (e.t >= from && (running.get(e.name) || 0) > 0) overlapping.add(e.name); running.set(e.name, Math.max(0, (running.get(e.name) || 1) - 1)); }
+    else if (e.type === 'health' && (!key || e.key === key) && e.t >= from - 6000) last = e;
+  }
+  for (const [k, n] of running) if (n > 0) overlapping.add(k);
+  return { busy: [...overlapping], verdict: last ? last.verdict : undefined, inKbps: last ? last.inKbps : undefined, needKbps: last ? last.needKbps : undefined };
+}
+
+module.exports = { scrub, context, log, begin, busyNow, timeSync, start, report, summarize, clear, file, enabled };

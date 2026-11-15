@@ -1,0 +1,76 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+process.env.STREAMSNAP_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-diag-'));
+const diag = require('../src/lib/diag');
+const health = require('../src/lib/health');
+const { whenIdle } = require('../src/lib/idle');
+
+test('nothing that looks like an address (or an IPTV login) is ever written', async () => {
+  diag.log('live.fail', { key: 'live:5', reason: 'http://iptv.example:8080/live/myuser/mypass/5.ts: Server returned 403 Forbidden' });
+  diag.log('stream.end', { errors: 'https://abc.download.real-debrid.com/d/TOKEN/file.mkv: Connection reset' });
+  await new Promise((r) => setTimeout(r, 1800));                      // written in batches
+  const text = fs.readFileSync(diag.file(), 'utf8');
+  assert.ok(!/myuser|mypass|TOKEN|real-debrid|iptv\.example/.test(text), text);
+  assert.match(text, /Server returned 403/);
+});
+
+test('a stall carries the background work and provider speed of its moment', () => {
+  const end = diag.begin('subtitle-extract', { ref: 'abc' });
+  diag.log('health', { key: 'vod:abc', inKbps: 3000, needKbps: 8000, verdict: 'provider' });
+  const start = Date.now();
+  end();
+  const ctx = diag.context('vod:abc', start - 100, Date.now() + 10);
+  assert.deepEqual(ctx.busy, ['subtitle-extract']);
+  assert.equal(ctx.verdict, 'provider'); assert.equal(ctx.inKbps, 3000);
+  const later = diag.context('vod:abc', Date.now() + 60000, Date.now() + 61000);
+  assert.deepEqual(later.busy, []);                                     // finished long before
+});
+
+test('the summary turns events into findings', () => {
+  const t = Date.now();
+  const ev = [
+    { t, type: 'stall', ms: 4000, verdict: 'provider', busy: [] },
+    { t, type: 'stall', ms: 6000, verdict: 'provider', busy: ['download'] },
+    { t, type: 'stall', ms: 900, afterSeek: true },
+    { t, type: 'stall', ms: 1200, atStart: true },
+    { t, type: 'loop', max: 240, p99: 30 },
+    { t, type: 'health', inKbps: 3000, needKbps: 8000 }, { t, type: 'health', inKbps: 9000, needKbps: 8000 },
+    { t, type: 'drift.fix' }, { t, type: 'live.reconnect' },
+    { t, type: 'slow', name: 'save anime-franchise', ms: 44 },
+  ];
+  const s = diag.summarize(ev, t - 1000);
+  assert.deepEqual(s.stalls, { count: 2, seconds: 10, byCause: { provider: 2 }, afterSkips: 1, atStart: 1 });
+  assert.equal(s.provider.belowNeeded, 1);
+  assert.equal(s.serverFreezes.over100ms, 1);
+  const text = s.findings.join('\n');
+  assert.match(text, /Most stalls \(2 of 2\).*provider/);
+  assert.match(text, /download ×1/);
+  assert.match(text, /froze for 100 ms or more 1 time/);
+  assert.match(text, /re-sync acted 1/);
+  assert.match(text, /dropped the connection 1/);
+  assert.deepEqual(s.slowWork, [{ name: 'save anime-franchise', worstMs: 44 }]);
+});
+
+test('cache saves wait while something is playing', async () => {
+  let ran = 0;
+  const e = health.track('vod:playing', { kind: 'vod', mode: 'direct' });
+  whenIdle('test-save', () => ran++, 10);
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(ran, 0);                                                  // a stream is running: not now
+  health.untrack(e);
+  whenIdle('test-save-2', () => ran++, 10);
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(ran, 1);                                                  // nothing playing: right away
+});
+
+test('the report includes the environment and the period\'s events', () => {
+  const r = diag.report({ days: 1, environment: { app: 'x' } });
+  assert.equal(r.environment.app, 'x');
+  assert.ok(r.events.some((e) => e.type === 'busy.start'));
+  assert.ok(Array.isArray(r.summary.findings));
+});
