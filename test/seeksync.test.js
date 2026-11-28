@@ -57,3 +57,46 @@ test('compat arguments: copied video starts on a keyframe without trimming the a
   assert.ok(!hevc.args.includes('-noaccurate_seek'));
   assert.ok(hevc.args.join(' ').includes('libx264'));
 });
+
+test('compat arguments on the graphics card: decode with CUDA, 8-bit H.264 from NVENC, copied video never touches the card', () => {
+  const g = compatArgs('https://host/file.mkv', { video: 'hevc', eightBit: false, audio: 'eac3', height: 2160 }, { t: 30, delay: 0.3, encoder: 'nvenc', hwDecode: true });
+  const a = g.args, j = a.join(' ');
+  assert.equal(g.encoder, 'nvenc');
+  assert.ok(j.includes('-c:v h264_nvenc') && !j.includes('libx264'));
+  assert.equal(a.filter((x) => x === '-hwaccel').length, 1, 'only the video input is decoded on the card');
+  assert.ok(a.indexOf('-hwaccel') < a.indexOf('-i'));
+  assert.match(a[a.indexOf('-vf') + 1], /^scale=-2:'min\(1080,ih\)':flags=bilinear,format=yuv420p$/, '4K is scaled down and 10-bit becomes 8-bit');
+  const noDec = compatArgs('u', { video: 'mpeg4', audio: 'mp3', height: 480 }, { encoder: 'nvenc', hwDecode: false });
+  assert.ok(!noDec.args.includes('-hwaccel'));
+  assert.equal(noDec.args[noDec.args.indexOf('-vf') + 1], 'format=yuv420p');
+  const copy = compatArgs('u', { video: 'h264', eightBit: true, audio: 'ac3' }, { encoder: 'nvenc', hwDecode: true });
+  assert.equal(copy.encoder, 'copy');
+  assert.ok(!copy.args.includes('-hwaccel') && !copy.args.join(' ').includes('nvenc'));
+  assert.equal(compatArgs('u', { video: 'hevc', audio: 'ac3', height: 1080 }, {}).encoder, 'x264');
+});
+
+test('graphics card: errors from the card send work to the processor, a failure rests the card, three in a row turn it off', () => {
+  const gpu = require('../src/lib/gpu');
+  assert.ok(gpu.gpuError('[h264_nvenc @ 0x1] OpenEncodeSessionEx failed: out of memory (10)'));
+  assert.ok(gpu.gpuError('[AVHWDeviceContext @ 0x1] Cannot load libcuda.so.1'));
+  assert.ok(!gpu.gpuError('https://host/x.mkv: Server returned 404 Not Found'));
+  const st = gpu._state;
+  Object.assign(st, { checked: true, nvenc: true, cudaDecode: true, failures: 0, disabled: '', restUntil: 0 });
+  assert.equal(gpu.useGpu(), true);
+  gpu.failed('boom');
+  assert.equal(gpu.useGpu(), false, 'rests after a failure');
+  st.restUntil = 0; assert.equal(gpu.useGpu(), true);
+  gpu.failed('boom'); gpu.failed('boom');
+  st.restUntil = 0;
+  assert.equal(gpu.useGpu(), false, 'off after three failures in a row');
+  assert.ok(gpu.report().disabled);
+  Object.assign(st, { failures: 0, disabled: '', restUntil: 0, nvenc: false });
+});
+
+test('live conversion on the graphics card keeps deinterlacing and scaling', () => {
+  const { ffmpegArgs } = require('../src/lib/live');
+  const a = ffmpegArgs('http://x/1.ts', { video: 'mpeg2video', audio: 'mp2', interlaced: true, height: 1080 }, 0, 720, 'nvenc');
+  assert.ok(a.includes('h264_nvenc') && !a.includes('libx264'));
+  assert.equal(a[a.indexOf('-vf') + 1], "yadif=0:-1:1,scale=-2:'min(720,ih)',format=yuv420p");
+  assert.ok(ffmpegArgs('http://x/1.ts', { video: 'h264', audio: 'aac', height: 1080 }, 0, 1080, 'nvenc').includes('copy'));
+});

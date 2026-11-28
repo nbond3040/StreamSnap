@@ -38,6 +38,7 @@ const DEFAULTS = {
   animeAudio: 'sub',           // anime: sub (Japanese audio + subtitles) | dub (dubbed audio)
   diagnostics: true,           // keep a diagnostics log (stalls, provider speed, background work) to send when something misbehaves
   autoplayNext: true,          // start the next episode automatically when one ends
+  videoEncoder: 'auto',        // auto (NVIDIA graphics card when it works, else processor) | cpu
   downloadDir: '',             // where downloads and recordings are saved ('' = ~/Videos/StreamSnap)
   themeColor: 'violet',        // see COLORS in public/app.js
   themeMode: 'dark',           // dark | light | system

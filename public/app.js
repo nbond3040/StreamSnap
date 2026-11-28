@@ -542,6 +542,16 @@ function diagCard(check) {
     where);
 }
 
+/** What the Video conversion setting says about this computer's graphics card. */
+function encoderNote(e) {
+  if (!e) return '';
+  if (e.disabled) return `The graphics card stopped working for conversions this session, so the processor is used until StreamSnap restarts (${e.disabled}).`;
+  if (e.nvenc && e.setting === 'cpu') return 'An NVIDIA graphics card is available, but conversions are set to use the processor.';
+  if (e.nvenc && e.resting) return 'A conversion just failed on the graphics card, so the processor is used for the next few minutes.';
+  if (e.nvenc) return `NVIDIA graphics card found: videos this app window can't play directly are converted on it${e.cudaDecode ? ' (decoding and encoding)' : ''}, leaving the processor free. If one ever fails there, it's converted on the processor instead.`;
+  return `No graphics card encoder this ffmpeg can use (${e.detail || 'not found'}), so conversions run on the processor.`;
+}
+
 async function settings() {
   const [cfg, info] = await Promise.all([api('/config'), api('/info')]);
   const f = h('form', { class: 'settings' });
@@ -625,7 +635,8 @@ async function settings() {
     diagCard(check),
     h('div', { class: 'card2' }, h('h2', {}, 'Playback'),
       field('Player', select('player', { browser: 'Built-in player (quality switching, captions, next episode)', auto: 'External: mpv → VLC', mpv: 'External: mpv', vlc: 'External: VLC' }),
-        `Detected: ${[p.mpv && 'mpv', p.vlc && 'VLC', p.ffmpeg && 'ffmpeg'].filter(Boolean).join(', ') || 'nothing'}.` + (p.ffmpeg ? '' : ' Install ffmpeg (sudo apt install ffmpeg) so the built-in player can convert unsupported audio/video formats.'))),
+        `Detected: ${[p.mpv && 'mpv', p.vlc && 'VLC', p.ffmpeg && 'ffmpeg'].filter(Boolean).join(', ') || 'nothing'}.` + (p.ffmpeg ? '' : ' Install ffmpeg (sudo apt install ffmpeg) so the built-in player can convert unsupported audio/video formats.')),
+      p.ffmpeg && field('Video conversion', select('videoEncoder', { auto: 'Automatic: graphics card when available', cpu: 'Processor only' }), encoderNote(info.encoder))),
     h('div', {}, h('button', { class: 'btn', type: 'submit' }, 'Save settings')));
   f.onsubmit = async (e) => {
     e.preventDefault();

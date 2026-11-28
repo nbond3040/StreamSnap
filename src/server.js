@@ -31,6 +31,7 @@ const animeaudio = require('./lib/animeaudio');
 const anime = require('./lib/anime');
 const franchise = require('./lib/franchise');
 const diag = require('./lib/diag');
+const gpuenc = require('./lib/gpu');
 const TITLE_ID = /^(tt\d+|kitsu:\d+)$/;                          // a movie, show or anime: IMDb or Kitsu id
 const EPISODE_ID = /^(tt\d+(:\d+:\d+)?|kitsu:\d+(:\d+)?)$/;   // ...or one of its episodes
 const langName = (tag) => { const k = String(tag || '').toLowerCase(); return (Object.values(LANGS).find((l) => l.iso3 === k) || LANGS[k] || {}).name || ''; };
@@ -308,21 +309,28 @@ const copiesVideo = (info, forceTranscode = false) => !forceTranscode && ((info.
  * trimming the audio to start at `t` instead (aresample first_pts=0) leaves the sound running seconds ahead of the picture.
  * The client asks /api/keyframe first and passes the keyframe's own time as `t`, so the two agree on where the stream starts.
  */
-function compatArgs(url, info, { t = 0, delay = 0, maxH = 1080, transcode = false } = {}) {
+function compatArgs(url, info, { t = 0, delay = 0, maxH = 1080, transcode = false, encoder = 'cpu', hwDecode = false } = {}) {
   const copyVideo = copiesVideo(info, transcode);
   const copyAudio = info.audio === 'opus'; // Opus-in-MP4 decodes in every Chromium build, AAC needs proprietary codecs
   delay = Math.max(-10, Math.min(10, delay));
   const seekFlags = copyVideo ? ['-noaccurate_seek'] : [];
   // a dropped connection to the provider used to end the converted stream (and the player took that for the end of the episode)
   const retry = /^https?:/i.test(url) ? ['-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_on_network_error', '1', '-reconnect_delay_max', '5'] : [];
+  const gpu = !copyVideo && encoder === 'nvenc';
+  const hw = gpu && hwDecode ? ['-hwaccel', 'cuda'] : [];   // decode on the card too (only the video input)
   const inputs = delay
-    ? [...seekFlags, ...retry, '-ss', String(t), '-i', url, '-itsoffset', String(delay), ...seekFlags, ...retry, '-ss', String(t), '-i', url]
-    : [...seekFlags, ...retry, '-ss', String(t), '-i', url];
+    ? [...seekFlags, ...retry, ...hw, '-ss', String(t), '-i', url, '-itsoffset', String(delay), ...seekFlags, ...retry, '-ss', String(t), '-i', url]
+    : [...seekFlags, ...retry, ...hw, '-ss', String(t), '-i', url];
   const aIn = delay ? 1 : 0;
   const big = info.height > 1080 || maxH <= 480;
-  const vf = info.height > maxH || !info.height ? ['-vf', `scale=-2:'min(${maxH},ih)'`] : [];
-  return { copyVideo, args: ['-v', 'error', '-nostats', '-progress', 'pipe:2', '-fflags', '+genpts', ...inputs, '-map', '0:v:0', '-map', `${aIn}:a:${info.audioIndex || 0}?`, '-sn',
-    ...(copyVideo ? ['-c:v', 'copy', ...(info.video === 'hevc' ? ['-tag:v', 'hvc1'] : [])] : ['-c:v', 'libx264', '-preset', big ? 'ultrafast' : 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p', ...vf]),
+  const scale = info.height > maxH || !info.height ? [`scale=-2:'min(${maxH},ih)'${gpu ? ':flags=bilinear' : ''}`] : [];
+  const vf = scale.length ? ['-vf', scale.join(',')] : [];
+  // NVENC takes 8-bit 4:2:0 here: 10-bit HDR sources are converted on the way (the same as x264's yuv420p)
+  const gpuVf = ['-vf', [...scale, 'format=yuv420p'].join(',')];
+  return { copyVideo, encoder: copyVideo ? 'copy' : gpu ? 'nvenc' : 'x264', args: ['-v', 'error', '-nostats', '-progress', 'pipe:2', '-fflags', '+genpts', ...inputs, '-map', '0:v:0', '-map', `${aIn}:a:${info.audioIndex || 0}?`, '-sn',
+    ...(copyVideo ? ['-c:v', 'copy', ...(info.video === 'hevc' ? ['-tag:v', 'hvc1'] : [])]
+      : gpu ? [...gpuVf, ...gpuenc.nvencArgs(maxH)]
+        : ['-c:v', 'libx264', '-preset', big ? 'ultrafast' : 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p', ...vf]),
     ...(copyAudio ? ['-c:a', 'copy'] : ['-c:a', 'libopus', '-b:a', '160k', '-ac', '2', '-strict', '-2', '-af', 'aresample=async=1']),
     '-avoid_negative_ts', 'make_zero', '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', 'pipe:1'] };
 }
@@ -347,19 +355,49 @@ const compatRunning = new Set();   // converter processes alive right now (to sp
 async function compatStream(req, res, ref, t, delay = 0, maxH = 1080, lang, transcode = false) {
   const url = await checkedUrl(ref);
   const info = await probe(ref, lang);
-  const { copyVideo, args } = compatArgs(url, info, { t, delay, maxH, transcode });
-  const t0 = Date.now();
-  const ff = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
-  ff.stdout.once('data', () => diag.log('compat.firstbyte', { ref, at: Math.round(t), ms: Date.now() - t0, copy: copyVideo, maxH }));
+  await gpuenc.detect();
   diag.log('compat.request', { ref, at: Math.round(t), range: req.headers.range || null, running: compatRunning.size });
-  compatRunning.add(ff); ff.on('close', () => compatRunning.delete(ff));
-  const entry = health.track(`vod:${ref}`, { kind: 'vod', mode: copyVideo ? 'copy' : 'transcode', label: (streamsByRef.get(ref) || {}).filename || '' });
-  health.watchFfmpeg(entry, ff);
-  res.writeHead(200, { 'content-type': 'video/mp4', 'cache-control': 'no-store' });
-  ff.stdout.pipe(res);
-  const stop = () => ff.kill('SIGKILL');
-  res.on('close', stop);
-  ff.on('error', () => res.destroy());
+  let closed = false, ff = null, entry = null;
+  res.on('close', () => { closed = true; if (ff) ff.kill('SIGKILL'); });
+  const label = (streamsByRef.get(ref) || {}).filename || '';
+
+  // On the graphics card when it can; if that fails before the first byte, the same conversion again on the processor.
+  // The response header waits for the first byte, so the player never sees the failed attempt.
+  const attempt = (encoder) => {
+    const { copyVideo, encoder: used, args } = compatArgs(url, info, { t, delay, maxH, transcode, encoder, hwDecode: encoder === 'nvenc' && gpuenc.decodeArgs().length > 0 });
+    const t0 = Date.now();
+    ff = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const me = ff;
+    let got = false, errText = '';
+    me.stderr.on('data', (d) => { if (!got) errText = (errText + d).slice(-4000); });
+    compatRunning.add(me); me.on('close', () => compatRunning.delete(me));
+    entry = health.track(`vod:${ref}`, { kind: 'vod', mode: copyVideo ? 'copy' : used === 'nvenc' ? 'gpu' : 'transcode', label });
+    health.watchFfmpeg(entry, me);
+    me.stdout.once('data', (first) => {
+      got = true;
+      if (used === 'nvenc') gpuenc.worked();
+      diag.log('compat.firstbyte', { ref, at: Math.round(t), ms: Date.now() - t0, copy: copyVideo, encoder: used, maxH, video: info.video, height: info.height || null });
+      if (closed) return;
+      if (!res.headersSent) res.writeHead(200, { 'content-type': 'video/mp4', 'cache-control': 'no-store' });
+      res.write(first);
+      me.stdout.pipe(res);
+    });
+    me.on('close', (code) => {
+      if (got || closed) { if (!res.writableEnded && !closed) res.end(); return; }
+      const why = errText.split('\n').map((l) => l.trim()).filter((l) => l && !health.PROGRESS.test(l)).slice(0, 2).join(' | ');
+      if (used === 'nvenc') {
+        // only an error from the card itself counts against it; anything else may be the source, which the processor gets to try too
+        if (gpuenc.gpuError(errText)) gpuenc.failed(why, { ref, video: info.video, height: info.height || null });
+        else diag.log('gpu.retry', { ref, code, error: why.slice(0, 200) });
+        return attempt('cpu');
+      }
+      diag.log('compat.fail', { ref, code, encoder: used, error: why.slice(0, 200) });
+      if (!res.headersSent) { res.writeHead(502, { 'content-type': 'text/plain' }); res.end('The converter could not read this stream.'); }
+      else res.end();
+    });
+    me.on('error', () => { if (!got && !res.headersSent) { res.writeHead(500); res.end(); } else res.destroy(); });
+  };
+  attempt(gpuenc.useGpu() ? 'nvenc' : 'cpu');
 }
 
 function recordProgress(key, pos, dur, meta) {
@@ -474,8 +512,8 @@ async function diagEnvironment() {
   return {
     app: version, node: process.versions.node, electron: process.versions.electron || null, chrome: process.versions.chrome || null,
     os: `${os.type()} ${os.release()} ${os.arch()}`, cpus: os.cpus().length, cpuModel: (os.cpus()[0] || {}).model, ramGB: Math.round(os.totalmem() / 1e9), ffmpeg: ffmpegVersion,
-    players: player.available(), throughputKbps: Math.round(health.throughput()) || null, gpu: await gpuReport(),
-    settings: { player: cfg.player, preferredResolution: cfg.preferredResolution, resolutions: cfg.resolutions, verifyAudio: cfg.verifyAudio, allowUncached: cfg.allowUncached, hdrPolicy: cfg.hdrPolicy, liveTv: !!cfg.xtreamUrl, animeAudio: cfg.animeAudio, customTorrentio: !!cfg.torrentioUrl },
+    players: player.available(), throughputKbps: Math.round(health.throughput()) || null, gpu: await gpuReport(), encoder: (await gpuenc.detect(), gpuenc.report()),
+    settings: { player: cfg.player, preferredResolution: cfg.preferredResolution, resolutions: cfg.resolutions, verifyAudio: cfg.verifyAudio, allowUncached: cfg.allowUncached, hdrPolicy: cfg.hdrPolicy, liveTv: !!cfg.xtreamUrl, animeAudio: cfg.animeAudio, customTorrentio: !!cfg.torrentioUrl, videoEncoder: cfg.videoEncoder },
   };
 }
 
@@ -483,6 +521,7 @@ let guarded = false;
 function createServer(port) {
   // A failure in one request (a dead link, a dropped connection) must never take the whole app down.
   if (!guarded) { guarded = true; process.on('unhandledRejection', (e) => console.error('unhandled:', e && e.message ? e.message : e)); }
+  gpuenc.detect();   // in the background: the first conversion waits for it only if it hasn't finished yet
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   const routes = {
     async 'GET /api/config'() { return redacted(config.loadConfig()); },
@@ -496,7 +535,8 @@ function createServer(port) {
       return redacted(config.saveConfig(body));
     },
     async 'GET /api/info'() {
-      return { players: player.available(), languages: Object.fromEntries(Object.entries(LANGS).map(([k, v]) => [k, v.name])) };
+      await gpuenc.detect();
+      return { players: player.available(), encoder: gpuenc.report(), languages: Object.fromEntries(Object.entries(LANGS).map(([k, v]) => [k, v.name])) };
     },
     async 'GET /api/catalog'(req, q) {
       return cinemeta.catalog(q.get('type'), { search: q.get('q') || '', genre: q.get('genre') || '', skip: q.get('skip') || 0 });

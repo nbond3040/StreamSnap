@@ -5,6 +5,7 @@ const { spawn, execFile } = require('child_process');
 const player = require('./player');
 const health = require('./health');
 const diag = require('./diag');
+const gpuenc = require('./gpu');
 
 const probes = new Map();   // channel -> { at, info } so a channel we've seen before starts without waiting to inspect it
 const COPYABLE = new Set(['h264', 'vp9', 'av1']);
@@ -36,13 +37,14 @@ function probeBuffer(buf) {
 /**
  * @param {number} delayMs  audio offset: positive plays the sound later, negative earlier (user's A/V sync setting)
  */
-function ffmpegArgs(url, info, delayMs = 0, maxH = 1080) {
+function ffmpegArgs(url, info, delayMs = 0, maxH = 1080, encoder = 'cpu') {
   // Re-encoding is a live job, so it must run faster than real time or the picture falls behind the sound:
   // cap at 1080p and use the lightest preset for 4K/8K sources.
   const big = info.height > 1080 || maxH <= 480;
   const filters = [...(info.interlaced || !info.video ? ['yadif=0:-1:1'] : []), ...(info.height > maxH || !info.height ? [`scale=-2:'min(${maxH},ih)'`] : [])];
   const video = COPYABLE.has(info.video)
     ? ['-c:v', 'copy']
+    : encoder === 'nvenc' ? ['-vf', [...filters, 'format=yuv420p'].join(','), ...gpuenc.nvencArgs(maxH)]
     : ['-c:v', 'libx264', '-preset', big ? 'ultrafast' : 'veryfast', '-tune', 'zerolatency', '-crf', '23', '-pix_fmt', 'yuv420p', ...(filters.length ? ['-vf', filters.join(',')] : [])];
   // keep the sound locked to the stream's timestamps (fills gaps, trims overlaps), then apply the user's offset
   const d = Math.max(-5000, Math.min(5000, Math.round(delayMs) || 0));
@@ -127,22 +129,32 @@ async function streamLive(res, url, key, delayMs = 0, maxH = 1080) {
   const info = known ? cached.info : await probeBuffer(Buffer.concat(head));
   if (over) return;
   if (!known && (info.video || info.audio)) probes.set(key, { at: Date.now(), info });
-  entry.mode = COPYABLE.has(info.video) ? 'copy' : 'transcode';
+  await gpuenc.detect();
+  const encoder = !COPYABLE.has(info.video) && gpuenc.useGpu() ? 'nvenc' : 'cpu';
+  entry.mode = COPYABLE.has(info.video) ? 'copy' : encoder === 'nvenc' ? 'gpu' : 'transcode';
 
   // 2) hand everything to ffmpeg, then keep feeding it as the provider delivers
-  ff = spawn('ffmpeg', ffmpegArgs('pipe:0', info, delayMs, maxH), { stdio: ['pipe', 'pipe', 'pipe'] });
+  ff = spawn('ffmpeg', ffmpegArgs('pipe:0', info, delayMs, maxH, encoder), { stdio: ['pipe', 'pipe', 'pipe'] });
   health.watchFfmpeg(entry, ff);
   ff.stdin.on('error', () => {});
   const deadline = setTimeout(() => { if (!gotData) fail(504, "This channel's video couldn't be read. It may use a format StreamSnap can't convert."); }, 25000);
   const tf = Date.now();
   ff.stdout.once('data', (first) => {
+    if (encoder === 'nvenc') gpuenc.worked();
     diag.log('live.firstbyte', { key, ms: Date.now() - tf, sinceConnectMs: Date.now() - tc, mode: entry.mode, video: info.video || '', audio: info.audio || '' });
     if (over) return;
     gotData = true; clearTimeout(deadline);
     res.writeHead(200, { 'content-type': 'video/mp4', 'cache-control': 'no-store' });
     res.write(first); ff.stdout.pipe(res);
   });
-  ff.on('close', () => { clearTimeout(deadline); if (!gotData) fail(502, reasonFrom(errText())); else if (!res.writableEnded) res.end(); });
+  ff.on('close', () => {
+    clearTimeout(deadline);
+    if (!gotData && encoder === 'nvenc' && gpuenc.gpuError(errText())) {   // the card failed: the next try of this channel uses the processor
+      gpuenc.failed(errText().trim().split('\n').slice(-1)[0], { key, live: true });
+      return fail(502, 'The graphics card couldn’t convert this channel. Try it again: it will be converted on the processor.');
+    }
+    if (!gotData) fail(502, reasonFrom(errText())); else if (!res.writableEnded) res.end();
+  });
   ff.on('error', () => fail(500, "Couldn't start ffmpeg."));
 
   const write = async (buf) => { if (!ff.stdin.write(buf)) await new Promise((r) => ff.stdin.once('drain', r)); };

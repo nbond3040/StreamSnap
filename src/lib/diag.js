@@ -133,6 +133,7 @@ function summarize(events, sinceMs) {
   if (counts('drift.fix')) findings.push(`Automatic re-sync acted ${counts('drift.fix')} time(s).`);
   if (counts('restart')) findings.push(`Playback was restarted automatically ${counts('restart')} time(s) because it fell behind.`);
   if (counts('live.reconnect')) findings.push(`The live provider dropped the connection ${counts('live.reconnect')} time(s) (reconnected).`);
+  if (counts('gpu.fallback')) findings.push(`A conversion failed on the graphics card and was redone on the processor ${counts('gpu.fallback')} time(s).`);
   if (!real.length) findings.push('No stalls recorded in this period.');
   return {
     period: { from: new Date(sinceMs).toISOString(), to: new Date().toISOString() },
