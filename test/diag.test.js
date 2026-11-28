@@ -68,8 +68,8 @@ test('cache saves wait while something is playing', async () => {
   assert.equal(ran, 1);                                                  // nothing playing: right away
 });
 
-test('the report includes the environment and the period\'s events', () => {
-  const r = diag.report({ days: 1, environment: { app: 'x' } });
+test('the report includes the environment and the period\'s events', async () => {
+  const r = await diag.report({ days: 1, environment: { app: 'x' } });
   assert.equal(r.environment.app, 'x');
   assert.ok(r.events.some((e) => e.type === 'busy.start'));
   assert.ok(Array.isArray(r.summary.findings));

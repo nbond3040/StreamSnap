@@ -45,13 +45,22 @@ function remember(map, key, value, max) {
 
 class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 
+// Releases Real-Debrid has said it can't provide (no download link, an archive, not cached yet): left out of the picks for a day, so the
+// app stops choosing them (your log showed 27 of these, two of them the release that Play picked).
+const unavailableStore = require('./lib/jsonstore').createStore('unavailable-releases', { max: 3000, ttl: 24 * 3600 * 1000 });
+const releaseKey = (s) => (s && s.filename && s.size ? `${s.filename}|${s.size}` : null);
+function markUnavailable(s) { const k = releaseKey(s); if (k && !unavailableStore.get(k)) { unavailableStore.set(k, true); diag.log('release.unavailable', { file: String(s.filename).slice(0, 120) }); } }
+const isUnavailable = (s) => { const k = releaseKey(s); return !!(k && unavailableStore.get(k)); };
+
 async function resolveFinal(ref, { fresh = false } = {}) {
   const hit = fresh ? null : resolved.get(ref);
   if (hit && Date.now() - hit.at < 15 * 60 * 1000) return hit.url;
   const s = streamsByRef.get(ref);
   if (!s) throw new HttpError(404, 'Stream expired, reload the stream list.');
   remember(streamsByRef, ref, s, 6000);   // in use: keep it
-  const url = await resolveDirect(s.url);
+  let url;
+  try { url = await resolveDirect(s.url); }
+  catch (e) { if (e.unavailable) markUnavailable(s); throw e; }
   remember(resolved, ref, { url, at: Date.now() }, 2000);
   return url;
 }
@@ -97,13 +106,13 @@ async function resolveDirectInner(url, attempts) {
       r.body && r.body.cancel().catch(() => {});
       if (r.status >= 300 && r.status < 400 && loc) {
         const to = new URL(loc, url);
-        if (/^\/videos\//.test(to.pathname) && to.host === new URL(url).host) throw Object.assign(new Error(reasonFor(to.pathname.split('/').pop())), { final: true });
+        if (/^\/videos\//.test(to.pathname) && to.host === new URL(url).host) { const name = to.pathname.split('/').pop(); throw Object.assign(new Error(reasonFor(name)), { final: true, unavailable: /no_download|no_links|unavailable|rar|archive|download(ing)?/i.test(name) }); }
         return to.toString();
       }
       if (r.ok && /^(video|application\/octet-stream)/i.test(type)) return url;           // served directly, no redirect
       last = r.status === 429 ? 'Real-Debrid / Torrentio is rate limiting requests. Wait a moment and try again.' : `The stream service answered ${r.status} instead of a video.`;
     } catch (e) {
-      if (e.final) throw new HttpError(502, e.message);
+      if (e.final) throw Object.assign(new HttpError(502, e.message), { unavailable: !!e.unavailable });
       last = `Couldn’t reach the stream service (${e.name === 'TimeoutError' ? 'timed out' : e.message}).`;
     }
   }
@@ -133,9 +142,13 @@ async function readBody(req) {
  */
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+function dropUnavailable(picks) {
+  return picks.map((p) => { const list = [p.stream, ...p.alternatives].filter((s) => !isUnavailable(s)); return list.length ? { ...p, stream: list[0], alternatives: list.slice(1) } : null; }).filter(Boolean);
+}
+
 async function verifyAudio(picks, cfg, hidden) {
   const avail = player.available();
-  if (!cfg.verifyAudio || !(avail.ffprobe || avail.ffmpeg)) return picks;
+  if (!cfg.verifyAudio || !(avail.ffprobe || avail.ffmpeg)) return dropUnavailable(picks);
   // While something is playing, never compete with it for bandwidth: only use what we already know.
   const busy = health.active() > 0;
   const perRes = busy ? 1 : 3, workers = busy ? 2 : 8;
@@ -165,7 +178,7 @@ async function verifyAudio(picks, cfg, hidden) {
   })(), sleep(4500)]);
   hidden.audio = bad.size;
   return picks.map((p) => {
-    const list = [p.stream, ...p.alternatives].filter((s) => !bad.has(s.ref));
+    const list = [p.stream, ...p.alternatives].filter((s) => !bad.has(s.ref) && !isUnavailable(s));
     return list.length ? { ...p, stream: list[0], alternatives: list.slice(1) } : null;
   }).filter(Boolean);
 }
@@ -283,7 +296,11 @@ async function rawProbe(ref) {
   return info;
 }
 
-const copiesVideo = (info) => (info.video === 'h264' && info.eightBit !== false) || info.video === 'vp9' || info.video === 'av1';
+// What the app window says it can decode (sent once at startup). HEVC needs the graphics chip, so it's only passed through when the window
+// reports it can play it; otherwise HEVC is re-encoded on the CPU as before.
+const clientCaps = { hevc: false, hevc10: false };
+const copiesVideo = (info, forceTranscode = false) => !forceTranscode && ((info.video === 'h264' && info.eightBit !== false) || info.video === 'vp9' || info.video === 'av1'
+  || (info.video === 'hevc' && (info.eightBit !== false ? clientCaps.hevc : clientCaps.hevc10)));
 
 /**
  * ffmpeg arguments that remux (or transcode when needed) one file to fragmented MP4 from `t` seconds on.
@@ -291,8 +308,8 @@ const copiesVideo = (info) => (info.video === 'h264' && info.eightBit !== false)
  * trimming the audio to start at `t` instead (aresample first_pts=0) leaves the sound running seconds ahead of the picture.
  * The client asks /api/keyframe first and passes the keyframe's own time as `t`, so the two agree on where the stream starts.
  */
-function compatArgs(url, info, { t = 0, delay = 0, maxH = 1080 } = {}) {
-  const copyVideo = copiesVideo(info);
+function compatArgs(url, info, { t = 0, delay = 0, maxH = 1080, transcode = false } = {}) {
+  const copyVideo = copiesVideo(info, transcode);
   const copyAudio = info.audio === 'opus'; // Opus-in-MP4 decodes in every Chromium build, AAC needs proprietary codecs
   delay = Math.max(-10, Math.min(10, delay));
   const seekFlags = copyVideo ? ['-noaccurate_seek'] : [];
@@ -305,7 +322,7 @@ function compatArgs(url, info, { t = 0, delay = 0, maxH = 1080 } = {}) {
   const big = info.height > 1080 || maxH <= 480;
   const vf = info.height > maxH || !info.height ? ['-vf', `scale=-2:'min(${maxH},ih)'`] : [];
   return { copyVideo, args: ['-v', 'error', '-nostats', '-progress', 'pipe:2', '-fflags', '+genpts', ...inputs, '-map', '0:v:0', '-map', `${aIn}:a:${info.audioIndex || 0}?`, '-sn',
-    ...(copyVideo ? ['-c:v', 'copy'] : ['-c:v', 'libx264', '-preset', big ? 'ultrafast' : 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p', ...vf]),
+    ...(copyVideo ? ['-c:v', 'copy', ...(info.video === 'hevc' ? ['-tag:v', 'hvc1'] : [])] : ['-c:v', 'libx264', '-preset', big ? 'ultrafast' : 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p', ...vf]),
     ...(copyAudio ? ['-c:a', 'copy'] : ['-c:a', 'libopus', '-b:a', '160k', '-ac', '2', '-strict', '-2', '-af', 'aresample=async=1']),
     '-avoid_negative_ts', 'make_zero', '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', 'pipe:1'] };
 }
@@ -320,19 +337,22 @@ async function keyframeBefore(ref, t) {
   const { stdout } = await run('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-read_intervals', `${t}%+#1`, '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', url]);
   const k = parseFloat(String(stdout).split('\n')[0]);
   const out = Number.isFinite(k) && k <= t + 0.05 && t - k < 60 ? k : null;
-  diag.log('keyframe', { ref, t: Math.round(t), start: out, ms: Date.now() - tk });
+  diag.log('keyframe', { ref, at: Math.round(t), start: out, ms: Date.now() - tk });
   if (out != null) { keyframeCache.set(key, out); if (keyframeCache.size > 300) keyframeCache.delete(keyframeCache.keys().next().value); }
   return out;
 }
 
+const compatRunning = new Set();   // converter processes alive right now (to spot ones left running)
 /** Remux (or transcode when needed) to fragmented MP4 so any stream plays in the app window. */
-async function compatStream(req, res, ref, t, delay = 0, maxH = 1080, lang) {
+async function compatStream(req, res, ref, t, delay = 0, maxH = 1080, lang, transcode = false) {
   const url = await checkedUrl(ref);
   const info = await probe(ref, lang);
-  const { copyVideo, args } = compatArgs(url, info, { t, delay, maxH });
+  const { copyVideo, args } = compatArgs(url, info, { t, delay, maxH, transcode });
   const t0 = Date.now();
   const ff = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
-  ff.stdout.once('data', () => diag.log('compat.firstbyte', { ref, t: Math.round(t), ms: Date.now() - t0, copy: copyVideo, maxH }));
+  ff.stdout.once('data', () => diag.log('compat.firstbyte', { ref, at: Math.round(t), ms: Date.now() - t0, copy: copyVideo, maxH }));
+  diag.log('compat.request', { ref, at: Math.round(t), range: req.headers.range || null, running: compatRunning.size });
+  compatRunning.add(ff); ff.on('close', () => compatRunning.delete(ff));
   const entry = health.track(`vod:${ref}`, { kind: 'vod', mode: copyVideo ? 'copy' : 'transcode', label: (streamsByRef.get(ref) || {}).filename || '' });
   health.watchFfmpeg(entry, ff);
   res.writeHead(200, { 'content-type': 'video/mp4', 'cache-control': 'no-store' });
@@ -369,7 +389,7 @@ async function animeStreams(cfg, id, wanted) {
   const by = {};
   for (const kind of ['sub', 'dub']) {
     const sel = selectStreams(anime.forKind(all, kind), cfg, { ...rankOpts('series'), ignoreLanguage: true });   // anime audio isn't about the native-language flag
-    by[kind] = { picks: kind === 'dub' ? await verifyAudio(sel.picks, cfg, sel.hidden) : sel.picks, hidden: sel.hidden };
+    by[kind] = { picks: kind === 'dub' ? await verifyAudio(sel.picks, cfg, sel.hidden) : dropUnavailable(sel.picks), hidden: sel.hidden };
   }
   const pub = (picks) => picks.map((p) => ({ resolution: p.resolution, stream: publicStream(p.stream), alternatives: p.alternatives.map(publicStream) }));
   const want = wanted === 'dub' || wanted === 'sub' ? wanted : cfg.animeAudio === 'dub' ? 'dub' : 'sub';
@@ -432,6 +452,19 @@ async function embeddedVtt(ref, n) {
   return { text: job.text.startsWith('WEBVTT') ? job.text : 'WEBVTT\n\n', complete: job.done };
 }
 
+/** In the desktop app: whether video decoding runs on the graphics chip, and which codecs it can decode there. */
+async function gpuReport() {
+  if (!process.versions.electron) return null;
+  try {
+    const { app } = require('electron');
+    const status = app.getGPUFeatureStatus();
+    const info = await app.getGPUInfo('complete').catch(() => null);
+    const dec = ((info && info.videoDecoding) || []).map((d) => `${d.profile || d.codec || '?'} ${d.maxResolution ? `${d.maxResolution.width}x${d.maxResolution.height}` : ''}`.trim());
+    const dev = ((info && info.gpuDevice) || []).map((g) => `${g.vendorString || g.vendorId} ${g.deviceString || g.deviceId}${g.active ? ' (active)' : ''}`);
+    return { videoDecode: status.video_decode, gpuCompositing: status.gpu_compositing, devices: dev, hardwareDecodes: dec.slice(0, 40) };
+  } catch (e) { return { error: String(e.message).slice(0, 120) }; }
+}
+
 let ffmpegVersion = null;
 async function diagEnvironment() {
   if (ffmpegVersion == null) { const { stdout } = await run('ffmpeg', ['-hide_banner', '-version']); ffmpegVersion = String(stdout || '').split('\n')[0].slice(0, 120) || 'not installed'; }
@@ -441,7 +474,7 @@ async function diagEnvironment() {
   return {
     app: version, node: process.versions.node, electron: process.versions.electron || null, chrome: process.versions.chrome || null,
     os: `${os.type()} ${os.release()} ${os.arch()}`, cpus: os.cpus().length, cpuModel: (os.cpus()[0] || {}).model, ramGB: Math.round(os.totalmem() / 1e9), ffmpeg: ffmpegVersion,
-    players: player.available(), throughputKbps: Math.round(health.throughput()) || null,
+    players: player.available(), throughputKbps: Math.round(health.throughput()) || null, gpu: await gpuReport(),
     settings: { player: cfg.player, preferredResolution: cfg.preferredResolution, resolutions: cfg.resolutions, verifyAudio: cfg.verifyAudio, allowUncached: cfg.allowUncached, hdrPolicy: cfg.hdrPolicy, liveTv: !!cfg.xtreamUrl, animeAudio: cfg.animeAudio, customTorrentio: !!cfg.torrentioUrl },
   };
 }
@@ -766,13 +799,19 @@ function createServer(port) {
       }
       return { ok: true };
     },
+    async 'POST /api/caps'(req) {
+      const b = await readBody(req);
+      clientCaps.hevc = b.hevc === true; clientCaps.hevc10 = b.hevc10 === true;
+      diag.log('caps', { hevc: clientCaps.hevc, hevc10: clientCaps.hevc10, mse: b.mse === true });
+      return clientCaps;
+    },
     async 'GET /api/diagnostics'() {
-      const r = diag.summarize(diag.report({ days: 1 }).events, Date.now() - 86400000);
+      const r = diag.recent();
       return { enabled: diag.enabled(), file: diag.file(), last24h: r };
     },
     async 'GET /api/diagnostics/report'(req, q) {
       const days = Math.min(30, Math.max(1, Number(q.get('days')) || 7));
-      return diag.report({ days, environment: await diagEnvironment() });
+      return diag.report({ days, environment: await diagEnvironment() });   // reads the log file in slices, never freezing playback
     },
     async 'POST /api/diagnostics/clear'() { diag.clear(); return { ok: true }; },
     // ---- Downloads and DVR ----
@@ -892,7 +931,7 @@ function createServer(port) {
         if (!cfg.xtreamUrl || !player.available().ffmpeg) throw new HttpError(400, player.available().ffmpeg ? 'Live TV isn\'t set up.' : 'Live TV needs ffmpeg (sudo dnf/apt install ffmpeg).');
         return await live.streamLive(res, xtream.clientFor(cfg).liveUrl(m[1]), m[1], parseInt(url.searchParams.get('a'), 10) || 0, [1080, 720, 480].includes(Number(url.searchParams.get('q'))) ? Number(url.searchParams.get('q')) : 1080);
       }
-      if ((m = /^\/api\/compat\/([0-9a-f]{20})$/.exec(url.pathname)) && req.method === 'GET') return await compatStream(req, res, m[1], parseFloat(url.searchParams.get('t')) || 0, parseFloat(url.searchParams.get('a')) || 0, [1080, 720, 480].includes(Number(url.searchParams.get('q'))) ? Number(url.searchParams.get('q')) : 1080, /^[a-z]{2,3}$/.test(url.searchParams.get('al') || '') ? url.searchParams.get('al') : undefined);
+      if ((m = /^\/api\/compat\/([0-9a-f]{20})$/.exec(url.pathname)) && req.method === 'GET') return await compatStream(req, res, m[1], parseFloat(url.searchParams.get('t')) || 0, parseFloat(url.searchParams.get('a')) || 0, [1080, 720, 480].includes(Number(url.searchParams.get('q'))) ? Number(url.searchParams.get('q')) : 1080, /^[a-z]{2,3}$/.test(url.searchParams.get('al') || '') ? url.searchParams.get('al') : undefined, url.searchParams.get('tx') === '1');
       if ((m = /^\/api\/embsub\/([0-9a-f]{20})\/(\d{1,2})\.vtt$/.exec(url.pathname)) && req.method === 'GET') {
         let vtt; try { vtt = await embeddedVtt(m[1], Number(m[2])); } catch (e) { throw new HttpError(502, e.message); }
         res.writeHead(200, { 'content-type': 'text/vtt; charset=utf-8', 'cache-control': 'no-store', 'x-complete': vtt.complete ? '1' : '0' });

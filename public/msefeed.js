@@ -1,0 +1,125 @@
+'use strict';
+/* Feeds a converted (fragmented MP4) stream into the video element through Media Source Extensions instead of handing the browser the
+   URL. Handed a URL, the browser keeps only ~2.5 s of a stream like this ready, can't seek inside it, and may drop and re-request it;
+   fed this way, the player decides: it keeps up to `ahead` seconds ready (so a slow patch at the provider or a busy moment here doesn't
+   reach the screen), seeking inside what's loaded is instant, and when the connection ends early it carries on from the end of the
+   buffer by itself.
+
+   MseFeed(video, {
+     url(at): string            stream URL starting at `at` seconds (a keyframe)
+     keyframe(at): Promise<num> where a stream asked to start at `at` really starts (the keyframe at or before it)
+     start: number              where this stream starts (already a keyframe)
+     duration: number           length of the whole title, for knowing when an ending is the real end
+     mime: string               e.g. 'video/mp4; codecs="avc1.640028,opus"'
+     onFatal(err)               the browser refused the stream: the caller falls back to plain playback
+   })                           -> { stop(), buffered(at) }   timeline inside the element: seconds since `start` */
+function MseFeed(video, o) {
+  const ahead = o.ahead || 120, behind = o.behind || 30;
+  // The browser also caps how much a video buffer may hold (~150 MB) and silently throws away data, even the part playing, past that.
+  // So "ahead" is limited by size too: what fits in ~100 MB at this stream's bitrate, less what's kept behind.
+  const BUDGET = o.budget || 100 * 1024 * 1024;
+  let appended = 0, appendedSecs = 0;
+  const bytesPerSec = () => (appendedSecs > 5 ? appended / appendedSecs : 0);
+  const aheadLimit = () => { const r = bytesPerSec(); return r ? Math.max(15, Math.min(ahead, BUDGET / r - behind)) : ahead; };
+  const ms = new MediaSource();
+  let feedStarted = 0, sb = null, stopped = false, ac = null, objectUrl = URL.createObjectURL(ms), restarts = 0;
+  const sleep = (ms2) => new Promise((r) => setTimeout(r, ms2));
+  const dlog = (type, f) => { if (typeof Diag !== 'undefined') Diag.log(type, f); };
+
+  const bufEnd = () => { const b = sb && sb.buffered; return b && b.length ? b.end(b.length - 1) : 0; };
+  const waitIdle = () => (sb && sb.updating ? new Promise((r) => sb.addEventListener('updateend', r, { once: true })) : Promise.resolve());
+
+  async function append(buf) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await waitIdle();
+      if (stopped) return;
+      const before = bufEnd();
+      try { sb.appendBuffer(buf); await waitIdle(); appended += buf.length; appendedSecs += Math.max(0, bufEnd() - before); return; }
+      catch (e) {
+        if (e.name !== 'QuotaExceededError') throw e;
+        await evict(5);                                   // memory full: let go of more of what's behind, then try again
+        await sleep(300);
+      }
+    }
+  }
+  async function evict(keep = behind) {
+    const cut = video.currentTime - keep;
+    if (!sb || cut <= 1 || !sb.buffered.length || sb.buffered.start(0) >= cut) return;
+    await waitIdle();
+    try { sb.remove(0, cut); await waitIdle(); } catch { /* nothing to remove */ }
+  }
+
+  /** Read one HTTP stream into the buffer; true when it reached the real end of the title. */
+  async function feedFrom(at) {
+    ac = new AbortController();
+    const res = await fetch(o.url(at), { signal: ac.signal });
+    if (!res.ok || !res.body) throw new Error(`The stream answered ${res.status}`);
+    const reader = res.body.getReader();
+    feedStarted = Date.now();
+    let pending = [], size = 0;
+    const flush = async () => { if (!size) return; const b = new Uint8Array(size); let p = 0; for (const c of pending) { b.set(c, p); p += c.length; } pending = []; size = 0; await append(b); };
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (stopped) { reader.cancel().catch(() => {}); return true; }
+      if (done) { await flush(); dlog('mse.streamEnd', { from: Math.round(at), loadedTo: Math.round(o.start + bufEnd()), mbPerMin: Math.round(bytesPerSec() * 60 / 1e6) }); break; }
+      pending.push(value); size += value.length;
+      if (size >= 512 * 1024) await flush();          // append in ~0.5 MB pieces
+      // enough is ready: stop reading (the server and ffmpeg wait with us) until the viewer catches up
+      while (!stopped && bufEnd() - video.currentTime > aheadLimit()) { await flush(); await evict(); await sleep(500); }
+    }
+    const reached = o.start + bufEnd();
+    return !o.duration || reached >= o.duration - Math.min(Math.max(30, o.duration * 0.02), o.duration * 0.1);
+  }
+
+  async function run() {
+    let at = o.start;
+    for (;;) {
+      let done = false;
+      try { done = await feedFrom(at); }
+      catch (e) {
+        if (stopped) return;
+        if (!sb || !sb.buffered.length) { stopped = true; o.onFatal && o.onFatal(e); return; }   // nothing played yet: let the caller decide
+        dlog('mse.error', { error: String(e.message || e).slice(0, 120) });
+      }
+      if (stopped) return;
+      if (done) { await waitIdle(); try { if (ms.readyState === 'open') ms.endOfStream(); } catch { /* already ended */ } return; }
+      // The connection ended early (the provider dropped it, a link expired, the converter stopped): carry on from the end of the buffer.
+      // The new stream starts at a keyframe a little before that point; appending it over the overlap replaces those frames exactly.
+      if (++restarts > 8) { stopped = true; o.onFatal && o.onFatal(new Error('The stream keeps stopping.')); return; }
+      const want = o.start + bufEnd() - 1;
+      let k = await o.keyframe(want).catch(() => null);
+      if (!Number.isFinite(k) || k < o.start || k > want) k = want;
+      dlog('mse.resume', { from: Math.round(want), keyframe: Math.round(k), attempt: restarts });
+      await waitIdle();
+      try { sb.abort(); } catch { /* nothing half-read */ }   // the cut-off stream left a half-read piece: drop it before starting the next one
+      sb.timestampOffset = k - o.start;
+      at = k;
+      await sleep(Math.min(4000, 400 * restarts));
+    }
+  }
+
+  ms.addEventListener('sourceopen', () => {
+    try {
+      sb = ms.addSourceBuffer(o.mime);
+      sb.mode = 'segments';
+      if (o.duration) ms.duration = Math.max(1, o.duration - o.start);
+    } catch (e) { stopped = true; o.onFatal && o.onFatal(e); return; }
+    run();
+  }, { once: true });
+  video.src = objectUrl;
+
+  return {
+    stop() { stopped = true; if (ac) ac.abort(); try { URL.revokeObjectURL(objectUrl); } catch { /* fine */ } },
+    /** True when element time `t` is already loaded, so a seek there needs no new stream. */
+    buffered(t) { const b = sb && sb.buffered; if (!b) return false; for (let i = 0; i < b.length; i++) if (t >= b.start(i) && t < b.end(i) - 0.5) return true; return false; },
+  };
+}
+
+/** The MSE type for a converted stream, from what the server reported about the file. */
+MseFeed.mimeFor = (info) => {
+  const v = info.copyVideo ? ({ h264: 'avc1.640028', vp9: 'vp09.00.40.08', av1: 'av01.0.08M.08', hevc: info.eightBit === false ? 'hvc1.2.4.L153.90' : 'hvc1.1.6.L153.90' }[info.video] || null) : 'avc1.640028';
+  if (!v) return null;
+  const hasAudio = (info.audioTracks || []).length > 0;
+  return `video/mp4; codecs="${v}${hasAudio ? ',opus' : ''}"`;
+};
+MseFeed.supported = (mime) => !!(mime && window.MediaSource && MediaSource.isTypeSupported(mime));

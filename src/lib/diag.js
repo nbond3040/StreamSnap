@@ -8,7 +8,7 @@ const path = require('path');
 const { monitorEventLoopDelay } = require('perf_hooks');
 const config = require('./config');
 
-const RING = 6000, FILE_MAX = 5 * 1024 * 1024;
+const RING = 25000, FILE_MAX = 5 * 1024 * 1024;
 const ring = [];
 let pending = [], flushTimer = null, enabledCache = { at: 0, on: true };
 const busy = new Map();                  // background activity name -> how many are running
@@ -44,6 +44,7 @@ function log(type, fields = {}) {
   const clean = {};
   for (const [k, v] of Object.entries(fields)) if (v !== undefined) clean[k] = scrub(v);
   const e = { t: Date.now(), type, ...clean };
+  e.t = Date.now(); e.type = type;   // a field called t or type must never replace the event's own time and kind (it once did, and those events vanished)
   ring.push(e); if (ring.length > RING) ring.shift();
   pending.push(JSON.stringify(e));
   if (!flushTimer) { flushTimer = setTimeout(flush, 1500); if (flushTimer.unref) flushTimer.unref(); }
@@ -87,14 +88,23 @@ function start(playing) {
 }
 
 // ---- the report ----
-function readAll() {
-  // the file holds more history than memory; fall back to memory alone if it can't be read
+// Reading the log back used to parse up to 10 MB in one go, which froze the whole app (and every stream) for 1.5-6 seconds whenever
+// Settings opened or a report was saved. Now it reads in the background and parses in slices, letting streams through in between.
+const tick = () => new Promise((r) => setImmediate(r));
+async function readAll() {
   const out = [];
   for (const f of [file() + '.1', file()]) {
-    try { for (const line of fs.readFileSync(f, 'utf8').split('\n')) if (line) { try { out.push(JSON.parse(line)); } catch { /* torn line */ } } } catch { /* none */ }
+    let text = '';
+    try { text = await fs.promises.readFile(f, 'utf8'); } catch { continue; }
+    const lines = text.split('\n'); text = '';
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i]) { try { out.push(JSON.parse(lines[i])); } catch { /* torn line */ } }
+      if (i % 2000 === 1999) await tick();
+    }
   }
   const seen = new Set(out.map((e) => `${e.t}|${e.type}`));
   for (const e of ring) if (!seen.has(`${e.t}|${e.type}`)) out.push(e);
+  await tick();
   return out.sort((a, b) => a.t - b.t);
 }
 
@@ -135,8 +145,8 @@ function summarize(events, sinceMs) {
 }
 const median = (a) => { if (!a.length) return null; const b = [...a].sort((x, y) => x - y); return Math.round(b[b.length >> 1]); };
 
-function report({ days = 7, environment = {} } = {}) {
-  const events = readAll();
+async function report({ days = 7, environment = {} } = {}) {
+  const events = await readAll();
   const since = Date.now() - days * 86400000;
   return { generatedAt: new Date().toISOString(), environment, summary: summarize(events, since), events: events.filter((e) => e.t >= since).slice(-20000) };
 }
@@ -160,4 +170,7 @@ function context(key, from, to) {
   return { busy: [...overlapping], verdict: last ? last.verdict : undefined, inKbps: last ? last.inKbps : undefined, needKbps: last ? last.needKbps : undefined };
 }
 
-module.exports = { scrub, context, log, begin, busyNow, timeSync, start, report, summarize, clear, file, enabled };
+/** The last day, from memory only: cheap enough for the Settings page to ask any time. */
+const recent = () => summarize(ring, Date.now() - 86400000);
+
+module.exports = { recent, scrub, context, log, begin, busyNow, timeSync, start, report, summarize, clear, file, enabled };

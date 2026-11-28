@@ -20,7 +20,7 @@ const Player = (() => {
 
   // ---------- opening / loading ----------
   async function open(c, resolution, startAt) {
-    cancelAutoplay(); ctx = c; nextPromise = null; activeSub = -1; earlyEnds = 0; $('#pWarn').hidden = true; watch.reset(true);
+    cancelAutoplay(); ctx = c; nextPromise = null; activeSub = -1; earlyEnds = 0; failovers = 0; failedRefs.clear(); $('#pWarn').hidden = true; watch.reset(true);
     maxH = 1080;
     pick = ctx.picks.find((p) => p.resolution === resolution) || ctx.picks[0];
     $('#pTitle').textContent = ctx.title;
@@ -52,6 +52,16 @@ const Player = (() => {
   }
 
   let srcSeq = 0, pendingSeek = 0;
+  let feed = null;                 // the MSE feeder of the current converted stream, if one is used
+  const mseOff = new Set();        // streams the browser refused through MSE: played the plain way
+  const forceTx = new Set();       // HEVC streams the graphics chip couldn't decode after all: re-encoded on the CPU instead
+  function stopFeed() { if (feed) { feed.stop(); feed = null; } }
+  // with the feeder, the exact spot is reached by a normal seek once that part is loaded
+  const jumpWhenLoaded = () => {
+    if (!feed || !pendingSeek) return;
+    if (feed.buffered(pendingSeek)) { const t = pendingSeek; pendingSeek = 0; video.currentTime = t; }
+  };
+  for (const ev of ['progress', 'loadeddata', 'canplay', 'timeupdate']) video.addEventListener(ev, jumpWhenLoaded);
   /**
    * Point the video at the stream, starting at `at`. A converted stream is not seekable in the browser (it has no length or index),
    * so every jump re-opens it. One that copies the video can only begin on a keyframe, up to several seconds before `at`: ask where it
@@ -71,14 +81,37 @@ const Player = (() => {
         if (k && Number.isFinite(k.start)) start = k.start;
       }
       offset = start;
+      const compatUrl = (from) => `/api/compat/${stream.ref}?t=${from}&a=${audioDelay / 1000}${alParam()}` + (maxH < 1080 ? `&q=${maxH}` : '') + (forceTx.has(stream.ref) ? '&tx=1' : '');
+      // Preferred: feed the stream into the element ourselves (a big buffer, instant seeks inside it, reconnects without a restart)
+      const mime = MseFeed.mimeFor(info);
+      if (!mseOff.has(stream.ref) && MseFeed.supported(mime)) {
+        stopFeed();
+        const s0 = stream;
+        feed = MseFeed(video, {
+          url: compatUrl, start, duration: total(), mime,
+          keyframe: (t) => api(`/keyframe?ref=${s0.ref}&t=${t}`).then((k) => k.start),
+          onFatal: (e) => {                                   // the browser wouldn't take this stream this way: play it the plain way
+            if (stream !== s0 || seq !== srcSeq) return;
+            Diag.log('mse.fallback', { key: `vod:${s0.ref}`, error: String(e && e.message || e).slice(0, 120) });
+            mseOff.add(s0.ref); setSource(cur() || at, !video.paused || play);
+          },
+        });
+        pendingSeek = at - start > 0.5 ? at - start : 0;      // jump to the exact spot as soon as it's loaded (no fast lead-in needed)
+        Diag.log('seek.open', { key: `vod:${stream.ref}`, at: Math.round(at), start: Math.round(start * 10) / 10, mse: true });
+        shiftCues();
+        if (play) video.play().catch(() => {});
+        return;
+      }
+      stopFeed();
       // the lead-in plays at up to 8x, which needs the file 8x faster than normal: only as fast as a ~30 Mbit/s link allows for this
       // file's bitrate, and not at all for heavy files (a 4K stream at 8x would stall); then it simply starts at the keyframe
       const kbps = stream.size && info.duration ? (stream.size * 8) / info.duration / 1000 : 0;
       const rate = kbps ? Math.min(8, Math.floor(30000 / kbps)) : 4;
       if (play && at - start > 0.7 && at - start < 12 && rate >= 2) { pendingSeek = at - start; video.defaultPlaybackRate = rate; watchLeadIn(); }
       Diag.log('seek.open', { key: `vod:${stream.ref}`, at: Math.round(at), start: Math.round(start * 10) / 10, leadIn: Math.round((at - start) * 10) / 10, rate: pendingSeek ? rate : 1, kbps: Math.round(kbps) || null });
-      video.src = `/api/compat/${stream.ref}?t=${start}&a=${audioDelay / 1000}${alParam()}` + (maxH < 1080 ? `&q=${maxH}` : '');
+      video.src = compatUrl(start);
     } else {
+      stopFeed();
       offset = 0; video.src = `/api/stream/${stream.ref}`;
       video.addEventListener('loadedmetadata', () => { if (at) video.currentTime = at; }, { once: true });
     }
@@ -86,7 +119,7 @@ const Player = (() => {
     if (play) video.play().catch(() => {});
   }
   function finishLeadIn() {
-    if (!pendingSeek) return;
+    if (!pendingSeek || feed) return;
     if (video.currentTime >= pendingSeek - 0.05 || video.ended) { pendingSeek = 0; video.defaultPlaybackRate = 1; video.playbackRate = 1; }
   }
   video.addEventListener('timeupdate', finishLeadIn);
@@ -127,6 +160,14 @@ const Player = (() => {
   let retriedFresh = null;   // stream ref we've already retried with a freshly resolved link
   video.addEventListener('error', async () => {
     if (!stream || !video.getAttribute('src')) return;
+    if (mode === 'compat' && info.video === 'hevc' && info.copyVideo && !forceTx.has(stream.ref)) {   // passed-through HEVC didn't decode here
+      Diag.log('hevc.fallback', { key: `vod:${stream.ref}`, code: video.error ? video.error.code : null });
+      forceTx.add(stream.ref); info.copyVideo = false; const t = cur(); stopFeed(); return setSource(t, true);
+    }
+    if (feed) {                                            // fed through MSE and the browser choked on it: play it the plain way
+      Diag.log('mse.fallback', { key: `vod:${stream.ref}`, code: video.error ? video.error.code : null });
+      mseOff.add(stream.ref); const t = cur(); stopFeed(); return setSource(t, true);
+    }
     const my = token, bad = stream;
     if (mode === 'direct' && !fellBack && info.ffmpeg !== false && (window.APPINFO || {}).players?.ffmpeg) {
       fellBack = true; mode = 'compat'; setSource(cur(), true); return;
@@ -136,6 +177,19 @@ const Player = (() => {
     Diag.log('play.error', { key: `vod:${bad.ref}`, code: video.error ? video.error.code : null, mode, ok: check ? !!check.ok : null, reason: check && check.reason ? String(check.reason).slice(0, 160) : undefined });
     if (my !== token || stream !== bad) return;
     if (check && check.ok && retriedFresh !== bad.ref) { retriedFresh = bad.ref; fellBack = false; setSource(cur(), true); return; }
+    // Real-Debrid can't provide this release (no download link, an archive...): move to the next one at the same quality by itself
+    if (check && !check.ok && /no download link|archive|still downloading/i.test(check.reason || '') && failovers < 4) {
+      const alt = (pick.alternatives || []).find((x) => x.ref !== bad.ref && !failedRefs.has(x.ref));
+      failedRefs.add(bad.ref);
+      if (alt) {
+        failovers++;
+        Diag.log('failover', { from: `vod:${bad.ref}`, to: `vod:${alt.ref}`, res: pick.resolution, reason: String(check.reason).slice(0, 80) });
+        toast('That release isn’t available on Real-Debrid any more. Trying another one…');
+        const np = { ...pick, stream: alt, alternatives: pick.alternatives.filter((x) => x.ref !== alt.ref) };
+        ctx.picks = ctx.picks.map((x) => (x === pick ? np : x)); pick = np; buildMenus();
+        return load(alt, cur(), true);
+      }
+    }
     const actions = [h('button', { class: 'btn', onclick: () => { retriedFresh = null; load(bad, cur(), true); } }, 'Try again')];
     const lower = ctx.picks[ctx.picks.findIndex((x) => x === pick) + 1];
     if (lower) actions.push(h('button', { class: 'btn ghost', onclick: () => switchQuality(lower.resolution) }, `Try ${resLabel(lower.resolution)}`));
@@ -146,7 +200,8 @@ const Player = (() => {
   // The browser says "ended" whenever the data stops, and a converted stream's data also stops when the connection to the provider
   // drops partway through. Only a stop near the real end of the episode counts as finishing it (watched, Up next); anything earlier
   // is an interruption: carry on from the same spot.
-  let earlyEnds = 0;
+  let earlyEnds = 0, failovers = 0;
+  const failedRefs = new Set();
   video.addEventListener('ended', () => {
     if (!ctx || !stream) return;
     const d = duration || 0, t = cur();
@@ -187,6 +242,12 @@ const Player = (() => {
   // Chromium can't decode AC3/E-AC3/DTS and plays those files silently without raising an error.
   // If nothing has been decoded a few seconds into playback, switch to the converting stream.
   setInterval(() => {
+    // passed-through HEVC that this window can't actually decode plays sound with no picture and raises no error: convert it instead
+    if (!root.hidden && !video.paused && mode === 'compat' && info.video === 'hevc' && info.copyVideo && !forceTx.has(stream.ref) && video.currentTime > 3
+      && (!video.videoWidth || (video.getVideoPlaybackQuality && video.getVideoPlaybackQuality().totalVideoFrames === 0))) {
+      Diag.log('hevc.fallback', { key: `vod:${stream.ref}`, reason: 'no picture' });
+      forceTx.add(stream.ref); info.copyVideo = false; const t = cur(); stopFeed(); setSource(t, true); return;
+    }
     if (root.hidden || video.paused || video.muted || video.currentTime < 3 || mode === 'compat' || fellBack) return;
     if (video.webkitAudioDecodedByteCount === 0) {
       if ((window.APPINFO || {}).players?.ffmpeg) { fellBack = true; mode = 'compat'; toast('Converting audio for playback…'); setSource(cur(), true); }
@@ -221,10 +282,14 @@ const Player = (() => {
 
   // ---------- controls ----------
   function toggle() { video.paused ? video.play().catch(() => {}) : video.pause(); }
+  let lastSeek = { t: -1, at: 0 };
   function seekTo(t) {
     t = Math.min(Math.max(0, t), Math.max(0, total() - 1));
+    if (Math.abs(t - lastSeek.t) < 0.5 && Date.now() - lastSeek.at < 400) return;   // one click can arrive twice: don't open two streams
+    lastSeek = { t, at: Date.now() };
     Diag.log('seek', { key: stream ? `vod:${stream.ref}` : '', from: Math.round(cur()), to: Math.round(t), mode });
-    if (mode === 'compat') setSource(t, true);          // a converted stream can't be seeked inside the browser: re-open it there
+    if (mode === 'compat' && feed && feed.buffered(t - offset)) { video.currentTime = t - offset; return; }   // already loaded: instant
+    if (mode === 'compat') setSource(t, true);          // otherwise a converted stream is re-opened there
     else video.currentTime = t;
   }
   video.addEventListener('click', toggle);
@@ -483,7 +548,7 @@ const Player = (() => {
   function close() {
     if (root.hidden) return;
     markProgress(); token++; cancelAutoplay();
-    video.pause(); video.removeAttribute('src'); video.load();
+    stopFeed(); video.pause(); video.removeAttribute('src'); video.load();
     for (const t of subTracks) t.track.mode = 'disabled';
     root.hidden = true; $('#pWarn').hidden = true; document.body.style.overflow = '';
     if (document.fullscreenElement) document.exitFullscreen();

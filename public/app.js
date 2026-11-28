@@ -774,6 +774,14 @@ view.addEventListener('wheel', (e) => {
   st.timer = setTimeout(() => { st.acc = 0; st.target = null; }, 350);
   wheelState.set(row, st);
 }, { passive: false });
+// Tell the server what this window can decode: HEVC (on the graphics chip) can then be passed through instead of re-encoded on the CPU.
+(() => {
+  const ok = (c) => {
+    const t = `video/mp4; codecs="${c}"`;
+    try { return document.createElement('video').canPlayType(t) !== '' || !!(window.MediaSource && MediaSource.isTypeSupported(t)); } catch { return false; }
+  };
+  api('/caps', { hevc: ok('hvc1.1.6.L153.90'), hevc10: ok('hvc1.2.4.L153.90'), mse: !!window.MediaSource }).catch(() => {});
+})();
 Promise.allSettled([api('/info'), api('/library'), api('/config')]).then(([info, lib, cfg]) => {
   if (info.status === 'fulfilled') APPINFO = info.value;
   if (lib.status === 'fulfilled') lib.value.library.forEach((m) => libraryIds.add(m.id));

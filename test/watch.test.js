@@ -62,3 +62,11 @@ test('every skip starts a fresh measurement, and loops or jumps are not mistaken
   assert.equal(w._drift.samples.length, 0);
   w.stop();
 });
+
+test('waits right after a skip are not counted as the stream stalling', () => {
+  const v = fakeVideo(), w = PlaybackWatch(v, { warmupMs: 0, stallCount: 3, onBehind: () => { throw new Error('should not restart'); } });
+  v.dispatchEvent(new Event('playing'));
+  for (let i = 0; i < 4; i++) { v.dispatchEvent(new Event('seeking')); v.dispatchEvent(new Event('waiting')); v.dispatchEvent(new Event('playing')); }
+  w.check();                                                     // four skips, four short waits: no restart
+  w.stop();
+});

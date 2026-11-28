@@ -92,7 +92,8 @@ function PlaybackWatch(video, opts) {
   video.addEventListener('playing', () => { endStall(); played = true; });
   video.addEventListener('seeking', () => { lastSeekAt = Date.now(); });
   video.addEventListener('emptied', () => { endStall({ closed: true }); played = false; });
-  video.addEventListener('waiting', () => { if (video.currentTime > 0 && Date.now() - startedAt >= o.warmupMs) stalls.push(Date.now()); });
+  // only stalls in the middle of playback count towards "keeps stalling": not the short waits right after a skip or a new stream
+  video.addEventListener('waiting', () => { if (video.currentTime > 0 && played && Date.now() - lastSeekAt > 4000 && Date.now() - startedAt >= o.warmupMs) stalls.push(Date.now()); });
   timer = setInterval(() => { check(); driftCheck(); }, 2000);
   reset(true);
   return { reset, check, driftCheck, _drift: drift, stop: () => clearInterval(timer), get strikes() { return strikes; } };
