@@ -48,6 +48,10 @@ test('compat arguments: copied video starts on a keyframe without trimming the a
   assert.equal(copy.copyVideo, true);
   assert.ok(copy.args.includes('-noaccurate_seek'));
   assert.ok(!copy.args.join(' ').includes('first_pts'), 'trimming the audio to start at t desynchronises it from the keyframe-aligned video');
+  assert.ok(!copy.args.includes('-reconnect'), 'a local file needs no reconnecting');
+  const remote = compatArgs('https://host/file.mkv', { video: 'h264', eightBit: true, audio: 'ac3' }, { t: 30, delay: 0.2 });
+  assert.equal(remote.args.filter((x) => x === '-reconnect_on_network_error').length, 2, 'both inputs reconnect after a dropped connection');
+  assert.ok(remote.args.indexOf('-reconnect') < remote.args.indexOf('-i'), 'reconnect options come before the input');
   const hevc = compatArgs('u', { video: 'hevc', audio: 'ac3', height: 2160 }, { t: 30 });
   assert.equal(hevc.copyVideo, false);
   assert.ok(!hevc.args.includes('-noaccurate_seek'));

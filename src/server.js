@@ -296,9 +296,11 @@ function compatArgs(url, info, { t = 0, delay = 0, maxH = 1080 } = {}) {
   const copyAudio = info.audio === 'opus'; // Opus-in-MP4 decodes in every Chromium build, AAC needs proprietary codecs
   delay = Math.max(-10, Math.min(10, delay));
   const seekFlags = copyVideo ? ['-noaccurate_seek'] : [];
+  // a dropped connection to the provider used to end the converted stream (and the player took that for the end of the episode)
+  const retry = /^https?:/i.test(url) ? ['-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_on_network_error', '1', '-reconnect_delay_max', '5'] : [];
   const inputs = delay
-    ? [...seekFlags, '-ss', String(t), '-i', url, '-itsoffset', String(delay), ...seekFlags, '-ss', String(t), '-i', url]
-    : [...seekFlags, '-ss', String(t), '-i', url];
+    ? [...seekFlags, ...retry, '-ss', String(t), '-i', url, '-itsoffset', String(delay), ...seekFlags, ...retry, '-ss', String(t), '-i', url]
+    : [...seekFlags, ...retry, '-ss', String(t), '-i', url];
   const aIn = delay ? 1 : 0;
   const big = info.height > 1080 || maxH <= 480;
   const vf = info.height > maxH || !info.height ? ['-vf', `scale=-2:'min(${maxH},ih)'`] : [];

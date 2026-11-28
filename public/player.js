@@ -20,7 +20,7 @@ const Player = (() => {
 
   // ---------- opening / loading ----------
   async function open(c, resolution, startAt) {
-    cancelAutoplay(); ctx = c; nextPromise = null; activeSub = -1; $('#pWarn').hidden = true; watch.reset(true);
+    cancelAutoplay(); ctx = c; nextPromise = null; activeSub = -1; earlyEnds = 0; $('#pWarn').hidden = true; watch.reset(true);
     maxH = 1080;
     pick = ctx.picks.find((p) => p.resolution === resolution) || ctx.picks[0];
     $('#pTitle').textContent = ctx.title;
@@ -143,7 +143,23 @@ const Player = (() => {
     const why = check && !check.ok ? check.reason : (APPINFO.players.ffmpeg ? 'The file loads but its format can’t be played. Try another quality.' : 'Install ffmpeg for automatic format conversion, or try another quality.');
     status('err', 'This stream can’t be played.', h('div', {}, h('div', { class: 'subtle', style: 'margin:8px 0 14px;max-width:46ch' }, why), h('div', { class: 'row', style: 'justify-content:center' }, actions)));
   });
-  video.addEventListener('ended', () => { markProgress(true); autoplayCountdown(); });
+  // The browser says "ended" whenever the data stops, and a converted stream's data also stops when the connection to the provider
+  // drops partway through. Only a stop near the real end of the episode counts as finishing it (watched, Up next); anything earlier
+  // is an interruption: carry on from the same spot.
+  let earlyEnds = 0;
+  video.addEventListener('ended', () => {
+    if (!ctx || !stream) return;
+    const d = duration || 0, t = cur();
+    const nearEnd = d > 0 && t >= d - Math.min(Math.max(45, d * 0.03), d * 0.1);   // the last 45 s or so (less for a short video)
+    Diag.log('ended', { key: `vod:${stream.ref}`, pos: Math.round(t), dur: Math.round(d), nearEnd, mode });
+    if (nearEnd) { markProgress(true); autoplayCountdown(); return; }
+    if (!d) { markProgress(); return; }                                   // length unknown: can't tell, so neither mark it watched nor move on
+    markProgress();
+    if (++earlyEnds > 3) return status('err', 'The stream keeps stopping before the end of this episode.', h('div', { class: 'row', style: 'justify-content:center;margin-top:12px' },
+      h('button', { class: 'btn', onclick: () => { earlyEnds = 0; load(stream, t, true); } }, 'Try again'), ...(ctx.picks.length > 1 ? [h('button', { class: 'btn ghost', onclick: () => $('#pQ').click() }, 'Pick another quality')] : [])));
+    toast('The stream stopped early. Picking up where it left off…');
+    load(stream, Math.max(0, t - 2), true);
+  });
   // When an episode finishes and Autoplay next is on, show "Up next" with a short countdown, then start it. Any other action cancels.
   let autoTimer = null;
   function cancelAutoplay() { clearInterval(autoTimer); autoTimer = null; $('#pUpNext').hidden = true; }
