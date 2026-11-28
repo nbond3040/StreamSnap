@@ -32,6 +32,14 @@ const anime = require('./lib/anime');
 const franchise = require('./lib/franchise');
 const diag = require('./lib/diag');
 const gpuenc = require('./lib/gpu');
+const source = require('./lib/source');
+let selfPort = 0;   // this server's port, for handing ffmpeg a local address
+/** Where ffmpeg / ffprobe read a release from: through this server, which keeps the file's start and end in memory. */
+const localSrc = (ref) => (selfPort ? `http://127.0.0.1:${selfPort}/api/src/${ref}` : null);
+const srcOpts = (ref) => ({
+  getUrl: (fresh) => (fresh ? (resolved.delete(ref), resolveFinal(ref, { fresh: true })) : resolveFinal(ref)),
+  onBytes: (n) => { const e = health.entry(`vod:${ref}`); if (e) health.countIn(e, n); },
+});
 const TITLE_ID = /^(tt\d+|kitsu:\d+)$/;                          // a movie, show or anime: IMDb or Kitsu id
 const EPISODE_ID = /^(tt\d+(:\d+:\d+)?|kitsu:\d+(:\d+)?)$/;   // ...or one of its episodes
 const langName = (tag) => { const k = String(tag || '').toLowerCase(); return (Object.values(LANGS).find((l) => l.iso3 === k) || LANGS[k] || {}).name || ''; };
@@ -340,7 +348,7 @@ const keyframeCache = new Map();
 async function keyframeBefore(ref, t) {
   const key = `${ref}|${Math.round(t * 10)}`;
   if (keyframeCache.has(key)) return keyframeCache.get(key);
-  const url = await checkedUrl(ref);
+  const url = localSrc(ref) ? (await resolveFinal(ref), localSrc(ref)) : await checkedUrl(ref);
   const tk = Date.now();
   const { stdout } = await run('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-read_intervals', `${t}%+#1`, '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', url]);
   const k = parseFloat(String(stdout).split('\n')[0]);
@@ -353,7 +361,8 @@ async function keyframeBefore(ref, t) {
 const compatRunning = new Set();   // converter processes alive right now (to spot ones left running)
 /** Remux (or transcode when needed) to fragmented MP4 so any stream plays in the app window. */
 async function compatStream(req, res, ref, t, delay = 0, maxH = 1080, lang, transcode = false) {
-  const url = await checkedUrl(ref);
+  // through the local copy of the file's start and end when possible (a stale link is replaced there), straight from the provider otherwise
+  const url = localSrc(ref) ? (await resolveFinal(ref), localSrc(ref)) : await checkedUrl(ref);
   const info = await probe(ref, lang);
   await gpuenc.detect();
   diag.log('compat.request', { ref, at: Math.round(t), range: req.headers.range || null, running: compatRunning.size });
@@ -675,7 +684,10 @@ function createServer(port) {
       const ref = q.get('ref');
       if (!/^[0-9a-f]{20}$/.test(ref || '')) throw new HttpError(400, 'bad ref');
       const al = q.get('al');
-      return probe(ref, /^[a-z]{2,3}$/.test(al || '') ? al : undefined);
+      const info = await probe(ref, /^[a-z]{2,3}$/.test(al || '') ? al : undefined);
+      // about to be converted: fetch the file's start and end now, both at once, so the converter finds them waiting
+      if (info.mode === 'compat' && localSrc(ref)) source.warm(ref, srcOpts(ref)).catch(() => {});
+      return info;
     },
     // Where a converted stream starting at t really starts (the keyframe at or before it), so the player can show the right time.
     async 'GET /api/keyframe'(req, q) {
@@ -955,6 +967,7 @@ function createServer(port) {
   if (sampler.unref) sampler.unref();
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
+    if (!selfPort) selfPort = req.socket.localPort;
     try {
       // Guard against DNS rebinding and cross-site requests to this local API.
       if (!hosts.has(req.headers.host)) throw new HttpError(403, 'bad host');
@@ -965,6 +978,12 @@ function createServer(port) {
       }
       let m;
       if ((m = /^\/api\/stream\/([0-9a-f]{20})$/.exec(url.pathname)) && req.method === 'GET') return await proxyStream(req, res, m[1]);
+      // for ffmpeg / ffprobe on this computer only (they read the file from here, see lib/source.js)
+      if ((m = /^\/api\/src\/([0-9a-f]{20})$/.exec(url.pathname)) && req.method === 'GET') {
+        if (!streamsByRef.has(m[1])) throw new HttpError(404, 'Not found');
+        if (await source.serve(req, res, m[1], srcOpts(m[1]))) return;
+        return await proxyStream(req, res, m[1], { track: false });   // the provider doesn't do ranges: pass it through
+      }
       if ((m = /^\/api\/file\/([0-9a-f]{16})$/.exec(url.pathname)) && req.method === 'GET') return offline.serveFile(req, res, m[1]);
       if ((m = /^\/api\/live\/stream\/(\d+)$/.exec(url.pathname)) && req.method === 'GET') {
         const cfg = config.loadConfig();
@@ -1017,7 +1036,7 @@ function serveStatic(pathname, res) {
   fs.createReadStream(file).pipe(res);
 }
 
-async function proxyStream(req, res, ref) {
+async function proxyStream(req, res, ref, { track = true } = {}) {
   let url = await resolveFinal(ref);
   const ac = new AbortController();
   res.on('close', () => ac.abort());
@@ -1039,6 +1058,7 @@ async function proxyStream(req, res, ref) {
   }
   res.writeHead(up.status, out);
   if (!up.body) return res.end();
+  if (!track) { Readable.fromWeb(up.body).on('error', () => res.destroy()).pipe(res); return; }
   // measure what the provider is delivering, compared with what this file needs to play without pauses
   const key = `vod:${ref}`;
   let e = health.entry(key);
