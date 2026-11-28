@@ -2,7 +2,7 @@
 /* Controller support (PS5 DualSense and any "standard" gamepad) through the browser's Gamepad API.
      Menus     d-pad / left stick move between controls, ✕ select, ○ back, △ play the focused cover, □ search,
                L1/R1 switch tabs, L2/R2 page up/down, right stick scrolls, Options toggles fullscreen
-     Player    ✕ play/pause, d-pad seek and volume, L1/R1 ±30 s, △ skip intro / next episode / episodes,
+     Player    ✕ play/pause, d-pad seek and volume, L1/R1 ±30 s, △ episodes,
                □ captions, Create quality menu, Options fullscreen, ○ back
      Live TV   d-pad up/down or L1/R1 change channel, ✕ / △ channel guide, □ mute, Create record menu, R3 favorite
    Pressing ✕ on a text field opens an on-screen keyboard. Uses PadNav (padnav.js) and toast()/goBack() from app.js. */
@@ -253,7 +253,7 @@
     if (b === B.L3) return key('m', document.body);
     if (b === B.R3) return key('a', document.body);
     if (b === B.CREATE) { click('#pQ'); return setTimeout(enterTrap, 80); }
-    if (b === B.TRI || b === B.R2) { if (click('#pSkip') || click('#pNext')) return; if (b === B.TRI) { key('e', document.body); setTimeout(enterTrap, 80); } }
+    if (b === B.TRI) { key('e', document.body); setTimeout(enterTrap, 80); }
   }
 
   function livePress(b) {

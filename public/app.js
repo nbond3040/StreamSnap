@@ -69,8 +69,8 @@ function card(m, prog, onRemove, onOpen) {
   setIcon(play, 'play');
   const c = h('a', { class: 'card', href: `#/detail/${m.type}/${id}`, 'data-tt': m.type === 'series' ? id : null, 'data-anime': /^kitsu:/.test(id) ? id : null },
     h('div', { class: 'img', style: m.poster ? `background-image:url("${encodeURI(m.poster)}")` : '' },
-      m.imdbRating && h('span', { class: 'rate' }, '★ ' + m.imdbRating), play),
-    h('div', { class: 't' }, m.name, (m.releaseInfo || m.year || m.season) && h('small', {}, m.season ? `S${m.season} E${m.episode}` : m.releaseInfo || m.year)));
+      m.imdbRating && h('span', { class: 'rate' }, '★ ' + m.imdbRating), h('div', { class: 'badges' }), play),
+    h('div', { class: 't', title: m.name }, m.name, h('small', {}, m.season ? `S${m.season} E${m.episode}` : m.releaseInfo || m.year || '')));   // always two lines, so every cover in a row is the same height
   if (!onRemove && !libraryIds.has(id) && /^(tt\d+|kitsu:\d+)$/.test(id)) {
     const a = h('button', { class: 'rm add', title: 'Add to library', 'aria-label': 'Add to library', onclick: async (e) => {
       e.preventDefault(); e.stopPropagation();
@@ -90,7 +90,7 @@ function card(m, prog, onRemove, onOpen) {
     const i = h('a', { class: 'rm info', title: 'Details', 'aria-label': 'Details', href: `#/detail/${m.type}/${id}`, onclick: (e) => e.stopPropagation() });
     setIcon(i, 'info'); c.append(i);
   }
-  if (prog && prog.dur) c.append(h('div', { class: 'prog' }, h('i', { style: `width:${Math.min(100, (prog.pos / prog.dur) * 100)}%` })));
+  if (prog && prog.dur) c.querySelector('.img').append(h('div', { class: 'prog' }, h('i', { style: `width:${Math.min(100, (prog.pos / prog.dur) * 100)}%` })));
   return c;
 }
 /** Mark series cards that have aired episodes the user hasn't watched. Cheap and best-effort: the page never waits for it. */
@@ -99,7 +99,7 @@ async function applyBadges() {
   try { if (!newEps || Date.now() - newEps.at > 5 * 60 * 1000) newEps = { at: Date.now(), map: await api('/new-episodes') }; } catch { return; }
   for (const c of view.querySelectorAll('.card[data-tt]')) {
     const n = newEps.map[c.dataset.tt];
-    if (n && !c.querySelector('.newbadge')) c.querySelector('.img').append(h('span', { class: 'newbadge', title: `${n} unwatched episode${n > 1 ? 's' : ''}` }, n > 9 ? '9+ new' : `${n} new`));
+    if (n && !c.querySelector('.newbadge')) (c.querySelector('.badges') || c.querySelector('.img')).prepend(h('span', { class: 'newbadge', title: `${n} unwatched episode${n > 1 ? 's' : ''}` }, n > 9 ? '9+ new' : `${n} new`));
   }
 }
 const scroller = (items, prog, onRemove, onOpen) => h('div', { class: 'scroller' }, items.map((m) => card(m, prog && prog(m), onRemove, onOpen)));
@@ -275,7 +275,7 @@ async function personView(name, from) {
   let role = '';
   const body = h('div'), seg = h('div', { class: 'seg' });
   const roles = ['Director', 'Actor', 'Writer'].filter((r) => out.items.some((m) => m.roles.includes(r)));
-  const grid = (list) => h('div', { class: 'grid' }, list.map((x) => { const c = card(x); if (x.character) c.querySelector('.t').append(h('small', {}, 'as ' + x.character)); return c; }));
+  const grid = (list) => h('div', { class: 'grid' }, list.map((x) => { const c = card(x); if (x.character) { const sm = c.querySelector('.t small'); sm.textContent = [sm.textContent, 'as ' + x.character].filter(Boolean).join(' · '); sm.title = sm.textContent; } return c; }));
   function render() {
     seg.replaceChildren(...(roles.length > 1 ? [['', 'All'], ...roles.map((r) => [r, r === 'Actor' ? 'Acting' : r === 'Director' ? 'Directing' : 'Writing'])] : []).map(([v, label]) =>
       h('button', { class: role === v ? 'on' : '', onclick: () => { role = v; render(); } }, label)));

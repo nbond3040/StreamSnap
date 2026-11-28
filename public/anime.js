@@ -56,13 +56,14 @@ const Anime = (() => {
 
   /** The SUB / DUB marks on a cover. A title with neither playable gets none. */
   function mark(cardEl, a) {
-    cardEl.querySelector('.abadges')?.remove();
+    cardEl.querySelectorAll('.abadge').forEach((x) => x.remove());
     if (!a || (!a.sub && !a.dub)) return;
-    const box = h('div', { class: 'abadges', title: a.sub && a.dub ? 'Available subbed and dubbed' : a.dub ? 'Dubbed only' : 'Subbed only' },
-      a.sub && h('span', { class: 'abadge sub' }, 'SUB'), a.dub && h('span', { class: 'abadge dub' }, 'DUB'));
-    const img = cardEl.querySelector('.img');
-    if (img) img.append(box);
+    const row = cardEl.querySelector('.badges'); if (!row) return;
+    const tip = a.sub && a.dub ? 'Available subbed and dubbed' : a.dub ? 'Dubbed only' : 'Subbed only';
+    if (a.sub) row.append(h('span', { class: 'abadge sub', title: tip }, 'SUB'));
+    if (a.dub) row.append(h('span', { class: 'abadge dub', title: tip }, 'DUB'));
   }
+
 
   /** Mark every anime cover under `root` (Home, Library, search, the Anime tab). Never blocks the page. */
   function badges(root) {

@@ -7,7 +7,6 @@ const Player = (() => {
   let ctx, pick, stream, mode, offset = 0, duration = 0, info = {}, fellBack = false;
   let embedded = [];   // subtitle tracks inside the current file (anime releases carry theirs there)
   let maxH = 1080;   // ceiling for converted (re-encoded) playback; steps down if this computer can't keep up
-  let segs = {}, learned = { intro: null, creditsFromEnd: null }, creditsDetectedAt = null, darkRun = 0;
   let audioDelay = Number(localStorage.getItem('ss.audioDelay') || 0), lastSave = 0, nextPromise = null, subTracks = [], activeSub = -1, idleTimer, token = 0;
 
   const fmt = (t) => {
@@ -21,9 +20,8 @@ const Player = (() => {
 
   // ---------- opening / loading ----------
   async function open(c, resolution, startAt) {
-    cancelAutoplay(); ctx = c; nextPromise = null; activeSub = -1; $('#pNext').hidden = true; $('#pWarn').hidden = true; $('#pSkip').hidden = true; watch.reset(true);
-    maxH = 1080; segs = {}; learned = { intro: null, creditsFromEnd: null }; creditsDetectedAt = null; darkRun = 0;
-    if (ctx.type === 'series') api('/skips?id=' + ctx.meta.id).then((r) => { learned = { intro: r.intro, creditsFromEnd: r.creditsFromEnd }; }).catch(() => {});
+    cancelAutoplay(); ctx = c; nextPromise = null; activeSub = -1; $('#pWarn').hidden = true; watch.reset(true);
+    maxH = 1080;
     pick = ctx.picks.find((p) => p.resolution === resolution) || ctx.picks[0];
     $('#pTitle').textContent = ctx.title;
     $('#pSub').textContent = ctx.subtitleLine || '';
@@ -48,7 +46,6 @@ const Player = (() => {
     adoptEmbeddedSubs(s);
     Diag.log('play', { key: `vod:${s.ref}`, title: String(ctx.title || '').slice(0, 80), episode: ctx.subtitleLine ? String(ctx.subtitleLine).slice(0, 60) : undefined, res: s.resolution, mode: info.mode === 'compat' || (audioDelay !== 0 && info.ffmpeg) ? 'compat' : 'direct', video: info.video || '', audio: info.audio || '', copy: !!info.copyVideo, sizeMB: s.size ? Math.round(s.size / 1e6) : null, mins: info.duration ? Math.round(info.duration / 60) : null, at: Math.round(at || 0), anime: ctx.anime ? ctx.anime.kind : undefined });
     duration = info.duration || 0;
-    segs = info.segments || {};
     mode = info.mode === 'compat' || (audioDelay !== 0 && info.ffmpeg) ? 'compat' : 'direct';
     setSource(at, autoplay);
     updateQuality();
@@ -147,17 +144,25 @@ const Player = (() => {
     status('err', 'This stream can’t be played.', h('div', {}, h('div', { class: 'subtle', style: 'margin:8px 0 14px;max-width:46ch' }, why), h('div', { class: 'row', style: 'justify-content:center' }, actions)));
   });
   video.addEventListener('ended', () => { markProgress(true); autoplayCountdown(); });
-  // When an episode finishes and Autoplay next is on, count down on the Next button, then start it. Any other action cancels.
+  // When an episode finishes and Autoplay next is on, show "Up next" with a short countdown, then start it. Any other action cancels.
   let autoTimer = null;
-  function cancelAutoplay() { clearInterval(autoTimer); autoTimer = null; $('#pNext').classList.remove('counting'); }
+  function cancelAutoplay() { clearInterval(autoTimer); autoTimer = null; $('#pUpNext').hidden = true; }
   async function autoplayCountdown() {
     if (!ctx || !ctx.next) return;
     const cfg = await api('/config').catch(() => ({}));
     if (!cfg.autoplayNext) return;
-    const btn = $('#pNext'); btn.querySelector('small').textContent = ctx.next.label; btn.hidden = false;
     nextPromise = nextPromise || ctx.next.load().catch(() => null);
-    let n = 8; btn.dataset.count = n; btn.classList.add('counting');
-    autoTimer = setInterval(() => { btn.dataset.count = --n; if (n <= 0) { cancelAutoplay(); btn.click(); } }, 1000);
+    const box = $('#pUpNext');
+    let n = 8;
+    const draw = () => box.replaceChildren(h('small', {}, 'Up next'), h('b', {}, ctx.next.label), h('span', {}, `Starting in ${n} s · Esc to cancel`));
+    draw(); box.hidden = false;
+    autoTimer = setInterval(() => { n--; if (n > 0) return draw(); cancelAutoplay(); playNext(); }, 1000);
+  }
+  async function playNext() {
+    const next = await (nextPromise || ctx.next.load()).catch(() => null);
+    if (!next || !next.picks.length) return toast('No streams available for the next episode');
+    markProgress(true);
+    open(next, pick.resolution, 0);
   }
   video.addEventListener('play', cancelAutoplay);
   video.addEventListener('seeking', cancelAutoplay);
@@ -229,7 +234,7 @@ const Player = (() => {
     tip.style.left = frac(e) * 100 + '%'; tip.textContent = fmt(frac(e) * total());
     if (dragging) paintSeek(frac(e) * total());
   });
-  seek.addEventListener('pointerup', (e) => { if (dragging) { dragging = false; const to = frac(e) * total(), from = cur(); if (to - from >= 20 && from < 480) learnIntro(from, to); seekTo(to); } });
+  seek.addEventListener('pointerup', (e) => { if (dragging) { dragging = false; seekTo(frac(e) * total()); } });
   seek.addEventListener('pointerleave', () => { seek.querySelector('.tip').hidden = true; });
 
   function paintSeek(t) {
@@ -245,7 +250,8 @@ const Player = (() => {
     const b = video.buffered;
     seek.querySelector('.buf').style.width = b.length && total() ? ((offset + b.end(b.length - 1)) / total()) * 100 + '%' : '0';
     if (Date.now() - lastSave > 10000) markProgress();
-    nextEpisodeCheck(t); updateSkip(t);
+    // fetch the next episode's streams a little before the end, so autoplay starts it straight away
+    if (ctx && ctx.next && !nextPromise && total() && total() - t < 120) nextPromise = ctx.next.load().catch(() => null);
   });
   video.addEventListener('durationchange', () => { if (!duration) paintSeek(cur()); });
 
@@ -412,62 +418,7 @@ const Player = (() => {
   }
   function cycleCaptions() { if (allSubs().length) setSub(activeSub >= 0 ? -1 : 0); else toast('No captions found'); }
 
-  // ---------- next episode + episode sidebar ----------
-  const nextAt = () => Skip.nextAt({ segments: segs, detectedAt: creditsDetectedAt, creditsFromEnd: learned.creditsFromEnd, duration: total() });
-  function nextEpisodeCheck(t) {
-    if (!ctx || !ctx.next || !total()) return;
-    const at = nextAt(), remaining = total() - t;
-    if (t >= at - 150 && !nextPromise) nextPromise = ctx.next.load().catch(() => null); // fetch the next episode's streams ahead of time
-    const btn = $('#pNext'), show = t >= at && remaining > -1;
-    if (show && btn.hidden) { btn.querySelector('small').textContent = ctx.next.label; btn.hidden = false; }
-    else if (!show && !btn.hidden && t < at - 20) btn.hidden = true;
-  }
-
-  // ---------- skip intro / recap ----------
-  const skipNow = () => Skip.skipAt(cur(), { segments: segs, learnedIntro: learned.intro, isSeries: ctx && ctx.type === 'series' });
-  function updateSkip(t) {
-    const btn = $('#pSkip'), k = ctx && skipNow();
-    if (k && !$('#pNext').hidden) return;
-    if (!k) { btn.hidden = true; return; }
-    btn.dataset.kind = k.kind;
-    if (btn.hidden || btn.dataset.label !== k.label) { btn.querySelector('span').textContent = k.label + ' ⏭'; btn.dataset.label = k.label; }
-    btn.hidden = false;
-  }
-  $('#pSkip').onclick = () => {
-    const k = skipNow(); if (!k) return;
-    if (k.kind === 'manual') learnIntro(k.from, k.to);
-    seekTo(k.to); $('#pSkip').hidden = true;
-  };
-  /** Remember where this show's intro runs, from a skip the user made, so later episodes get a proper Skip intro button. */
-  function learnIntro(start, end) {
-    if (!ctx || ctx.type !== 'series' || segs.intro || end - start < 15 || end - start > 300 || start > 900) return;
-    api('/skips', { id: ctx.meta.id, kind: 'intro', start, end }).then(() => api('/skips?id=' + ctx.meta.id)).then((r) => { learned = { intro: r.intro, creditsFromEnd: r.creditsFromEnd }; }).catch(() => {});
-  }
-
-  // ---------- credits: noticed from the picture while it plays (no extra download) ----------
-  const probeCanvas = document.createElement('canvas'); probeCanvas.width = 32; probeCanvas.height = 18;
-  const probeCtx = probeCanvas.getContext('2d', { willReadFrequently: true });
-  setInterval(() => {
-    if (root.hidden || video.paused || !ctx || !ctx.next || !total() || creditsDetectedAt) return;
-    const remaining = total() - cur();
-    if (remaining > 420 || remaining < 8) { darkRun = 0; return; }
-    try {
-      probeCtx.drawImage(video, 0, 0, 32, 18);
-      darkRun = Skip.frameIsCreditsLike(probeCtx.getImageData(0, 0, 32, 18).data) ? darkRun + 1 : Math.max(0, darkRun - 2);
-    } catch { return; }
-    if (darkRun >= 6) { // six seconds of mostly black: the credits have started
-      creditsDetectedAt = cur() - 6;
-      if (!segs.credits) api('/skips', { id: ctx.meta.id, kind: 'credits', fromEnd: total() - creditsDetectedAt }).then(() => api('/skips?id=' + ctx.meta.id)).then((r) => { learned.creditsFromEnd = r.creditsFromEnd; }).catch(() => {});
-    }
-  }, 1000);
-  $('#pNext').onclick = async () => {
-    cancelAutoplay();
-    const next = await (nextPromise || ctx.next.load());
-    if (!next || !next.picks.length) return toast('No streams available for the next episode');
-    markProgress(true);
-    open(next, pick.resolution, 0);
-  };
-
+  // ---------- episode sidebar ----------
   function renderSide() {
     const s = ctx.series, seasons = [...new Set(s.episodes.map((e) => e.season))];
     const sel = $('#pSeason'), curSeason = ctx.meta.season;

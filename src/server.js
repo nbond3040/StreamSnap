@@ -14,7 +14,6 @@ const tmdb = require('./lib/tmdb');
 const xtream = require('./lib/xtream');
 const live = require('./lib/live');
 const health = require('./lib/health');
-const segments = require('./lib/segments');
 const probecache = require('./lib/probecache');
 const player = require('./lib/player');
 const { selectStreams } = require('./lib/select');
@@ -247,13 +246,14 @@ async function ffmpegInfo(url) {
 async function probe(ref, lang) {
   if (!probes.has(ref)) remember(probes, ref, rawProbe(ref), 800);
   const raw = await probes.get(ref);
+  if (!raw.probed && raw.ffmpeg) probes.delete(ref);   // couldn't read the file this time (a hiccup): ask again next time instead of remembering it
   const cfg = config.loadConfig();
   const idx = nativeAudioIndex(raw.audioTracks, lang || cfg.nativeLanguage);   // `lang`: anime asks for Japanese (sub) or the dub language
   const track = raw.audioTracks[idx] || null;
   const videoOk = !raw.video || (SAFE_VIDEO.has(raw.video) && (raw.video !== 'h264' || raw.eightBit));
   const audioOk = !track || SAFE_AUDIO.has(track.codec);
   const needsConvert = !videoOk || !audioOk || idx > 0;
-  return { ...raw, audioIndex: idx, audio: track ? track.codec : '', copyVideo: copiesVideo(raw), subTracks: (raw.subTracks || []).map((t) => ({ ...t, native: tagMatches(cfg.nativeLanguage, t.lang), langName: langName(t.lang) })), mode: raw.ffmpeg && (needsConvert || (streamsByRef.get(ref) || {}).forceCompat) ? 'compat' : 'direct', segments: segments.fromChapters(raw.chapters, raw.duration) };
+  return { ...raw, audioIndex: idx, audio: track ? track.codec : '', copyVideo: copiesVideo(raw), subTracks: (raw.subTracks || []).map((t) => ({ ...t, native: tagMatches(cfg.nativeLanguage, t.lang), langName: langName(t.lang) })), mode: raw.ffmpeg && (needsConvert || (streamsByRef.get(ref) || {}).forceCompat) ? 'compat' : 'direct' };
 }
 
 /** Index of the audio track in the user's language (first track if none is tagged). */
@@ -591,24 +591,6 @@ function createServer(port) {
       const cfg = config.loadConfig();
       if (!cfg.subtitles) return [];
       try { return await subtitles.listSubtitles(q.get('type'), q.get('id'), cfg.nativeLanguage); } catch { return []; }
-    },
-    // What we've learned about a show's intro and credits from the user's own skipping and viewing.
-    async 'GET /api/skips'(req, q) {
-      const e = config.loadData().skips?.[q.get('id')] || {};
-      return { intro: e.intro ? { start: e.intro.start.value, end: e.intro.end.value } : null, creditsFromEnd: e.credits ? e.credits.value : null };
-    },
-    async 'POST /api/skips'(req) {
-      const b = await readBody(req);
-      if (!TITLE_ID.test(b.id || '')) throw new HttpError(400, 'bad id');
-      const data = config.loadData(), e = (data.skips = data.skips || {})[b.id] = data.skips[b.id] || {};
-      if (b.kind === 'intro' && b.start >= 0 && b.end - b.start >= 15 && b.end - b.start <= 300 && b.start < 900) {
-        e.intro = { start: segments.blend(e.intro?.start, b.start), end: segments.blend(e.intro?.end, b.end) };
-        e.intro.start.n = e.intro.end.n = Math.max(e.intro.start.n, e.intro.end.n);
-      } else if (b.kind === 'credits' && b.fromEnd >= 15 && b.fromEnd <= 900) {
-        e.credits = segments.blend(e.credits, b.fromEnd);
-      } else throw new HttpError(400, 'bad skip data');
-      config.saveData(data);
-      return { ok: true };
     },
     async 'GET /api/resume'(req, q) {
       const p = config.loadData().progress[q.get('key')];
