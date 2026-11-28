@@ -750,10 +750,29 @@ document.addEventListener('fullscreenchange', syncFullscreenButton);
 addEventListener('keydown', (e) => { if (e.key === 'F11') { e.preventDefault(); toggleAppFullscreen(); } });
 
 // Over a horizontally scrolling row the wheel scrolls that row, not the page.
+// Each wheel notch moves one cover. Rows snap to covers, so a raw scroll shorter than half a cover (a notch is ~100 px, a cover on a wide
+// screen ~200 px) would just snap back. Small trackpad scrolls add up until they make one step.
+const wheelState = new WeakMap();   // row -> { acc, target, timer }
 view.addEventListener('wheel', (e) => {
   const row = e.target.closest && e.target.closest('.scroller');
   if (!row || row.scrollWidth <= row.clientWidth || e.ctrlKey) return;
-  if (Math.abs(e.deltaY) >= Math.abs(e.deltaX)) { e.preventDefault(); row.scrollLeft += e.deltaY; }
+  if (Math.abs(e.deltaY) < Math.abs(e.deltaX)) return;                   // a sideways trackpad swipe scrolls the row by itself
+  e.preventDefault();
+  const px = e.deltaMode === 1 ? e.deltaY * 40 : e.deltaMode === 2 ? e.deltaY * row.clientWidth : e.deltaY;
+  const first = row.querySelector('.card, .skel');
+  const step = first ? first.getBoundingClientRect().width + (parseFloat(getComputedStyle(row).columnGap) || 16) : 200;
+  const st = wheelState.get(row) || { acc: 0, target: null, timer: null };
+  st.acc += px;
+  const n = Math.trunc(st.acc / 90);
+  if (n) {
+    st.acc -= n * 90;
+    const base = st.target != null ? st.target : Math.round(row.scrollLeft / step) * step;
+    st.target = Math.max(0, Math.min(row.scrollWidth - row.clientWidth, base + n * step));
+    row.scrollTo({ left: st.target, behavior: 'smooth' });
+  }
+  clearTimeout(st.timer);
+  st.timer = setTimeout(() => { st.acc = 0; st.target = null; }, 350);
+  wheelState.set(row, st);
 }, { passive: false });
 Promise.allSettled([api('/info'), api('/library'), api('/config')]).then(([info, lib, cfg]) => {
   if (info.status === 'fulfilled') APPINFO = info.value;
