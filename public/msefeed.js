@@ -131,7 +131,6 @@ MseFeed.supported = (mime) => !!(mime && window.MediaSource && MediaSource.isTyp
 
    LiveFeed(video, {
      url(): string                a fresh stream URL
-     onInfo({ upscale })          the server's answer headers (x-upscale: "720>1440" when Enhance is on)
      onReconnect(n)               a dropped connection was replaced
      onFatal(err)                 err.mse: this browser can't take the stream this way (play it plainly); err.body: the server's reason
    })                             -> { stop() } */
@@ -172,7 +171,6 @@ function LiveFeed(video, o) {
       const err = new Error((body && body.error) || `The channel answered ${res.status}`); err.body = body; err.status = res.status;
       throw err;
     }
-    o.onInfo && o.onInfo({ upscale: res.headers.get('x-upscale') || '', source: res.headers.get('x-source') || '' });
     return res.body.getReader();
   }
 
@@ -182,7 +180,7 @@ function LiveFeed(video, o) {
       try { reader = await connect(); }
       catch (e) {
         if (stopped) return;
-        // nothing played yet, or the server says to tune again differently (e.g. without the upscaler): the player handles it.
+        // nothing played yet, or the server says to tune again differently : the player handles it.
         // Otherwise it's a reconnect: the provider may refuse for a moment after dropping us, so keep trying while there's picture left.
         if (!sb || (e.body && e.body.retry) || ++reconnects > 5) return fatal(e);
         dlog('live.mse.retry', { error: String(e.message || e).slice(0, 120), status: e.status || null, attempt: reconnects });
@@ -224,6 +222,8 @@ function LiveFeed(video, o) {
       dlog('live.mse.reconnect', { attempt: reconnects, ahead: Math.round((bufEnd() - video.currentTime) * 10) / 10 });
       await waitIdle();
       try { sb.abort(); } catch { /* nothing half-read */ }
+      // (Trimming whichever track ran past the other before joining was tried: it added a short hitch at every join. A stuck join is
+      // stepped over quickly instead, see onWaiting.)
       try { sb.timestampOffset = bufEnd(); } catch { /* closed */ }
       appendedSince = 0;
       o.onReconnect && o.onReconnect(reconnects);
@@ -244,8 +244,17 @@ function LiveFeed(video, o) {
   }
   // while holding, the player's own play() mustn't start it early
   const onPlaying = () => { if (holding && !stopped && bufEnd() - video.currentTime < CUSHION) video.pause(); };
-  // ran dry: hold again until the cushion has refilled
-  const onWaiting = () => { if (stopped || video.seeking || holding || !sb) return; holding = true; holdSince = Date.now(); holdMax = REFILL_MAX_MS; dlog('live.refill', { at: Math.round(video.currentTime) }); video.pause(); };
+  // Waiting: if it ran dry, hold until the cushion has refilled. If picture is loaded ahead it isn't dry but stuck (a gap, or a join):
+  // step over it straight away. Holding there just looped (release, still stuck, hold...), and every loop counted as a stall.
+  const onWaiting = () => {
+    if (stopped || video.seeking || holding || !sb) return;
+    if (bufEnd() - video.currentTime >= 0.5) {
+      const at = video.currentTime;
+      setTimeout(() => { if (!stopped && !video.seeking && video.currentTime === at && video.readyState < 3) { const to = nextPlayable(at); dlog('live.nudge', { at: Math.round(at * 10) / 10, to: Math.round(to * 10) / 10, quick: true }); video.currentTime = to; } }, 400);
+      return;
+    }
+    holding = true; holdSince = Date.now(); holdMax = REFILL_MAX_MS; dlog('live.refill', { at: Math.round(video.currentTime) }); video.pause();
+  };
   video.addEventListener('playing', onPlaying);
   video.addEventListener('waiting', onWaiting);
 

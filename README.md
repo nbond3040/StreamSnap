@@ -46,7 +46,6 @@ The Flatpak builds its own ffmpeg; for the RPM and AppImage install `ffmpeg` (Fe
 - Seven colors, each in dark, light or system mode (Settings → Appearance), cover-art "+" to add to your library, and every available stream is shown (labelled with its audio language) when nothing exists in your language
 - Live TV (Settings → Live TV): connect an Xtream Codes IPTV service, browse channels by category, search, favorite, see what's on now, and channel-surf with ↑/↓. Needs ffmpeg; your login stays on the server side and never reaches the page
 - Live TV plays through a buffered feed: a few seconds in hand, a dropped provider connection is replaced and joined on without restarting the channel, and playback eases a few percent slower or faster to stay near the live edge
-- Enhance for Live TV (the HD+ button in the player, or `U`): channels with fewer lines than your screen (720p, 1080i on a 1440p/4K display) are cleaned of compression noise, enlarged and gently sharpened on the graphics card (hqdn3d, then ffmpeg's libplacebo filter on Vulkan with a contrast-adaptive sharpening shader, then NVENC) instead of by the browser. Offered only when a startup test passes (NVIDIA encoder + libplacebo); steps down or pauses itself if the card can't keep up
 - Video conversion on an NVIDIA graphics card (NVDEC + NVENC) when available, with automatic fallback to the processor; each file's start and index are kept in memory so starts and skips cost one request to the provider
 
 - Optional external playback in mpv or VLC
@@ -54,9 +53,6 @@ The Flatpak builds its own ffmpeg; for the RPM and AppImage install `ffmpeg` (Fe
 - Movie pages list the rest of their franchise (sequels, prequels, spin-offs) when you add a free TMDB API key in Settings
 - Subtitles in your language (OpenSubtitles addon), library, continue-watching with resume, watched marks
 - Keys stay on the server and in `~/.config/streamsnap/config.json` (mode 0600); the browser never sees them
-
-## Third-party
-- `src/shaders/streamsnap-cas.glsl` implements AMD FidelityFX Contrast Adaptive Sharpening (MIT licence).
 
 ## Test
 `npm test`

@@ -6,7 +6,6 @@ const player = require('./player');
 const health = require('./health');
 const diag = require('./diag');
 const gpuenc = require('./gpu');
-const upscale = require('./upscale');
 
 const probes = new Map();   // channel -> { at, info } so a channel we've seen before starts without waiting to inspect it
 const COPYABLE = new Set(['h264', 'vp9', 'av1']);
@@ -40,15 +39,12 @@ function probeBuffer(buf) {
 /**
  * @param {number} delayMs  audio offset: positive plays the sound later, negative earlier (user's A/V sync setting)
  */
-function ffmpegArgs(url, info, delayMs = 0, maxH = 1080, encoder = 'cpu', upscaleH = 0) {
+function ffmpegArgs(url, info, delayMs = 0, maxH = 1080, encoder = 'cpu') {
   // Re-encoding is a live job, so it must run faster than real time or the picture falls behind the sound:
   // cap at 1080p and use the lightest preset for 4K/8K sources.
   const big = info.height > 1080 || maxH <= 480;
   const filters = [...(info.interlaced || !info.video ? ['yadif=0:-1:1'] : []), ...(info.height > maxH || !info.height ? [`scale=-2:'min(${maxH},ih)'`] : [])];
-  const deint = info.interlaced || !info.video ? ['yadif=0:-1:1'] : [];
-  const video = upscaleH
-    ? ['-vf', [...deint, upscale.filter(upscaleH)].join(','), ...upscale.encodeArgs(upscaleH)]   // Enhance: always re-encoded
-    : COPYABLE.has(info.video)
+  const video = COPYABLE.has(info.video)
     ? ['-c:v', 'copy']
     : encoder === 'nvenc' ? ['-vf', [...filters, 'format=yuv420p'].join(','), ...gpuenc.nvencArgs(maxH)]
     : ['-c:v', 'libx264', '-preset', big ? 'ultrafast' : 'veryfast', '-tune', 'zerolatency', '-crf', '23', '-pix_fmt', 'yuv420p', ...(filters.length ? ['-vf', filters.join(',')] : [])];
@@ -59,7 +55,7 @@ function ffmpegArgs(url, info, delayMs = 0, maxH = 1080, encoder = 'cpu', upscal
   const input = /^https?:/.test(url)
     ? ['-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '4', '-rw_timeout', '15000000', '-user_agent', 'StreamSnap/0.1', '-i', url]
     : ['-probesize', '500000', '-analyzeduration', '1000000', '-f', 'mpegts', '-i', url];   // the server feeds the stream in itself (url is 'pipe:0')
-  return ['-v', 'error', '-nostats', '-progress', 'pipe:2', ...(upscaleH ? upscale.deviceArgs() : []), '-fflags', '+genpts+discardcorrupt', ...input, '-map', '0:v:0?', '-map', '0:a:0?', '-sn', ...video, ...audio,
+  return ['-v', 'error', '-nostats', '-progress', 'pipe:2', '-fflags', '+genpts+discardcorrupt', ...input, '-map', '0:v:0?', '-map', '0:a:0?', '-sn', ...video, ...audio,
     '-avoid_negative_ts', 'make_zero', '-flush_packets', '1', '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-frag_duration', '1000000', 'pipe:1'];
 }
 
@@ -80,7 +76,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * that sends nothing is off air (reported within seconds), one that sends slowly is the provider's problem (and measured
  * as such), and the whole thing uses a single connection to the provider. Closing the response ends everything.
  */
-async function streamLive(res, url, key, delayMs = 0, maxH = 1080, screenH = 0, upCaps = {}, { clientJoins = false } = {}) {
+async function streamLive(res, url, key, delayMs = 0, maxH = 1080, { clientJoins = false } = {}) {
   failures.delete(key);
   const ac = new AbortController();
   let ff = null, over = false, gotData = false;
@@ -136,35 +132,25 @@ async function streamLive(res, url, key, delayMs = 0, maxH = 1080, screenH = 0, 
   if (over) return;
   if (!known && (info.video || info.audio)) probes.set(key, { at: Date.now(), info });
   await gpuenc.detect();
-  if (screenH) await upscale.detect();
-  // Enhance when asked for, possible here, and the screen has more pixels than the channel (not when quality was lowered)
-  const srcKey = `${info.height}p${info.fps || ''}`;
-  const upH = screenH && maxH >= 1080 ? upscale.plan(info.height, screenH, info.fps, upCaps[srcKey]) : 0;
-  const encoder = (upH || !COPYABLE.has(info.video)) && gpuenc.useGpu() ? 'nvenc' : 'cpu';
-  entry.mode = upH ? 'upscale' : COPYABLE.has(info.video) ? 'copy' : encoder === 'nvenc' ? 'gpu' : 'transcode';
-  if (upH) diag.log('upscale.start', { key, from: info.height, to: upH, fps: info.fps || null, cap: upCaps[srcKey], video: info.video, interlaced: info.interlaced });
+  const encoder = !COPYABLE.has(info.video) && gpuenc.useGpu() ? 'nvenc' : 'cpu';
+  entry.mode = COPYABLE.has(info.video) ? 'copy' : encoder === 'nvenc' ? 'gpu' : 'transcode';
 
   // 2) hand everything to ffmpeg, then keep feeding it as the provider delivers
-  ff = spawn('ffmpeg', ffmpegArgs('pipe:0', info, delayMs, maxH, encoder, upH), { stdio: ['pipe', 'pipe', 'pipe'] });
+  ff = spawn('ffmpeg', ffmpegArgs('pipe:0', info, delayMs, maxH, encoder), { stdio: ['pipe', 'pipe', 'pipe'] });
   health.watchFfmpeg(entry, ff);
   ff.stdin.on('error', () => {});
   const deadline = setTimeout(() => { if (!gotData) fail(504, "This channel's video couldn't be read. It may use a format StreamSnap can't convert."); }, 25000);
   const tf = Date.now();
   ff.stdout.once('data', (first) => {
     if (encoder === 'nvenc') gpuenc.worked();
-    if (upH) upscale._state.used++;
     diag.log('live.firstbyte', { key, ms: Date.now() - tf, sinceConnectMs: Date.now() - tc, mode: entry.mode, video: info.video || '', audio: info.audio || '' });
     if (over) return;
     gotData = true; clearTimeout(deadline);
-    res.writeHead(200, { 'content-type': 'video/mp4', 'cache-control': 'no-store', 'x-upscale': upH ? `${info.height}>${upH}` : '', 'x-source': srcKey });
+    res.writeHead(200, { 'content-type': 'video/mp4', 'cache-control': 'no-store' });
     res.write(first); ff.stdout.pipe(res);
   });
   ff.on('close', () => {
     clearTimeout(deadline);
-    if (!gotData && upH && upscale.upscaleError(errText())) {   // the upscaler failed: off for this session, the player tunes again without it
-      upscale.broke(errText().trim().split('\n')[0]);
-      return fail(502, 'Enhance couldn’t start on this computer, so it has been turned off.', { retry: true });
-    }
     if (!gotData && encoder === 'nvenc' && gpuenc.gpuError(errText())) {   // the card failed: the next try of this channel uses the processor
       gpuenc.failed(errText().trim().split('\n').slice(-1)[0], { key, live: true });
       return fail(502, 'The graphics card couldn’t convert this channel. Try it again: it will be converted on the processor.');

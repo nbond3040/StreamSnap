@@ -278,56 +278,23 @@ const Live = (() => {
   const video = $('#liveVideo');
   let idle, infoTimer, startTimer;
   let liveMaxH = 1080;   // quality ceiling for converted channels; steps down by itself if this computer can't keep up
-  let feed = null, mseOff = false, upNow = '', upSource = '', upPaused = false;
-  // what each channel format ("1080p60") could be upscaled to on this computer before it fell behind (0 = not at all), learned as it plays
-  const upCaps = (() => { try { return JSON.parse(localStorage.getItem('ss.live.upcaps2')) || {}; } catch { return {}; } })();
-  const saveCaps = () => { try { localStorage.setItem('ss.live.upcaps2', JSON.stringify(upCaps)); } catch { /* fine */ } };
-  const capsParam = () => { const p = Object.entries(upCaps).map(([k, v]) => `${k}-${v}`).join(','); return p ? `&upcaps=${encodeURIComponent(p)}` : ''; };   // the buffered feed (msefeed.js), and what the server says it's upscaling ("720>1440")
+  let feed = null, mseOff = false;   // the buffered feed (msefeed.js); off when this browser can't take a channel that way
 
-  // ---- Enhance: clean-up, enlarging and sharpening on the graphics card (server: lib/upscale.js). Remembered on this computer; only offered when the startup test passed. ----
-  const upAvailable = () => !!((window.APPINFO || {}).upscale || {}).available;
-  const upWanted = () => { try { return localStorage.getItem('ss.live.upscale') === '1'; } catch { return false; } };
-  // the screen's real height in pixels (what the picture is enlarged to), not the window's
-  const screenPx = () => Math.round(Math.max(screen.height, screen.width * 9 / 16) * (window.devicePixelRatio || 1));
-  function paintUp() {
-    const b = $('#lpUp'); if (!b) return;
-    b.hidden = !upAvailable();
-    b.classList.toggle('on', upWanted() && !upPaused && !stoppedHere());
-    const [from, to] = upNow.split('>');
-    b.title = upPaused && upWanted() ? 'Enhance paused: this computer couldn’t keep up with it. Click (or U) to try again.'
-      : stoppedHere() ? `Enhance stopped for ${upSource} channels: this computer couldn’t keep up. Click (or U) to try again.` : upWanted() ? (upNow ? `Enhance on: ${from}p cleaned up, enlarged to ${to}p and sharpened on your graphics card (U)` : 'Enhance on (this channel already matches your screen, so it is shown as it is) (U)') : 'Enhance off: clean up, enlarge and sharpen low-resolution channels on your graphics card (U)';
-    $('#lpUpLabel').textContent = upWanted() && upNow ? `HD+ ${to}p` : 'HD+';
-  }
-  // on, but stopped for this kind of channel because it couldn't keep up
-  const stoppedHere = () => upWanted() && !upNow && !!upSource && upCaps[upSource] === 0;
-  function toggleUp(on, quiet = false) {
-    const retry = upPaused || stoppedHere();
-    if (on === undefined) on = retry ? true : !upWanted();
-    upPaused = false;
-    if (on && stoppedHere()) { delete upCaps[upSource]; saveCaps(); }   // pressed again here: give this kind of channel another go
-    try { localStorage.setItem('ss.live.upscale', on ? '1' : '0'); } catch { /* fine */ }
-    Diag.log('upscale.toggle', { on });
-    if (!quiet) toast(on ? 'Enhance on' : 'Enhance off');
-    paintUp();
-    if (current && !$('#livePlayer').hidden) tune(true, current);
-  }
-
-  const streamUrl = () => `/api/live/stream/${current.id}?t=${Date.now()}` + (liveMaxH < 1080 ? `&q=${liveMaxH}` : '') + (upAvailable() && upWanted() && !upPaused && liveMaxH >= 1080 ? `&up=${screenPx()}${capsParam()}` : '');
+  const streamUrl = () => `/api/live/stream/${current.id}?t=${Date.now()}` + (liveMaxH < 1080 ? `&q=${liveMaxH}` : '');
   function stopFeed() { if (feed) { feed.stop(); feed = null; } }
   /** Start the current channel: through the buffered feed, or (if this browser can't) by handing the video element the URL. */
   function startFeed() {
-    stopFeed(); upNow = ''; paintUp();
+    stopFeed();
     if (mseOff || !window.MediaSource || typeof LiveFeed === 'undefined') { video.src = streamUrl(); return; }
     const mine = current;
     feed = LiveFeed(video, {
       url: () => streamUrl() + '&mse=1',
-      onInfo: (i) => { upNow = i.upscale; upSource = i.source; paintUp(); },
       onReconnect: (n) => { watch.reset(false); Diag.log('live.reconnected', { key: `live:${mine.id}`, attempt: n }); },
       onFatal: (err) => {
         if (current !== mine || $('#livePlayer').hidden) return;
         feed = null;
         if (err.mse) { mseOff = true; Diag.log('live.mse.fallback', { error: String(err.message || err).slice(0, 120) }); video.src = streamUrl(); video.play().catch(() => {}); return; }
-        if (err.body && err.body.retry) { toast(err.message); return tune(true, current); }   // e.g. the upscaler couldn't start: again without it
+        if (err.body && err.body.retry) { toast(err.message); return tune(true, current); }   // the server asks for another try
         giveUp(err.message || 'Couldn’t play this channel.');
       },
     });
@@ -587,17 +554,7 @@ const Live = (() => {
   let localStrikes = 0;
   const watchBuffering = () => BufferInfo.start(() => current && `live:${current.id}`, (r) => {
     if (r.verdict === 'provider') bufferNote(r.text);
-    else if (r.verdict === 'local' && ++localStrikes >= 2 && upNow) {
-      // the graphics card can't upscale this channel in real time: a smaller size first, then none for this kind of channel. Never the
-      // quality. Remembered, so channels like it start at what works.
-      localStrikes = 0;
-      const [from, to] = upNow.split('>').map(Number);
-      const next = to > 1440 && 1440 >= from * 1.3 ? 1440 : 0;
-      if (upSource) { upCaps[upSource] = next; saveCaps(); } else upPaused = true;
-      toast(next ? `Lowered Enhance to ${next}p so it keeps up with this channel.` : `Stopped Enhance for ${upSource || 'this'} channels: this computer can’t do it in real time. ${upSource ? 'Other channels still use it.' : 'Press HD+ (or U) to try again.'}`);
-      Diag.log('upscale.tooSlow', { key: current && `live:${current.id}`, was: upNow, source: upSource, cap: next });
-      tune(true, current);
-    } else if (r.verdict === 'local' && localStrikes >= 2 && liveMaxH > 480) {
+    else if (r.verdict === 'local' && ++localStrikes >= 2 && liveMaxH > 480) {
       liveMaxH = liveMaxH > 720 ? 720 : 480; localStrikes = 0;
       toast(`Lowered the quality to ${liveMaxH}p because this computer couldn’t keep up.`);
       tune(true, current);
@@ -632,7 +589,6 @@ const Live = (() => {
   $('#lpPrev').onclick = () => zap(-1);
   $('#lpNext').onclick = () => zap(1);
   $('#lpFull').onclick = fullscreen;
-  $('#lpUp').onclick = () => toggleUp();
   $('#lpMute').onclick = () => { video.muted = !video.muted; setIcon($('#lpMute span'), video.muted ? 'mute' : 'volume'); };
   $('#lpFav').onclick = () => Live.toggleFav && current && Live.toggleFav(current.id).then(setFavIcon);
   $('#livePlayer').addEventListener('mousemove', () => wake(false));
@@ -658,7 +614,6 @@ const Live = (() => {
     else if (e.key.toLowerCase() === 'f') fullscreen();
     else if (e.key.toLowerCase() === 'm') $('#lpMute').click();
     else if (e.key.toLowerCase() === 'r') refresh();
-    else if (e.key.toLowerCase() === 'u' && upAvailable()) toggleUp();
     else if (e.key === 'Escape' && !document.fullscreenElement) close();
   });
   addEventListener('hashchange', close);

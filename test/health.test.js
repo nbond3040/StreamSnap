@@ -31,9 +31,9 @@ test('track/snapshot/untrack', () => {
   assert.equal(health.snapshot('live:1').active, false);
 });
 
-test('live conversion on the graphics card: waiting on ffmpeg means this computer is the bottleneck, even with the processor idle', () => {
+test('live conversion: waiting on ffmpeg means this computer is the bottleneck, even with the processor idle', () => {
   const health = require('../src/lib/health');
-  const e = health.track('live:gpu-test', { kind: 'live', mode: 'upscale' });
+  const e = health.track('live:gpu-test', { kind: 'live', mode: 'gpu' });
   e.startedAt = Date.now() - 20000; e.cpuPct = 20; e.speed = 1.3; e.speedNow = 0.62;
   e.blockSamples = [[Date.now() - 6000, 0]]; e.blockedMs = 4500;   // waited 4.5 of the last 6 seconds for ffmpeg to take more
   assert.equal(health.verdict(e), 'local');
