@@ -133,3 +133,21 @@ test('the market each broadcast is for is kept from ESPN\'s listing', () => {
   const g = nba.normalize(e);
   assert.deepEqual(g.tv, { national: ['ESPN'], home: ['NBCS-BOS'], away: ['SPECSN'] });
 });
+
+test('the guide: a programme naming a team ranks with the game\'s own channel (quality decides); a generic "NBA Basketball" barely moves it', async () => {
+  const g = gameWith(['HOU', 'Houston Rockets', 'Rockets'], ['PHI', 'Philadelphia 76ers', '76ers'], { national: ['NBA TV'], home: [], away: [] });
+  const cands = nba.matchChannels(g, [ch(1, 'NBA TV HD'), ch(2, 'Houston Rockets vs Philadelphia 76ers @ 8:00 PM'), ch(3, 'US| ESPN')]);
+  const out = await nba.confirmWithGuide(g, cands, async (id) => (id === 1 ? [{ title: 'NBA Basketball', start: g.start - 60000, end: g.start + 3 * 3600000 }] : []));
+  // what the user saw: NBA TV at 5 Mbit/s put above the game's own channel at 9 Mbit/s, and it didn't play
+  const cq = { get: (id) => ({ 1: { height: 1080, fps: 60, kbps: 5000 }, 2: { height: 1080, fps: 60, kbps: 9000 } })[id] || null, points: require('../src/lib/chanquality').points, label: require('../src/lib/chanquality').label, failedRecently: () => null };
+  assert.deepEqual(nba.rankByQuality(out, cq).map((c) => c.id), [2, 1]);
+  assert.equal(out.find((c) => c.id === 1).guide, 'Live: NBA Basketball');
+  // the guide naming the teams makes NBA TV as sure as the game's channel: then the better picture wins either way
+  const named = await nba.confirmWithGuide(g, nba.matchChannels(g, [ch(1, 'NBA TV HD'), ch(2, 'Houston Rockets vs Philadelphia 76ers')]), async (id) => (id === 1 ? [{ title: 'NBA: 76ers at Rockets', start: g.start, end: g.start + 9e6 }] : []));
+  assert.equal(named.find((c) => c.id === 1).why, 'Guide lists this game');
+  assert.deepEqual(nba.rankByQuality(named, cq).map((c) => c.id), [2, 1]);
+  // and a channel that just failed to play goes to the bottom
+  const failing = { ...cq, failedRecently: (id) => (id === 2 ? { at: Date.now() - 120000 } : null) };
+  const r = nba.rankByQuality(nba.matchChannels(g, [ch(1, 'NBA TV HD'), ch(2, 'Houston Rockets vs Philadelphia 76ers')]), failing);
+  assert.equal(r[r.length - 1].id, 2); assert.match(r[r.length - 1].why, /Didn’t play 2 min ago/);
+});

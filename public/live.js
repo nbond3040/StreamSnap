@@ -301,6 +301,7 @@ const Live = (() => {
   }
 
   function play(ch, list) {
+    if (!gameList || !gameList.some((c) => c.id === ch.id)) gameList = null;   // picked from the channel list: no game to fall back within
     if (!(window.APPINFO || {}).players?.ffmpeg) return toast('Live TV needs ffmpeg installed (sudo dnf install ffmpeg, or apt install ffmpeg).');
     playlist = list.length ? list : [ch];
     idx = Math.max(0, playlist.findIndex((c) => c.id === ch.id));
@@ -322,8 +323,13 @@ const Live = (() => {
   }
 
   /** @param keep  true when restarting the same channel automatically, so the health counters carry over */
+  // A channel that doesn't start is tried again twice by itself (providers refuse or stay silent for a moment while a previous
+  // connection is still counted against the plan) before the error shows. Picking a channel, or Try again, starts the count afresh.
+  let autoRetries = 0, retryFor = null, gameList = null, gameTried = new Set();
   function tune(keep, ch) {
-    current = ch || playlist[idx];
+    const next = ch || playlist[idx];
+    if (!retryFor || !next || retryFor !== next.id) { autoRetries = 0; retryFor = next && next.id; }
+    current = next;
     if (!current) return;
     $('#lpWarn').hidden = true; watch.reset(!keep);
     $('#lpName').textContent = `${current.num} · ${disp(current)}`;
@@ -522,7 +528,27 @@ const Live = (() => {
   function giveUp(msg) {
     clearTimeout(startTimer);
     stopFeed(); video.removeAttribute('src'); video.load();
-    status('err', msg, () => tune(false, current));
+    if (!current) return;
+    if (autoRetries < 2) {
+      autoRetries++;
+      Diag.log('live.autoretry', { key: `live:${current.id}`, attempt: autoRetries, reason: String(msg).slice(0, 100) });
+      status('spin', `The channel didn’t start. Trying again (${autoRetries} of 2)…`);
+      const mine = current;
+      setTimeout(() => { if (current === mine && !$('#livePlayer').hidden) tune(true, mine); }, 1500 * autoRetries);
+      return;
+    }
+    // opened from a game card: move on to that game's next channel instead of stopping here
+    if (gameList) {
+      gameTried.add(current.id);
+      const i = gameList.findIndex((c) => !gameTried.has(c.id));
+      if (i >= 0) {
+        toast(`${disp(current)} didn’t play. Trying ${disp(gameList[i])}…`);
+        Diag.log('live.fallthrough', { from: `live:${current.id}`, to: `live:${gameList[i].id}` });
+        idx = playlist.findIndex((c) => c.id === gameList[i].id);
+        return tune(false, gameList[i]);
+      }
+    }
+    status('err', msg, () => { autoRetries = 0; retryFor = null; tune(false, current); });
   }
   // playback health: restart the channel once on its own, then explain and offer the options
   const warn = $('#lpWarn');
@@ -560,7 +586,7 @@ const Live = (() => {
       tune(true, current);
     } else if (r.verdict === 'local') bufferNote(r.text);
   });
-  video.addEventListener('playing', () => { clearTimeout(startTimer); BufferInfo.stop(); localStrikes = 0; status(null); });
+  video.addEventListener('playing', () => { autoRetries = 0; clearTimeout(startTimer); BufferInfo.stop(); localStrikes = 0; status(null); });
   video.addEventListener('waiting', () => { status('spin', 'Buffering…'); watchdog(25000); watchBuffering(); });
   video.addEventListener('error', async () => {
     if (!video.getAttribute('src') || !current) return;
@@ -631,13 +657,17 @@ const Live = (() => {
   addEventListener('hashchange', close);
 
   /** Tune straight to a channel from elsewhere in the app (e.g. the NBA calendar). */
-  async function watchChannel(ch) {
+  /** Watch a channel from elsewhere (the NBA game card). `alternates`: the game's other channels, best first: ↑/↓ step through
+   *  them, and if this one won't play the next is tried by itself. */
+  async function watchChannel(ch, alternates = []) {
     if (!data) {
       try { [data, cfg] = await Promise.all([api('/live/browse'), api('/config')]); fav = new Set(data.favorites); prepare(); }
       catch (e) { return toast(e.message); }
     }
     state.sel = { type: 'all' }; state.q = '';
-    play(ch, [ch]);
+    const list = [ch, ...alternates.filter((c) => c.id !== ch.id)];
+    gameList = list.length > 1 ? list : null; gameTried = new Set();
+    play(ch, list);
   }
 
   return { view, toggleFav, watchChannel };

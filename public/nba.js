@@ -226,7 +226,9 @@ const NBAView = (() => {
       if (!info.hasLive) return h('div', { class: 'gm-streams' }, h('div', { class: 'subtle' }, 'Add your Live TV provider in '), h('a', { class: 'btn', href: '#/settings', onclick: closeModal }, 'Settings'));
       if (!info.streams.length) return h('div', { class: 'gm-streams' }, h('div', { class: 'subtle' }, `No channel in your Live TV list looks like it carries this game${g.broadcasts.length ? ' (' + g.broadcasts.join(', ') + ')' : ''}.`));
       const [best, ...rest] = info.streams;
-      const watch = (c) => () => { closeModal(); Live.watchChannel({ id: c.id, num: c.num, name: c.name, logo: c.logo }); };
+      const pick = (c) => ({ id: c.id, num: c.num, name: c.name, logo: c.logo });
+      // the rest of the game's channels go along, best first: ↑/↓ step through them, and a channel that won't play falls through to the next
+      const watch = (c) => () => { closeModal(); Live.watchChannel(pick(c), info.streams.filter((x) => x.id !== c.id && !x.failed).map(pick)); };
       const rec = (c) => async () => {
         try { await api('/dvr/record', { channelId: c.id, name: `${g.away.abbr} @ ${g.home.abbr}`, start: g.start, end: info.ends, padded: true }); toast('Recording scheduled — see Downloads'); }
         catch (e) { toast(e.message); }

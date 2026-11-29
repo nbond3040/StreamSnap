@@ -193,6 +193,11 @@ http.createServer((req, res) => {
     const t = setInterval(() => { if (Date.now() > until || pos >= buf.length) { clearInterval(t); return res.destroy(); } res.write(buf.subarray(pos, pos += Math.ceil(rate))); }, 100);
     return req.on('close', () => clearInterval(t));
   }
+  if (u.pathname === '/live/u/p/119.ts') { // a provider that refuses the first two connections (still counting an earlier one), then sends
+    flaky.busy = (flaky.busy || 0) + 1;
+    if (flaky.busy % 3 !== 0) { res.writeHead(503); return res.end('max connections reached'); }
+    res.writeHead(200, { 'content-type': 'video/mp2t' }); return fs.createReadStream(path.join(dir, 'live.ts')).pipe(res);
+  }
   if (u.pathname === '/live/u/p/115.ts') { res.writeHead(200, { 'content-type': 'video/mp2t' }); return; } // off air: connects, then never sends anything
   if (u.pathname === '/live/u/p/116.ts') { res.writeHead(404); return res.end(); }
   if (/^\/live\/u\/p\/\d+\.ts$/.test(u.pathname)) { res.writeHead(200, { 'content-type': 'video/mp2t' }); return fs.createReadStream(path.join(dir, 'live.ts')).pipe(res); }

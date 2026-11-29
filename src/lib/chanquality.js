@@ -65,9 +65,20 @@ function points(q) {
 /** "1080p60 · 10 Mbit/s" */
 const label = (q) => `${q.height}${q.interlaced ? 'i' : 'p'}${q.fps ? q.fps : ''}${q.kbps ? ` · ${q.kbps >= 1000 ? (q.kbps / 1000).toFixed(q.kbps >= 10000 ? 0 : 1) : (q.kbps / 1000).toFixed(1)} Mbit/s` : ''}`;
 
+// ---- channels that just failed to play: kept for two hours, so the game card stops suggesting them first ----
+const failures = new Map();   // id -> { at, reason }
+function failed(id, reason) { failures.set(String(id), { at: Date.now(), reason: String(reason || '').slice(0, 120) }); if (failures.size > 500) failures.delete(failures.keys().next().value); }
+const failedRecently = (id) => { const f = failures.get(String(id)); return f && Date.now() - f.at < 2 * 3600 * 1000 ? f : null; };
+const played = (id) => failures.delete(String(id));
+
+// A quality check holds a connection to the provider, and a plan may allow only one: watching a channel cancels any check at once.
+const checks = new Set();
+function cancelChecks() { for (const ac of checks) ac.abort(); checks.clear(); }
+
 /** Check one channel without watching it: read its first couple of megabytes (or 6 s), then let go of the connection. */
 async function measure(id, url, { maxBytes = 2.5e6, maxMs = 6000 } = {}) {
   const ac = new AbortController();
+  checks.add(ac);
   const timer = setTimeout(() => ac.abort(), maxMs);
   const chunks = []; let size = 0;
   const t0 = Date.now();
@@ -78,11 +89,11 @@ async function measure(id, url, { maxBytes = 2.5e6, maxMs = 6000 } = {}) {
     while (size < maxBytes) { const { value, done } = await reader.read(); if (done) break; chunks.push(Buffer.from(value)); size += value.length; }
     reader.cancel().catch(() => {});
   } catch (e) { if (!size) { diag.log('channel.measure', { key: String(id), ok: false, error: String(e.message || e).slice(0, 80) }); return null; } }
-  finally { clearTimeout(timer); ac.abort(); }
+  finally { clearTimeout(timer); ac.abort(); checks.delete(ac); }
   const info = await analyze(Buffer.concat(chunks));
   diag.log('channel.measure', { key: String(id), ok: !!info.height, ms: Date.now() - t0, mb: Math.round(size / 1e5) / 10 });
   if (info.height) record(id, info, 'check');
   return info.height ? get(id) : null;
 }
 
-module.exports = { analyze, record, get, points, label, measure, _store: store };
+module.exports = { analyze, record, get, points, label, measure, cancelChecks, failed, failedRecently, played, _store: store };

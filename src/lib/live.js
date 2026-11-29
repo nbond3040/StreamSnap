@@ -63,6 +63,7 @@ async function streamLive(res, url, key, delayMs = 0, maxH = 1080, { clientJoins
   const errText = () => entry.errors;
   const fail = (code, reason, extra = {}) => {
     if (over) return; over = true;
+    if (!gotData) chanquality.failed(key, reason);   // the game card stops suggesting it first for a while
     diag.log('live.fail', { key, code, reason: String(reason || '').slice(0, 160) });
     failures.set(key, { reason, at: Date.now(), ...extra });
     ac.abort(); if (ff) ff.kill('SIGKILL'); health.untrack(entry);
@@ -80,10 +81,19 @@ async function streamLive(res, url, key, delayMs = 0, maxH = 1080, { clientJoins
     } catch (e) { clearTimeout(timer); throw e; }
   };
 
+  // Free the provider connection a quality check may be holding (one-connection plans), then connect. A refusal is tried twice more
+  // after a pause: providers often still count the previous channel's connection for a moment after it closes (fast channel flipping).
+  chanquality.cancelChecks();
   let resp;
   const tc = Date.now();
-  try { resp = await connect(); diag.log('live.connect', { key, ms: Date.now() - tc, status: resp.status }); }
-  catch (e) { return silent ? fail(504, reasonFrom('')) : fail(502, over ? '' : reasonFrom(String(e.cause?.code || e.message))); }
+  for (let attempt = 0; ; attempt++) {
+    try { resp = await connect(); diag.log('live.connect', { key, ms: Date.now() - tc, status: resp.status, attempt }); }
+    catch (e) { return silent ? fail(504, reasonFrom('')) : fail(502, over ? '' : reasonFrom(String(e.cause?.code || e.message))); }
+    if (resp.ok || attempt >= 3 || over || resp.status === 404) break;
+    resp.body && resp.body.cancel().catch(() => {});
+    await sleep(1500 * (attempt + 1));
+    if (over) return;
+  }
   if (!resp.ok) return fail(502, reasonFrom(String(resp.status)));
 
   // 1) read the opening bytes: enough to see what's inside, but never wait long on a slow provider
@@ -124,7 +134,7 @@ async function streamLive(res, url, key, delayMs = 0, maxH = 1080, { clientJoins
     if (encoder === 'nvenc') gpuenc.worked();
     diag.log('live.firstbyte', { key, ms: Date.now() - tf, sinceConnectMs: Date.now() - tc, mode: entry.mode, video: info.video || '', audio: info.audio || '' });
     if (over) return;
-    gotData = true; clearTimeout(deadline);
+    gotData = true; clearTimeout(deadline); chanquality.played(key);
     res.writeHead(200, { 'content-type': 'video/mp4', 'cache-control': 'no-store' });
     res.write(first); ff.stdout.pipe(res);
   });

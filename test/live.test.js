@@ -62,6 +62,16 @@ test('Live TV end to end against a mock Xtream server', { skip: !haveFfmpeg && '
   assert.equal(quiet.status, 504); assert.match((await quiet.json()).error, /isn't broadcasting/);
   assert.match((await (await fetch(base + '/api/live/why?id=115')).json()).reason, /isn't broadcasting/);
 
+  // a provider that refuses at first (still counting an earlier connection) is tried again by itself, and the channel plays
+  const t0 = Date.now();
+  const busy = await fetch(base + '/api/live/stream/119');
+  assert.equal(busy.status, 200, 'played after the provider refused twice');
+  assert.ok(Date.now() - t0 >= 4000, 'with a pause between attempts');
+  await busy.body.cancel();
+  const cq = require('../src/lib/chanquality');
+  assert.ok(cq.failedRecently(115), 'a channel that didn\'t play is remembered (the game card puts it last)');
+  assert.ok(!cq.failedRecently(119), 'one that played is not');
+
   // a provider that sends too slowly is reported as the provider's problem, never ours
   const slow = await fetch(base + '/api/live/stream/117');
   const reader = slow.body.getReader(); let got = 0; const until = Date.now() + 9500;

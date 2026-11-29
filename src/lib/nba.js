@@ -260,8 +260,13 @@ async function confirmWithGuide(game, cands, epgFor, top = 10) {
   await Promise.all(cands.slice(0, top).map(async (c) => {
     try {
       const list = await epgFor(c.id);
-      const hit = (list || []).find((p) => p.start < to && p.end > from && (nicks.some((n) => p.title.toLowerCase().includes(n)) || /\bnba\b/i.test(p.title) || /\bbasketball\b/i.test(p.title)));
-      if (hit) { c.score += 90; c.guide = hit.title; c.why = 'Guide lists this game'; }
+      const now = (list || []).filter((p) => p.start < to && p.end > from);
+      // The guide naming a team is as sure as a channel named for the game: same tier, and picture quality decides between them.
+      // A generic "NBA Basketball" could be any game: a small nudge, and only for a channel already known to carry this one.
+      const named = now.find((p) => nicks.some((n) => p.title.toLowerCase().includes(n)));
+      const generic = !named && now.find((p) => /\bnba\b|\bbasketball\b/i.test(p.title));
+      if (named) { const lift = c.match < 140 ? 140 - c.match : 5; c.score += lift; c.match += lift; c.guide = named.title; c.why = 'Guide lists this game'; }   // +5 only where both agree
+      else if (generic) { const lift = c.match >= 100 ? 10 : 20; c.score += lift; c.match += lift; c.guide = `Live: ${generic.title}`; }
     } catch { /* no guide data: keep the name match */ }
   }));
   return cands.sort((a, b) => b.score - a.score || a.num - b.num);
@@ -270,6 +275,8 @@ async function confirmWithGuide(game, cands, epgFor, top = 10) {
 /** Re-rank candidates with measured quality (lib/chanquality.js) where it's known, in place of the guess from the channel's name. */
 function rankByQuality(cands, cq) {
   for (const c of cands) {
+    const f = cq.failedRecently && cq.failedRecently(c.id);
+    if (f) { c.score -= 200; c.failed = true; c.why = `Didn’t play ${Math.max(1, Math.round((Date.now() - f.at) / 60000))} min ago`; }
     const q = cq.get(c.id);
     if (!q) continue;
     c.score += cq.points(q) - qualityOf(c.name)[0];
