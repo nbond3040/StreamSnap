@@ -135,10 +135,12 @@ MseFeed.supported = (mime) => !!(mime && window.MediaSource && MediaSource.isTyp
      onFatal(err)                 err.mse: this browser can't take the stream this way (play it plainly); err.body: the server's reason
    })                             -> { stop() } */
 function LiveFeed(video, o) {
-  const BEHIND = 20, MAX_LAG = 12;
+  const BEHIND = 30, MAX_LAG = 24;
   // A live stream arrives at the pace it's broadcast, so what's loaded ahead is only what came before playback started. Start (and
   // resume after running dry) with a few seconds in hand, so a provider hiccup or a reconnect is absorbed instead of shown.
-  const CUSHION = 4, HOLD_MAX_MS = 3000, REFILL_MAX_MS = 6000;
+  // 8 s: one provider went quiet for 3-4 s every minute or so, which a 4 s cushion couldn't ride out. Live is that much further
+  // behind the broadcast, which providers already are by far more.
+  const CUSHION = 8, HOLD_MAX_MS = 3000, REFILL_MAX_MS = 8000;
   let holding = true, holdSince = 0, holdMax = HOLD_MAX_MS, started = false, stuckAt = -1, stuckTicks = 0;
   const ms = new MediaSource();
   const objectUrl = URL.createObjectURL(ms);

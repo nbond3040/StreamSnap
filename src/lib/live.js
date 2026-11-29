@@ -33,7 +33,10 @@ function ffmpegArgs(url, info, delayMs = 0, maxH = 1080, encoder = 'cpu') {
   const audio = info.audio === 'opus' && !d ? ['-c:a', 'copy'] : ['-c:a', 'libopus', '-b:a', '128k', '-ac', '2', '-strict', '-2', '-af', afilters.join(',')];
   const input = /^https?:/.test(url)
     ? ['-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '4', '-rw_timeout', '15000000', '-user_agent', 'StreamSnap/0.1', '-i', url]
-    : ['-probesize', '500000', '-analyzeduration', '1000000', '-f', 'mpegts', '-i', url];   // the server feeds the stream in itself (url is 'pipe:0')
+    // the server feeds the stream in itself (url is 'pipe:0'). Up to 5 s / 5 MB to find each stream's set-up: a channel joined between
+    // two keyframes has no picture parameters (SPS/PPS) or audio format yet, and with half a second ffmpeg gave up ("non-existing PPS",
+    // "Error while filtering: Invalid argument") and the channel "didn't play". It stops looking as soon as it has them.
+    : ['-probesize', '5000000', '-analyzeduration', '5000000', '-f', 'mpegts', '-i', url];
   return ['-v', 'error', '-nostats', '-progress', 'pipe:2', '-fflags', '+genpts+discardcorrupt', ...input, '-map', '0:v:0?', '-map', '0:a:0?', '-sn', ...video, ...audio,
     '-avoid_negative_ts', 'make_zero', '-flush_packets', '1', '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-frag_duration', '1000000', 'pipe:1'];
 }
@@ -41,6 +44,7 @@ function ffmpegArgs(url, info, delayMs = 0, maxH = 1080, encoder = 'cpu') {
 const failures = new Map(); // channel id -> why the last attempt failed (the page asks, since a <video> can't read error bodies)
 
 function reasonFrom(text) {
+  if (/non-existing (PPS|SPS)|Error while filtering|no frame!|Invalid data found/i.test(text)) return 'The channel’s stream couldn’t be read when it started. Trying again usually works.';
   if (/\b404\b|Not Found/i.test(text)) return "The provider says this channel isn't available right now.";
   if (/\b40[13]\b|\b429\b|Forbidden|Unauthorized|Too Many/i.test(text)) return 'The provider refused the stream. Check your subscription, or whether you\'re at your connection limit.';
   if (/ECONNREFUSED|ENOTFOUND|ECONNRESET|ETIMEDOUT|EAI_AGAIN|UND_ERR|Connection refused|timed out|Network is unreachable|Could not resolve|fetch failed/i.test(text)) return "Couldn't reach the provider.";

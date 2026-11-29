@@ -20,6 +20,9 @@ const haveFfmpeg = spawnSync('ffmpeg', ['-version']).status === 0;
 test('Live TV end to end against a mock Xtream server', { skip: !haveFfmpeg && 'ffmpeg not installed' }, async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-live-'));
   spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=d=6:s=320x180:r=25', '-f', 'lavfi', '-i', 'sine=f=500:d=6', '-c:v', 'mpeg2video', '-c:a', 'mp2', '-f', 'mpegts', path.join(dir, 'live.ts')]);
+  // H.264 with a keyframe only every 6 s, joined a third of the way in: the stream's set-up only arrives with the next keyframe
+  spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=d=12:s=640x360:r=30', '-f', 'lavfi', '-i', 'sine=d=12', '-c:v', 'libx264', '-preset', 'ultrafast', '-b:v', '3M', '-g', '180', '-keyint_min', '180', '-sc_threshold', '0', '-c:a', 'aac', '-f', 'mpegts', path.join(dir, 'full.ts')]);
+  if (fs.existsSync(path.join(dir, 'full.ts'))) { const b = fs.readFileSync(path.join(dir, 'full.ts')); fs.writeFileSync(path.join(dir, 'midgop.ts'), b.subarray(Math.floor(b.length / 3 / 188) * 188)); }
   const mock = spawn('node', [path.join(__dirname, 'devmock.js'), '7991'], { env: { ...process.env, MOCK_VIDEO_DIR: dir }, stdio: 'ignore' });
   process.env.STREAMSNAP_LIVE_DEADLINE = '4000';
   t.after(() => mock.kill());
@@ -71,6 +74,17 @@ test('Live TV end to end against a mock Xtream server', { skip: !haveFfmpeg && '
   const cq = require('../src/lib/chanquality');
   assert.ok(cq.failedRecently(115), 'a channel that didn\'t play is remembered (the game card puts it last)');
   assert.ok(!cq.failedRecently(119), 'one that played is not');
+
+  // a channel joined between keyframes still plays: ffmpeg waits for the picture set-up instead of giving up
+  if (fs.existsSync(path.join(dir, 'midgop.ts'))) {
+    const mid = await fetch(base + '/api/live/stream/120');
+    assert.equal(mid.status, 200, 'joined mid-GOP: played');
+    const parts = []; let got = 0;
+    for await (const c of mid.body) { parts.push(c); got += c.length; if (got > 200000) break; }
+    global.window = global.window || {};
+    const { LiveFeed } = require('../public/msefeed.js');
+    assert.match(String(LiveFeed.mimeOf(new Uint8Array(Buffer.concat(parts)))), /avc1\.\w{6},opus/, 'with a stream header the player accepts');
+  }
 
   // a provider that sends too slowly is reported as the provider's problem, never ours
   const slow = await fetch(base + '/api/live/stream/117');

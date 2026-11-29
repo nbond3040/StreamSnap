@@ -193,6 +193,10 @@ http.createServer((req, res) => {
     const t = setInterval(() => { if (Date.now() > until || pos >= buf.length) { clearInterval(t); return res.destroy(); } res.write(buf.subarray(pos, pos += Math.ceil(rate))); }, 100);
     return req.on('close', () => clearInterval(t));
   }
+  if (u.pathname === '/live/u/p/120.ts') { // joined between keyframes: the first bytes carry no picture set-up (SPS/PPS) yet
+    const f = path.join(dir, 'midgop.ts'); if (!fs.existsSync(f)) { res.writeHead(404); return res.end(); }
+    res.writeHead(200, { 'content-type': 'video/mp2t' }); return fs.createReadStream(f).pipe(res);
+  }
   if (u.pathname === '/live/u/p/119.ts') { // a provider that refuses the first two connections (still counting an earlier one), then sends
     flaky.busy = (flaky.busy || 0) + 1;
     if (flaky.busy % 3 !== 0) { res.writeHead(503); return res.end('max connections reached'); }
