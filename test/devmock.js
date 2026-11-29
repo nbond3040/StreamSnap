@@ -128,6 +128,12 @@ http.createServer((req, res) => {
       res.writeHead(200, { 'content-type': 'image/svg+xml' });
       return res.end(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="46" fill="#${t[4]}" stroke="#${t[5]}" stroke-width="7"/><text x="50" y="60" font-family="sans-serif" font-size="${t[1].length > 3 ? 22 : 28}" font-weight="800" fill="#${t[5] === 'ffffff' || t[5] === '000000' ? (t[4] === '000000' ? 'ffffff' : t[5]) : t[5]}" text-anchor="middle">${t[1]}</text></svg>`);
     }
+    if (u.pathname === '/nba/standings') {   // ESPN shape: conferences as children, each with entries of stats
+      const EAST = ['BOS', 'BKN', 'NY', 'PHI', 'TOR', 'CHI', 'CLE', 'DET', 'IND', 'MIL', 'ATL', 'CHA', 'MIA', 'ORL', 'WSH'];
+      const conf = (name, abbr, list) => ({ name, abbreviation: abbr, standings: { entries: list.map((t, i) => ({ team: { id: String(t[0]), abbreviation: t[1] },
+        stats: [{ name: 'wins', value: 15 - i }, { name: 'losses', value: 3 + i }, { name: 'playoffSeed', value: i + 1 }, { name: 'streak', displayValue: i % 3 ? 'L1' : 'W2' }] })) } });
+      return json({ children: [conf('Eastern Conference', 'East', T.filter((t) => EAST.includes(t[1]))), conf('Western Conference', 'West', T.filter((t) => !EAST.includes(t[1])))] });
+    }
     if (u.pathname === '/nba/teams') return json({ sports: [{ leagues: [{ teams: T.map((t) => ({ team: teamObj(t) })) }] }] });
     // a season for any team: 16 games so far (every other one won), 4 still to come
     if ((m = /^\/nba\/teams\/(\d+)\/schedule$/.exec(u.pathname))) {
@@ -160,10 +166,11 @@ http.createServer((req, res) => {
   if (u.pathname === '/nba/scoreboard') { // ESPN-shaped scoreboard: two games a day; today's are one live and one upcoming
     const [a, b] = (u.searchParams.get('dates') || '').split('-');
     const d0 = Date.UTC(+a.slice(0, 4), +a.slice(4, 6) - 1, +a.slice(6, 8)), d1 = b ? Date.UTC(+b.slice(0, 4), +b.slice(4, 6) - 1, +b.slice(6, 8)) : d0;
-    const pairs = [['Boston Celtics', 'Celtics', 'BOS', 2, 'Los Angeles Lakers', 'Lakers', 'LAL', 13], ['Golden State Warriors', 'Warriors', 'GS', 9, 'Miami Heat', 'Heat', 'MIA', 14]];
+    const pairs = [['Boston Celtics', 'Celtics', 'BOS', 2, 'Los Angeles Lakers', 'Lakers', 'LAL', 13], ['Golden State Warriors', 'Warriors', 'GS', 9, 'Miami Heat', 'Heat', 'MIA', 14],
+      ...(process.env.MOCK_NBA_BUSY ? [['Chicago Bulls', 'Bulls', 'CHI', 4, 'Indiana Pacers', 'Pacers', 'IND', 11], ['Milwaukee Bucks', 'Bucks', 'MIL', 15, 'Oklahoma City Thunder', 'Thunder', 'OKC', 25], ['Houston Rockets', 'Rockets', 'HOU', 10, 'Philadelphia 76ers', '76ers', 'PHI', 20]] : [])];
     const events = []; const now = Date.now();
     for (let t = d0, k = 0; t <= d1; t += 86400000, k++) pairs.forEach((p, i) => {
-      const start = t + (i ? 3 : 0) * 3600000 + 23 * 3600000 + 30 * 60000;
+      const start = t + [0, 3, -1, -2.5, 1][i] * 3600000 + 23 * 3600000 + 30 * 60000;
       const state = now > start + 3 * 3600000 ? 'post' : now >= start ? 'in' : 'pre';
       const comp = (ha, nm, nick, ab, id, sc) => ({ homeAway: ha, score: state === 'pre' ? '0' : String(sc), winner: state === 'post' && sc > 100, team: { id: String(id), abbreviation: ab, displayName: nm, shortDisplayName: nick, logo: `${self}/nba/logo/${ab}.svg` }, records: [{ summary: '5-1' }] });
       events.push({ id: String(400000 + Math.round(t / 86400000) * 2 + i), date: new Date(start).toISOString(), status: { type: { state, shortDetail: state === 'post' ? 'Final' : state === 'in' ? 'Q3 4:12' : '7:30 PM ET', description: state } },

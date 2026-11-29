@@ -722,6 +722,7 @@ async function route() {
   else if (nav.stack[nav.stack.length - 2] === hash) { nav.stack.pop(); restore = nav.scroll.get(hash) || 0; } // going back
   else nav.stack.push(hash);
   document.querySelectorAll('#top [data-nav]').forEach((n) => n.classList.toggle('on', n.dataset.nav === (page || 'home')));
+  document.body.dataset.page = page || 'home';   // lets a page change the layout (the NBA tab uses the whole width of a big screen)
   try {
     if (!page) await home();
     else if (page === 'discover') await (a === 'anime' ? Anime.discover() : discover(a === 'series' ? 'series' : 'movie'));

@@ -228,10 +228,56 @@ const hex = (c) => (/^[0-9a-f]{6}$/i.test(String(c || '')) ? `#${c}` : '');
 async function teams() {
   const j = await getJson('/teams', 24 * 3600 * 1000, 'teams');
   const list = (((((j.sports || [])[0] || {}).leagues || [])[0] || {}).teams || []).map((x) => x.team || x).filter((t) => t && t.id && t.isActive !== false);
-  return list.map((t) => ({
-    id: String(t.id), abbr: t.abbreviation || '', name: t.displayName || '', short: t.shortDisplayName || t.name || '', location: t.location || '',
-    color: hex(t.color), alt: hex(t.alternateColor), logo: logoOf(t),
-  })).sort((a, b) => a.name.localeCompare(b.name));
+  const st = await standings();
+  return list.map((t) => {
+    const rec = st.get(String(t.id)), d = divisionOf(t.abbreviation || '');
+    return {
+      id: String(t.id), abbr: t.abbreviation || '', name: t.displayName || '', short: t.shortDisplayName || t.name || '', location: t.location || '',
+      color: hex(t.color), alt: hex(t.alternateColor), logo: logoOf(t),
+      conf: (d && d.conf) || (rec && rec.conf) || '', div: (d && d.div) || '',
+      ...(rec ? { wins: rec.wins, losses: rec.losses, seed: rec.seed, streak: rec.streak } : {}),
+    };
+  }).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+// Conferences and divisions (stable since 2004), by ESPN abbreviation: how the team grid is laid out.
+const DIVISIONS = {
+  East: { Atlantic: ['BOS', 'BKN', 'NY', 'PHI', 'TOR'], Central: ['CHI', 'CLE', 'DET', 'IND', 'MIL'], Southeast: ['ATL', 'CHA', 'MIA', 'ORL', 'WSH'] },
+  West: { Northwest: ['DEN', 'MIN', 'OKC', 'POR', 'UTAH'], Pacific: ['GS', 'LAC', 'LAL', 'PHX', 'SAC'], Southwest: ['DAL', 'HOU', 'MEM', 'NO', 'SA'] },
+};
+const divisionOf = (abbr) => { for (const [conf, ds] of Object.entries(DIVISIONS)) for (const [div, list] of Object.entries(ds)) if (list.includes(abbr)) return { conf, div }; return null; };
+
+/** Each team's record and place in its conference: id -> { wins, losses, seed, streak, conf }. Lives one level up from the rest of
+ *  the service (…/apis/v2/… rather than …/apis/site/v2/…). Missing or unreadable: an empty map, and the grid shows no records. */
+async function standings() {
+  const path = /\/apis\/site\/v2\//.test(BASE()) ? null : '/standings';
+  let j;
+  try {
+    if (path) j = await getJson(path, FRESH_MS * 2, 'standings');
+    else {
+      const url = BASE().replace('/apis/site/v2/', '/apis/v2/') + '/standings', hit = memo.get(url);
+      if (hit && Date.now() - hit.at < hit.ttl) j = hit.value;
+      else {
+        const r = await fetch(url, { signal: AbortSignal.timeout(15000), headers: { accept: 'application/json' } });
+        if (!r.ok) throw new Error(`standings ${r.status}`);
+        j = await r.json(); memo.set(url, { at: Date.now(), ttl: FRESH_MS * 2, value: j });
+      }
+    }
+  } catch { return new Map(); }
+  const out = new Map();
+  const walk = (node, conf) => {
+    const name = String(node.abbreviation || node.name || '');
+    const c = /east/i.test(name) ? 'East' : /west/i.test(name) ? 'West' : conf;
+    for (const e of ((node.standings || {}).entries) || []) {
+      const stat = (n) => ((e.stats || []).find((x) => x.name === n || x.type === n) || {});
+      const w = Number(stat('wins').value), l = Number(stat('losses').value);
+      if (!e.team || !Number.isFinite(w) || !Number.isFinite(l)) continue;
+      out.set(String(e.team.id), { wins: w, losses: l, seed: Number(stat('playoffSeed').value) || null, streak: stat('streak').displayValue || '', conf: c || null });
+    }
+    for (const ch of node.children || []) walk(ch, c);
+  };
+  walk(j || {}, null);
+  return out;
 }
 
 /** One team's season: the team (with its record) and every game, oldest first, in the same shape as the schedule's games. */
@@ -282,4 +328,4 @@ async function boxScore(eventId) {
   return { id: String(eventId), start: Date.parse(comp.date) || null, state: st.state === 'in' ? 'live' : st.state === 'post' ? 'final' : 'scheduled', detail: st.shortDetail || st.detail || '', teams: teamsOut };
 }
 
-module.exports = { fetchRange, normalize, matchChannels, confirmWithGuide, rankByQuality, qualityOf, teams, teamSeason, boxScore, _cache: cache, _reset() { cache.clear(); chunkCache.clear(); memo.clear(); mode = 'range'; }, GAME_MS };
+module.exports = { fetchRange, normalize, matchChannels, confirmWithGuide, rankByQuality, qualityOf, teams, teamSeason, boxScore, standings, DIVISIONS, _cache: cache, _reset() { cache.clear(); chunkCache.clear(); memo.clear(); mode = 'range'; }, GAME_MS };

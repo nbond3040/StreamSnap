@@ -41,6 +41,39 @@ const NBAView = (() => {
         h('span', { class: 'st-' + g.state }, below)));
   }
 
+  /** The 30 teams as the league is laid out: East and West side by side, each with its three divisions of five, each division in
+   *  order of record (when the standings could be read; alphabetical otherwise). */
+  const CONFS = [['East', 'Eastern Conference', ['Atlantic', 'Central', 'Southeast']], ['West', 'Western Conference', ['Northwest', 'Pacific', 'Southwest']]];
+  function teamGrid(ts) {
+    const hasRec = ts.some((t) => t.wins != null);
+    const pct = (t) => (t.wins + t.losses ? t.wins / (t.wins + t.losses) : 0);
+    const order = (a, b) => (hasRec ? pct(b) - pct(a) || b.wins - a.wins : 0) || a.name.localeCompare(b.name);
+    const tile = (t) => h('a', { class: 'nba-team', href: `#/nba/team/${t.id}`, title: t.name, style: `--c:${t.color || '#555'}` },
+      logoImg(t, 'nba-tlogo'),
+      h('span', { class: 'nba-tname' }, h('b', {}, t.short || t.name), t.wins != null && h('small', {}, `${t.wins}-${t.losses}`, t.streak && h('i', { class: /^W/.test(t.streak) ? 'w' : 'l' }, ' ' + t.streak))));
+    const grouped = ts.every((t) => t.conf && t.div);
+    if (!grouped) return h('div', { class: 'nba-teamgrid' }, ts.map(tile));   // a team ESPN renamed or added: just the grid
+    return h('div', { class: 'nba-confs' }, CONFS.map(([conf, title, divs]) => h('div', { class: 'nba-conf' },
+      h('h3', {}, title),
+      h('div', { class: 'nba-divs' }, divs.map((d) => h('div', { class: 'nba-div' }, h('h4', {}, d), ts.filter((t) => t.div === d).sort(order).map(tile)))))));
+  }
+
+  /** Spread `n` cards over as few rows as fit, evenly: 5 games in one row of 5; 15 on a busy night in 3 rows of 5 (never 6 + 6 + 3).
+   *  Cards stay between MIN and MAX wide, so a two-game night doesn't produce giant ones. Re-done when the window changes size. */
+  const MIN_CARD = 280, MAX_CARD = 540;
+  function balanced(grid, n) {
+    const fit = () => {
+      const w = grid.clientWidth; if (!w) return;
+      const gap = parseFloat(getComputedStyle(grid).columnGap) || 16;
+      const most = Math.max(1, Math.floor((w + gap) / (MIN_CARD + gap)));
+      const rows = Math.ceil(n / most), cols = Math.ceil(n / rows);
+      grid.style.gridTemplateColumns = `repeat(${cols}, minmax(0, ${MAX_CARD}px))`;
+    };
+    if (window.ResizeObserver) new ResizeObserver(fit).observe(grid);
+    requestAnimationFrame(fit);
+    return grid;
+  }
+
   async function home() {
     const my = ++token, root = view();
     clearInterval(pageTimer);
@@ -58,7 +91,7 @@ const NBAView = (() => {
       const list = r.games.length ? r.games : (r.next ? r.next.games : []);
       todayBox.replaceChildren(...[
         !r.games.length && h('p', { class: 'subtle' }, r.next ? `No games today. Next games: ${dayName(r.next.from)}.` : 'No games today or in the next week.'),
-        list.length > 0 && h('div', { class: 'nba-grid' }, list.map((g) => matchup(g, byId)))].filter(Boolean));
+        list.length > 0 && balanced(h('div', { class: 'nba-grid' }, list.map((g) => matchup(g, byId))), list.length)].filter(Boolean));
       // live games: keep the scores moving while the page is open
       clearInterval(pageTimer);
       if (list.some((g) => g.state === 'live')) pageTimer = setInterval(() => { if (my === token && document.body.contains(todayBox)) paintToday(); else clearInterval(pageTimer); }, 30000);
@@ -67,8 +100,7 @@ const NBAView = (() => {
       const ts = await teams();
       if (my !== token) return;
       byId = new Map(ts.map((t) => [t.id, t]));
-      teamsBox.replaceChildren(h('div', { class: 'nba-teamgrid' }, ts.map((t) => h('a', { class: 'nba-team', href: `#/nba/team/${t.id}`, title: t.name, style: `--c:${t.color || '#555'}` },
-        logoImg(t, 'nba-tlogo'), h('span', {}, t.short || t.name)))));
+      teamsBox.replaceChildren(teamGrid(ts));
     } catch (e) { teamsBox.replaceChildren(h('div', { class: 'notice warn' }, 'Couldn’t load the teams: ' + e.message)); }
     await paintToday();
   }
