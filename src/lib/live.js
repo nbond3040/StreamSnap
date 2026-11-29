@@ -6,35 +6,14 @@ const player = require('./player');
 const health = require('./health');
 const diag = require('./diag');
 const gpuenc = require('./gpu');
+const chanquality = require('./chanquality');
 
 const probes = new Map();   // channel -> { at, info } so a channel we've seen before starts without waiting to inspect it
 const COPYABLE = new Set(['h264', 'vp9', 'av1']);
 const FIRST_BYTE_MS = () => Number(process.env.STREAMSNAP_LIVE_DEADLINE) || 10000;   // how long a channel may stay silent before we call it off air
 
-/** Work out the video/audio codec from the first bytes of the stream itself (no second connection to the provider). */
-function probeBuffer(buf) {
-  return new Promise((resolve) => {
-    const info = { video: '', audio: '', interlaced: false, height: 0 };
-    if (!player.available().ffprobe) return resolve(info);
-    const ps = spawn('ffprobe', ['-v', 'error', '-print_format', 'json', '-show_streams', '-i', 'pipe:0'], { stdio: ['pipe', 'pipe', 'ignore'] });
-    let out = ''; const timer = setTimeout(() => ps.kill('SIGKILL'), 8000);
-    ps.stdout.on('data', (d) => { out += d; });
-    ps.stdin.on('error', () => {}); ps.stdin.end(buf);
-    ps.on('close', () => {
-      clearTimeout(timer);
-      try {
-        const st = JSON.parse(out || '{}').streams || [];
-        const v = st.find((x) => x.codec_type === 'video'), a = st.find((x) => x.codec_type === 'audio');
-        info.video = v ? v.codec_name : ''; info.audio = a ? a.codec_name : '';
-        info.interlaced = !!v && !!v.field_order && !/progressive|unknown/.test(v.field_order);
-        info.height = (v && Number(v.height)) || 0;
-        const fr = String((v && (v.avg_frame_rate !== '0/0' ? v.avg_frame_rate : v.r_frame_rate)) || '').split('/');
-        info.fps = fr.length === 2 && +fr[1] ? Math.round(+fr[0] / +fr[1]) : 0;
-      } catch { /* unknown codec: transcode to be safe */ }
-      resolve(info);
-    });
-  });
-}
+/** Work out the codecs (and size, frame rate, bitrate) from the first bytes of the stream itself (no second connection to the provider). */
+const probeBuffer = (buf) => chanquality.analyze(buf);
 
 /**
  * @param {number} delayMs  audio offset: positive plays the sound later, negative earlier (user's A/V sync setting)
@@ -130,7 +109,7 @@ async function streamLive(res, url, key, delayMs = 0, maxH = 1080, { clientJoins
 
   const info = known ? cached.info : await probeBuffer(Buffer.concat(head));
   if (over) return;
-  if (!known && (info.video || info.audio)) probes.set(key, { at: Date.now(), info });
+  if (!known && (info.video || info.audio)) { probes.set(key, { at: Date.now(), info }); chanquality.record(key, info, 'watched'); }
   await gpuenc.detect();
   const encoder = !COPYABLE.has(info.video) && gpuenc.useGpu() ? 'nvenc' : 'cpu';
   entry.mode = COPYABLE.has(info.video) ? 'copy' : encoder === 'nvenc' ? 'gpu' : 'transcode';

@@ -133,6 +133,7 @@ function snapshot(key) {
 }
 
 const active = () => streams.size;
+const activeKinds = () => [...streams.values()].map((e) => e.kind);
 /** One health line per running stream, for the diagnostics log. */
 function sample() {
   const load = Math.round(os.loadavg()[0] * 10) / 10;
@@ -143,4 +144,4 @@ function sample() {
 }
 const entry = (key) => streams.get(key) || null;
 
-module.exports = { sample, throughput, track, untrack, entry, watchFfmpeg, countIn, blocked, blockedFrac, inKbps, verdict, snapshot, active, PROGRESS };
+module.exports = { activeKinds, sample, throughput, track, untrack, entry, watchFfmpeg, countIn, blocked, blockedFrac, inKbps, verdict, snapshot, active, PROGRESS };

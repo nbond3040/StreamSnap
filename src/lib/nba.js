@@ -184,4 +184,15 @@ async function confirmWithGuide(game, cands, epgFor, top = 10) {
   return cands.sort((a, b) => b.score - a.score || a.num - b.num);
 }
 
-module.exports = { fetchRange, normalize, matchChannels, confirmWithGuide, qualityOf, _cache: cache, _reset() { cache.clear(); chunkCache.clear(); mode = 'range'; }, GAME_MS };
+/** Re-rank candidates with measured quality (lib/chanquality.js) where it's known, in place of the guess from the channel's name. */
+function rankByQuality(cands, cq) {
+  for (const c of cands) {
+    const q = cq.get(c.id);
+    if (!q) continue;
+    c.score += cq.points(q) - qualityOf(c.name)[0];
+    c.quality = cq.label(q); c.measured = true;
+  }
+  return cands.sort((a, b) => b.score - a.score || a.num - b.num);
+}
+
+module.exports = { fetchRange, normalize, matchChannels, confirmWithGuide, rankByQuality, qualityOf, _cache: cache, _reset() { cache.clear(); chunkCache.clear(); mode = 'range'; }, GAME_MS };

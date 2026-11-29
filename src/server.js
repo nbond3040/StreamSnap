@@ -32,6 +32,33 @@ const anime = require('./lib/anime');
 const franchise = require('./lib/franchise');
 const diag = require('./lib/diag');
 const gpuenc = require('./lib/gpu');
+const chanquality = require('./lib/chanquality');
+
+// ---- the best feed for a game: channels ranked by what they really send (see lib/chanquality.js) ----
+const rankByQuality = (cands) => nba.rankByQuality(cands, chanquality);
+const checkQueue = new Map();   // channel id -> url, checked one at a time
+const checkFailed = new Map();  // channel id -> when a check got nothing (off air): not retried for 10 minutes
+let checking = false;
+/** Check the channels that could still come out on top. Never while Live TV is playing or recording (a plan may allow only one
+ *  connection), and only while the game is on (before it, event channels often show a holding slate, not the feed). */
+function checkCandidates(game, cands, liveUrl) {
+  if (game.state !== 'live' && Math.abs(Date.now() - game.start) > 10 * 60000) return 0;
+  const top = cands[0] ? cands[0].score : 0;
+  const want = cands.filter((c) => !c.measured && c.score >= top - 60 && !(Date.now() - (checkFailed.get(c.id) || 0) < 10 * 60000)).slice(0, 6);
+  for (const c of want) if (!checkQueue.has(c.id)) checkQueue.set(c.id, liveUrl(c.id));
+  if (!checking) (async () => {
+    checking = true;
+    try {
+      while (checkQueue.size) {
+        if (health.activeKinds().includes('live') || [...offline.active.values()].some((a) => a.kind === 'rec')) break;   // try again on the next look at the card
+        const [id, u] = checkQueue.entries().next().value;
+        checkQueue.delete(id);
+        if (!(await chanquality.measure(id, u).catch(() => null))) checkFailed.set(id, Date.now());
+      }
+    } finally { checking = false; }
+  })();
+  return want.length;
+}
 const source = require('./lib/source');
 let selfPort = 0;   // this server's port, for handing ffmpeg a local address
 /** Where ffmpeg / ffprobe read a release from: through this server, which keeps the file's start and end in memory. */
@@ -828,15 +855,16 @@ function createServer(port) {
       const game = games.find((g) => g.id === id);
       if (!game) throw new HttpError(404, 'That game isn\'t on the schedule any more.');
       const cfg = config.loadConfig();
-      let streams = [];
+      let streams = [], measuring = 0;
       if (cfg.xtreamUrl && cfg.xtreamUser && cfg.xtreamPass && game.state !== 'final' && !game.postponed) {
         try {
           const x = xtream.clientFor(cfg);
           const cands = nba.matchChannels(game, await x.channels());
-          streams = await nba.confirmWithGuide(game, cands, (cid) => x.epg(cid, 6));
+          streams = rankByQuality(await nba.confirmWithGuide(game, cands, (cid) => x.epg(cid, 6)));
+          measuring = checkCandidates(game, streams, (cid) => x.liveUrl(cid));
         } catch { /* provider down: the card still shows the score */ }
       }
-      return { game, streams: streams.slice(0, 8), hasLive: !!cfg.xtreamUrl, ends: game.start + nba.GAME_MS };
+      return { game, streams: streams.slice(0, 8), measuring, hasLive: !!cfg.xtreamUrl, ends: game.start + nba.GAME_MS };
     },
     // ---- Diagnostics ----
     // Events from the player (stalls, skips, re-syncs...). Each stall gets what the server knew at the time attached to it.

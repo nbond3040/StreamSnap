@@ -181,6 +181,7 @@ const Calendar = (() => {
         h('div', { class: 'row' }, h('button', { class: primary ? 'btn' : 'btn ghost sm', onclick: watch(c) }, g.state === 'live' ? '▶ Watch' : '▶ Open'),
           h('button', { class: 'btn ghost sm', title: 'Record this game', 'aria-label': 'Record this game', onclick: rec(c) }, (() => { const s = h('span'); setIcon(s, 'record'); return s; })())));
       return h('div', { class: 'gm-streams' }, h('div', { class: 'gm-h' }, g.state === 'live' ? 'Watch now' : 'Where to watch', best.quality && h('span', { class: 'chip' }, 'best: ' + best.quality)),
+        info.measuring > 0 && h('div', { class: 'subtle gm-checking' }, `Checking the picture quality of ${info.measuring} channel${info.measuring > 1 ? 's' : ''}…`),
         row(best, true), rest.length > 0 && h('details', { class: 'alts' }, h('summary', {}, `${rest.length} other channel${rest.length > 1 ? 's' : ''}`), rest.map((c) => row(c, false))));
     }
     render();
@@ -189,6 +190,8 @@ const Calendar = (() => {
       catch (e) { if (!info) { info = { game: g0, streams: [], hasLive: true }; body.replaceChildren(h('div', { class: 'subtle' }, e.message)); } }
     };
     await fetchInfo();
+    // channels being checked: look again every few seconds until the ranking settles (a check takes up to ~6 s per channel)
+    for (let i = 0; i < 10 && modal && info && info.measuring > 0; i++) { await new Promise((r) => setTimeout(r, 4000)); if (modal && document.body.contains(modal)) await fetchInfo(); }
     if (modal && info && info.game.state !== 'final') refreshTimer = setInterval(() => { if (modal && document.body.contains(modal)) fetchInfo(); else closeModal(); }, 30000);
   }
 
