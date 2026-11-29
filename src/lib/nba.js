@@ -41,11 +41,17 @@ function normalize(ev) {
   const st = (ev.status || comp.status || {}).type || {};   // the scoreboard puts the status on the event, team schedules on the game
   const state = st.state === 'in' ? 'live' : st.state === 'post' ? 'final' : 'scheduled';
   const names = new Set();
-  for (const b of comp.broadcasts || []) for (const n of b.names || []) names.add(String(n));
-  for (const g of comp.geoBroadcasts || []) { const n = g.media && g.media.shortName; if (n) names.add(String(n)); }
+  const tv = { national: new Set(), home: new Set(), away: new Set() };   // who shows it where: the regional networks only show their market
+  const market = (m) => { const k = String((m && (m.type || m)) || '').toLowerCase(); return k === 'home' || k === 'away' ? k : 'national'; };
+  for (const b of comp.broadcasts || []) for (const n of b.names || []) { names.add(String(n)); tv[market(b.market)].add(String(n)); }
+  for (const g of comp.geoBroadcasts || []) {
+    const n = g.media && g.media.shortName;
+    if (!n || (g.type && g.type.shortName && !/^tv$/i.test(g.type.shortName))) { if (n) names.add(String(n)); continue; }   // radio, streaming apps
+    names.add(String(n)); tv[market(g.market)].add(String(n));
+  }
   return {
     id: String(ev.id), start, state, detail: st.shortDetail || st.description || '', postponed: /postponed|canceled|cancelled/i.test(st.description || st.detail || ''),
-    home: team(home), away: team(away), broadcasts: [...names], venue: ((comp.venue || {}).fullName) || '',
+    home: team(home), away: team(away), broadcasts: [...names], tv: { national: [...tv.national], home: [...tv.home], away: [...tv.away] }, venue: ((comp.venue || {}).fullName) || '',
   };
 }
 
@@ -135,41 +141,110 @@ function qualityOf(name) {
   return q;
 }
 
-// Broadcaster names ESPN prints -> the words a provider puts in channel names
-const NETWORK_ALIASES = { 'amazon prime video': ['prime'], 'prime video': ['prime'], 'nbc sports': ['nbc'], 'espn+': ['espn'], 'abc': ['abc'], 'nba tv': ['nba', 'tv'], 'peacock': ['peacock'] };
+// ---- finding the game in the user's channel list, the way a person does it: look up which channel it's on (the national network, or
+// each team's own regional network), then search the list for the one team, then the other ----
 
+// National networks as ESPN names them -> the words a provider puts in channel names
+const NETWORK_ALIASES = { 'amazon prime video': ['prime'], 'prime video': ['prime'], 'prime': ['prime'], 'nbc sports': ['nbc'], 'espn+': ['espn'], 'abc': ['abc'], 'nba tv': ['nba', 'tv'], 'peacock': ['peacock'], 'nbc': ['nbc'] };
 function networkWords(b) {
   const k = String(b).toLowerCase().trim();
   return NETWORK_ALIASES[k] || words(b);
 }
+
+// Each team's regional sports network, by ESPN abbreviation: the names providers use for it, the current one first and earlier
+// ones after (IPTV lists keep old names for years, e.g. "Bally Sports" for what is now "FanDuel Sports Network").
+const FDSN = (region) => [`fanduel sports network ${region}`, `fanduel sports ${region}`, `fdsn ${region}`, `bally sports ${region}`, `fox sports ${region}`];
+const RSN = {
+  ATL: FDSN('southeast'), CHA: FDSN('southeast'), MEM: FDSN('southeast'),
+  BOS: ['nbc sports boston', 'nbcs boston', 'nbcsb'],
+  BKN: ['yes network', 'yes'],
+  CHI: ['chicago sports network', 'chsn', 'nbc sports chicago', 'nbcs chicago'],
+  CLE: FDSN('ohio'),
+  DAL: ['kfaa', 'mavs tv', 'mavstv', ...FDSN('southwest')],
+  DEN: ['altitude sports', 'altitude'],
+  DET: FDSN('detroit'),
+  GS: ['nbc sports bay area', 'nbcs bay area', 'nbcsba', 'nbc sports ba'],
+  HOU: ['space city home network', 'space city', 'schn', 'att sportsnet southwest', 'at t sportsnet southwest'],
+  IND: FDSN('indiana'),
+  LAC: [...FDSN('socal'), 'clippervision', 'kclv'],
+  LAL: ['spectrum sportsnet', 'spectrum sports net', 'spectrum sn', 'specsn'],
+  MIA: [...FDSN('sun'), 'sun sports'],
+  MIL: FDSN('wisconsin'),
+  MIN: FDSN('north'),
+  NO: ['gulf coast sports', 'gcsen', ...FDSN('new orleans')],
+  NY: ['msg network', 'msg sportsnet', 'msgsn', 'msg'],
+  OKC: FDSN('oklahoma'),
+  ORL: FDSN('florida'),
+  PHI: ['nbc sports philadelphia', 'nbcs philadelphia', 'nbc sports philly', 'nbcs philly'],
+  PHX: ['arizona s family sports', 'arizonas family sports', 'arizona family sports', 'azfamily', 'az family'],
+  POR: ['rip city television', 'rip city tv', 'rctv', 'kunp', 'root sports northwest', 'root sports'],
+  SAC: ['nbc sports california', 'nbcs california', 'nbc sports ca', 'nbcs ca'],
+  SA: FDSN('southwest'),
+  TOR: ['tsn', 'tsn1', 'tsn4', 'sportsnet one', 'sportsnet ontario', 'sportsnet east', 'sportsnet 360', 'sn1', 'sn one'],
+  UTAH: ['kjzz', 'jazz plus', 'jazzplus'],
+  WSH: ['monumental sports network', 'monumental sports', 'monumental', 'mnmt', 'nbc sports washington', 'nbcs washington'],
+};
+const rsnOf = (abbr) => (RSN[abbr] || []).map(words);
+// Other spellings of a team's abbreviation seen in per-game channel names ("GSW vs HOU", "NOP @ SAS")
+const ABBR_ALT = { GS: ['gsw'], NO: ['nop'], NY: ['nyk'], SA: ['sas'], UTAH: ['uta'], WSH: ['was'], BKN: ['bkn', 'brk'], PHX: ['phx', 'pho'] };
+const abbrsOf = (abbr) => [String(abbr).toLowerCase(), ...(ABBR_ALT[abbr] || [])].filter((a) => a.length >= 3);
 
 function containsRun(hay, needle) {
   if (!needle.length) return false;
   outer: for (let i = 0; i + needle.length <= hay.length; i++) { for (let j = 0; j < needle.length; j++) if (hay[i + j] !== needle[j]) continue outer; return true; }
   return false;
 }
+/** National network match. "NBC" the network must not light up "NBC Sports Bay Area" (a regional network, which doesn't carry a
+ *  national NBC game), and "ESPN" not "ESPN2" (one word) or "ESPN Deportes" (ranked down below as another language). */
+function hasNetwork(w, n) {
+  for (let i = 0; i + n.length <= w.length; i++) {
+    if (!n.every((x, j) => w[i + j] === x)) continue;
+    if (n.length === 1 && n[0] === 'nbc' && /^(sports|sport|sn|news)$/.test(w[i + 1] || '')) continue;
+    return true;
+  }
+  return false;
+}
 
 /**
  * Rank the provider's channels for one game. `channels` is the Xtream list ({id,num,name,logo}).
  * Returns up to `limit` candidates, best first: { id, num, name, logo, quality, score, why }.
+ *   140  named for this game (both teams, by nickname, city or abbreviation)
+ *   100  carries it: a national network ESPN lists, or a team's regional network when ESPN lists that team's market
+ *    80  a team's regional network when ESPN has no TV listing for the game (it usually shows its team's games)
+ *    45  names one of the teams ("search: warriors", "search: rockets")
+ *    35  an NBA channel
+ *    30  a team's regional network when ESPN lists only national TV (the game may be blacked out there)
  */
 function matchChannels(game, channels, limit = 12) {
-  const homeNick = words(game.home.nick), awayNick = words(game.away.nick);
-  const homeCity = words(game.home.name.replace(game.home.nick, '')), awayCity = words(game.away.name.replace(game.away.nick, ''));
-  const nets = game.broadcasts.map((b) => ({ b, w: networkWords(b) })).filter((n) => n.w.length);
+  const side = (t) => {
+    const city = words(t.name.replace(t.nick, ''));
+    return { t, nick: words(t.nick), city: city.join(' ') === 'los angeles' || city.join(' ') === 'la' ? [] : city, abbrs: abbrsOf(t.abbr), rsn: rsnOf(t.abbr) };
+  };
+  const H = side(game.home), A = side(game.away);
+  const tv = game.tv || { national: game.broadcasts || [], home: [], away: [] };
+  const listed = tv.national.length + tv.home.length + tv.away.length > 0;
+  const nets = tv.national.map((b) => ({ b, w: networkWords(b) })).filter((n) => n.w.length);
+  // ESPN's own short names for the regional networks ("YES", "MSG", "SCHN") match too, when they are a real word, not a code like "SN"
+  const listedRegional = (k) => tv[k].map((b) => ({ b, w: words(b) })).filter((n) => n.w.join('').length >= 3);
+  const rsnScore = (k) => (tv[k].length ? 100 : !listed ? 80 : 30);
+  const rsnWhy = (S, k) => (tv[k].length ? `${S.t.nick}' network (${tv[k][0]})` : !listed ? `${S.t.nick}' regional network` : `${S.t.nick}' network (this game may be national TV only)`);
   const out = [];
   for (const ch of channels) {
     const w = words(ch.name);
     if (w.length === 0 || /\b(vod|movie|series)\b/i.test(ch.name)) continue;
+    const named = (S) => containsRun(w, S.nick) || (S.city.length && containsRun(w, S.city));
+    const abbr = (S) => S.abbrs.some((a) => w.includes(a));
     let pts = 0, why = '';
-    const hNick = containsRun(w, homeNick), aNick = containsRun(w, awayNick);
-    const hCity = homeCity.length && containsRun(w, homeCity), aCity = awayCity.length && containsRun(w, awayCity);
-    if ((hNick || hCity) && (aNick || aCity)) { pts = 140; why = 'Channel for this game'; }
-    else if (hNick || aNick) { pts = 45; why = 'Team channel'; }
-    const nbaWord = w.includes('nba');
-    // "ESPN" must not light up "ESPN2" or "ESPN Deportes": whole words only, so the extra word makes a different channel
-    for (const n of nets) if (pts < 70 && containsRun(w, n.w)) { pts = 70; why = `Carries ${n.b}`; }
-    if (!pts && nbaWord) { pts = 35; why = 'NBA channel'; }
+    const up = (p, y) => { if (p > pts) { pts = p; why = y; } };
+    // both teams; by abbreviation only when the name reads like a match-up ("GSW @ HOU"), as three letters alone could be anything
+    if ((named(H) || abbr(H)) && (named(A) || abbr(A)) && (named(H) || named(A) || /@|\b(vs?|at)\b/i.test(ch.name))) up(140, 'Channel for this game');
+    for (const n of nets) if (hasNetwork(w, n.w)) up(100, `Carries ${n.b}`);
+    for (const [S, k] of [[H, 'home'], [A, 'away']]) {
+      if (S.rsn.some((r) => containsRun(w, r))) up(rsnScore(k), rsnWhy(S, k));
+      for (const n of listedRegional(k)) if (containsRun(w, n.w)) up(100, `Carries ${n.b}`);
+    }
+    if (named(H) || named(A)) up(45, `Mentions the ${(named(H) ? H : A).t.nick}`);
+    if (w.includes('nba')) up(35, 'NBA channel');
     if (!pts) continue;
     if (w.some((t) => ['es', 'esp', 'deportes', 'latino', 'fr', 'de', 'it', 'pt', 'br', 'ar', 'radio'].includes(t))) pts -= 40;   // other-language/audio-only feeds rank lower
     const [qp, ql] = qualityOf(ch.name);
