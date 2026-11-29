@@ -15,7 +15,7 @@ const firstLine = (s) => String(s || '').split('\n').map((l) => l.trim()).filter
 
 /** The encoder options used for conversions, also used by the startup test so an option this ffmpeg doesn't know is caught there. */
 function nvencArgs(maxH = 1080) {
-  const kbps = maxH <= 480 ? 2500 : maxH <= 720 ? 5000 : 9000;
+  const kbps = maxH <= 480 ? 2500 : maxH <= 720 ? 5000 : maxH <= 1080 ? 9000 : maxH <= 1440 ? 16000 : 25000;
   return ['-c:v', 'h264_nvenc', '-preset', 'p4', '-profile:v', 'high', '-rc', 'vbr', '-cq', '23',
     '-b:v', `${kbps}k`, '-maxrate', `${kbps * 2}k`, '-bufsize', `${kbps * 4}k`, '-g', '48', '-forced-idr', '1'];
 }

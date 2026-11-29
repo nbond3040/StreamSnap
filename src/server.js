@@ -33,6 +33,7 @@ const franchise = require('./lib/franchise');
 const diag = require('./lib/diag');
 const gpuenc = require('./lib/gpu');
 const source = require('./lib/source');
+const upscale = require('./lib/upscale');
 let selfPort = 0;   // this server's port, for handing ffmpeg a local address
 /** Where ffmpeg / ffprobe read a release from: through this server, which keeps the file's start and end in memory. */
 const localSrc = (ref) => (selfPort ? `http://127.0.0.1:${selfPort}/api/src/${ref}` : null);
@@ -521,7 +522,7 @@ async function diagEnvironment() {
   return {
     app: version, node: process.versions.node, electron: process.versions.electron || null, chrome: process.versions.chrome || null,
     os: `${os.type()} ${os.release()} ${os.arch()}`, cpus: os.cpus().length, cpuModel: (os.cpus()[0] || {}).model, ramGB: Math.round(os.totalmem() / 1e9), ffmpeg: ffmpegVersion,
-    players: player.available(), throughputKbps: Math.round(health.throughput()) || null, gpu: await gpuReport(), encoder: (await gpuenc.detect(), gpuenc.report()),
+    players: player.available(), throughputKbps: Math.round(health.throughput()) || null, gpu: await gpuReport(), encoder: (await gpuenc.detect(), gpuenc.report()), upscale: (await upscale.detect(), upscale.report()),
     settings: { player: cfg.player, preferredResolution: cfg.preferredResolution, resolutions: cfg.resolutions, verifyAudio: cfg.verifyAudio, allowUncached: cfg.allowUncached, hdrPolicy: cfg.hdrPolicy, liveTv: !!cfg.xtreamUrl, animeAudio: cfg.animeAudio, customTorrentio: !!cfg.torrentioUrl, videoEncoder: cfg.videoEncoder },
   };
 }
@@ -530,7 +531,7 @@ let guarded = false;
 function createServer(port) {
   // A failure in one request (a dead link, a dropped connection) must never take the whole app down.
   if (!guarded) { guarded = true; process.on('unhandledRejection', (e) => console.error('unhandled:', e && e.message ? e.message : e)); }
-  gpuenc.detect();   // in the background: the first conversion waits for it only if it hasn't finished yet
+  upscale.detect();  // in the background (it checks the graphics card first): the first conversion waits for it only if it hasn't finished yet
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   const routes = {
     async 'GET /api/config'() { return redacted(config.loadConfig()); },
@@ -545,7 +546,7 @@ function createServer(port) {
     },
     async 'GET /api/info'() {
       await gpuenc.detect();
-      return { players: player.available(), encoder: gpuenc.report(), languages: Object.fromEntries(Object.entries(LANGS).map(([k, v]) => [k, v.name])) };
+      return { players: player.available(), encoder: gpuenc.report(), upscale: (await upscale.detect(), upscale.report()), languages: Object.fromEntries(Object.entries(LANGS).map(([k, v]) => [k, v.name])) };
     },
     async 'GET /api/catalog'(req, q) {
       return cinemeta.catalog(q.get('type'), { search: q.get('q') || '', genre: q.get('genre') || '', skip: q.get('skip') || 0 });
@@ -988,7 +989,8 @@ function createServer(port) {
       if ((m = /^\/api\/live\/stream\/(\d+)$/.exec(url.pathname)) && req.method === 'GET') {
         const cfg = config.loadConfig();
         if (!cfg.xtreamUrl || !player.available().ffmpeg) throw new HttpError(400, player.available().ffmpeg ? 'Live TV isn\'t set up.' : 'Live TV needs ffmpeg (sudo dnf/apt install ffmpeg).');
-        return await live.streamLive(res, xtream.clientFor(cfg).liveUrl(m[1]), m[1], parseInt(url.searchParams.get('a'), 10) || 0, [1080, 720, 480].includes(Number(url.searchParams.get('q'))) ? Number(url.searchParams.get('q')) : 1080);
+        return await live.streamLive(res, xtream.clientFor(cfg).liveUrl(m[1]), m[1], parseInt(url.searchParams.get('a'), 10) || 0, [1080, 720, 480].includes(Number(url.searchParams.get('q'))) ? Number(url.searchParams.get('q')) : 1080,
+          Math.max(0, Math.min(4320, parseInt(url.searchParams.get('up'), 10) || 0)));   // up: the screen's height, when AI upscaling is on
       }
       if ((m = /^\/api\/compat\/([0-9a-f]{20})$/.exec(url.pathname)) && req.method === 'GET') return await compatStream(req, res, m[1], parseFloat(url.searchParams.get('t')) || 0, parseFloat(url.searchParams.get('a')) || 0, [1080, 720, 480].includes(Number(url.searchParams.get('q'))) ? Number(url.searchParams.get('q')) : 1080, /^[a-z]{2,3}$/.test(url.searchParams.get('al') || '') ? url.searchParams.get('al') : undefined, url.searchParams.get('tx') === '1');
       if ((m = /^\/api\/embsub\/([0-9a-f]{20})\/(\d{1,2})\.vtt$/.exec(url.pathname)) && req.method === 'GET') {

@@ -278,6 +278,50 @@ const Live = (() => {
   const video = $('#liveVideo');
   let idle, infoTimer, startTimer;
   let liveMaxH = 1080;   // quality ceiling for converted channels; steps down by itself if this computer can't keep up
+  let feed = null, mseOff = false, upNow = '', upPaused = false;   // the buffered feed (msefeed.js), and what the server says it's upscaling ("720>1440")
+
+  // ---- AI upscaling (server: lib/upscale.js). Remembered on this computer; only offered when the startup test passed. ----
+  const upAvailable = () => !!((window.APPINFO || {}).upscale || {}).available;
+  const upWanted = () => { try { return localStorage.getItem('ss.live.upscale') === '1'; } catch { return false; } };
+  // the screen's real height in pixels (what the picture is enlarged to), not the window's
+  const screenPx = () => Math.round(Math.max(screen.height, screen.width * 9 / 16) * (window.devicePixelRatio || 1));
+  function paintUp() {
+    const b = $('#lpUp'); if (!b) return;
+    b.hidden = !upAvailable();
+    b.classList.toggle('on', upWanted() && !upPaused);
+    const [from, to] = upNow.split('>');
+    b.title = upPaused && upWanted() ? 'AI upscaling paused: this computer couldn’t keep up with it. Click (or U) to try again.' : upWanted() ? (upNow ? `AI upscaling on: ${from}p enlarged to ${to}p by a neural network on your graphics card (U)` : 'AI upscaling on (this channel already matches your screen, so it is shown as it is) (U)') : 'AI upscaling off: enlarge low-resolution channels with a neural network on your graphics card (U)';
+    $('#lpUpLabel').textContent = upWanted() && upNow ? `AI ${to}p` : 'AI';
+  }
+  function toggleUp(on = upPaused ? true : !upWanted(), quiet = false) {
+    upPaused = false;
+    try { localStorage.setItem('ss.live.upscale', on ? '1' : '0'); } catch { /* fine */ }
+    Diag.log('upscale.toggle', { on });
+    if (!quiet) toast(on ? 'AI upscaling on' : 'AI upscaling off');
+    paintUp();
+    if (current && !$('#livePlayer').hidden) tune(true, current);
+  }
+
+  const streamUrl = () => `/api/live/stream/${current.id}?t=${Date.now()}` + (liveMaxH < 1080 ? `&q=${liveMaxH}` : '') + (upAvailable() && upWanted() && !upPaused && liveMaxH >= 1080 ? `&up=${screenPx()}` : '');
+  function stopFeed() { if (feed) { feed.stop(); feed = null; } }
+  /** Start the current channel: through the buffered feed, or (if this browser can't) by handing the video element the URL. */
+  function startFeed() {
+    stopFeed(); upNow = ''; paintUp();
+    if (mseOff || !window.MediaSource || typeof LiveFeed === 'undefined') { video.src = streamUrl(); return; }
+    const mine = current;
+    feed = LiveFeed(video, {
+      url: streamUrl,
+      onInfo: (i) => { upNow = i.upscale; paintUp(); },
+      onReconnect: (n) => { watch.reset(false); Diag.log('live.reconnected', { key: `live:${mine.id}`, attempt: n }); },
+      onFatal: (err) => {
+        if (current !== mine || $('#livePlayer').hidden) return;
+        feed = null;
+        if (err.mse) { mseOff = true; Diag.log('live.mse.fallback', { error: String(err.message || err).slice(0, 120) }); video.src = streamUrl(); video.play().catch(() => {}); return; }
+        if (err.body && err.body.retry) { toast(err.message); return tune(true, current); }   // e.g. the upscaler couldn't start: again without it
+        giveUp(err.message || 'Couldn’t play this channel.');
+      },
+    });
+  }
 
   function play(ch, list) {
     if (!(window.APPINFO || {}).players?.ffmpeg) return toast('Live TV needs ffmpeg installed (sudo dnf install ffmpeg, or apt install ffmpeg).');
@@ -311,7 +355,7 @@ const Live = (() => {
     status('spin', `Tuning to ${disp(current)}…`);
     Diag.log('tune', { key: `live:${current.id}`, name: String(disp(current)).slice(0, 80), q: liveMaxH, refresh: !!ch });
     warnIfRecording();
-    video.src = `/api/live/stream/${current.id}?t=${Date.now()}` + (liveMaxH < 1080 ? `&q=${liveMaxH}` : ''); // fresh connection every time, so a refresh really restarts it   // switching src drops the old request, which stops the old ffmpeg
+    startFeed();   // a fresh connection every time, so a refresh really restarts it; dropping the old one stops the old ffmpeg
     video.play().catch(() => {});
     watchdog(35000);
     const mine = current;
@@ -500,7 +544,7 @@ const Live = (() => {
   }
   function giveUp(msg) {
     clearTimeout(startTimer);
-    video.removeAttribute('src'); video.load();
+    stopFeed(); video.removeAttribute('src'); video.load();
     status('err', msg, () => tune(false, current));
   }
   // playback health: restart the channel once on its own, then explain and offer the options
@@ -533,7 +577,13 @@ const Live = (() => {
   let localStrikes = 0;
   const watchBuffering = () => BufferInfo.start(() => current && `live:${current.id}`, (r) => {
     if (r.verdict === 'provider') bufferNote(r.text);
-    else if (r.verdict === 'local' && ++localStrikes >= 2 && liveMaxH > 480) {
+    else if (r.verdict === 'local' && ++localStrikes >= 2 && upNow) {
+      // the graphics card can't upscale this channel in real time: pause upscaling (until it's switched on again), not the quality
+      localStrikes = 0; upPaused = true;
+      toast('Paused AI upscaling: this computer couldn’t keep up with it. Press AI (or U) to try again.');
+      Diag.log('upscale.tooSlow', { key: current && `live:${current.id}`, was: upNow });
+      tune(true, current);
+    } else if (r.verdict === 'local' && localStrikes >= 2 && liveMaxH > 480) {
       liveMaxH = liveMaxH > 720 ? 720 : 480; localStrikes = 0;
       toast(`Lowered the quality to ${liveMaxH}p because this computer couldn’t keep up.`);
       tune(true, current);
@@ -559,7 +609,7 @@ const Live = (() => {
 
   function close() {
     if ($('#livePlayer').hidden) return;
-    clearTimeout(startTimer); video.pause(); video.removeAttribute('src'); video.load(); guideEl.hidden = true; warn.hidden = true;
+    clearTimeout(startTimer); stopFeed(); video.pause(); video.removeAttribute('src'); video.load(); guideEl.hidden = true; warn.hidden = true;
     $('#livePlayer').hidden = true; document.body.style.overflow = '';
     if (document.fullscreenElement) document.exitFullscreen();
   }
@@ -568,6 +618,7 @@ const Live = (() => {
   $('#lpPrev').onclick = () => zap(-1);
   $('#lpNext').onclick = () => zap(1);
   $('#lpFull').onclick = fullscreen;
+  $('#lpUp').onclick = () => toggleUp();
   $('#lpMute').onclick = () => { video.muted = !video.muted; setIcon($('#lpMute span'), video.muted ? 'mute' : 'volume'); };
   $('#lpFav').onclick = () => Live.toggleFav && current && Live.toggleFav(current.id).then(setFavIcon);
   $('#livePlayer').addEventListener('mousemove', () => wake(false));
@@ -593,6 +644,7 @@ const Live = (() => {
     else if (e.key.toLowerCase() === 'f') fullscreen();
     else if (e.key.toLowerCase() === 'm') $('#lpMute').click();
     else if (e.key.toLowerCase() === 'r') refresh();
+    else if (e.key.toLowerCase() === 'u' && upAvailable()) toggleUp();
     else if (e.key === 'Escape' && !document.fullscreenElement) close();
   });
   addEventListener('hashchange', close);

@@ -123,3 +123,173 @@ MseFeed.mimeFor = (info) => {
   return `video/mp4; codecs="${v}${hasAudio ? ',opus' : ''}"`;
 };
 MseFeed.supported = (mime) => !!(mime && window.MediaSource && MediaSource.isTypeSupported(mime));
+
+/* Live TV through Media Source Extensions. Handed the URL, the browser sometimes dropped and re-requested an endless stream by itself,
+   which restarted the channel (a fresh connection to the provider, a burst of dropped frames, then an automatic restart on top).
+   Fed this way, the connection stays ours: when it ends (the provider dropped it and the server gave up reconnecting), a new one is
+   opened and appended straight after what's already loaded, so the picture carries on. The player also keeps near the live edge.
+
+   LiveFeed(video, {
+     url(): string                a fresh stream URL
+     onInfo({ upscale })          the server's answer headers (x-upscale: "720>1440" when AI upscaling is on)
+     onReconnect(n)               a dropped connection was replaced
+     onFatal(err)                 err.mse: this browser can't take the stream this way (play it plainly); err.body: the server's reason
+   })                             -> { stop() } */
+function LiveFeed(video, o) {
+  const BEHIND = 20, MAX_LAG = 12;
+  // A live stream arrives at the pace it's broadcast, so what's loaded ahead is only what came before playback started. Start (and
+  // resume after running dry) with a few seconds in hand, so a provider hiccup or a reconnect is absorbed instead of shown.
+  const CUSHION = 4, HOLD_MAX_MS = 3000, REFILL_MAX_MS = 6000;
+  let holding = true, holdSince = 0, holdMax = HOLD_MAX_MS;
+  const ms = new MediaSource();
+  const objectUrl = URL.createObjectURL(ms);
+  let sb = null, stopped = false, ac = null, reconnects = 0, appendedSince = 0, timer = null;
+  const sleep = (t) => new Promise((r) => setTimeout(r, t));
+  const dlog = (type, f) => { if (typeof Diag !== 'undefined') Diag.log(type, f); };
+  const bufEnd = () => { const b = sb && sb.buffered; return b && b.length ? b.end(b.length - 1) : 0; };
+  const waitIdle = () => (sb && sb.updating ? new Promise((r) => sb.addEventListener('updateend', r, { once: true })) : Promise.resolve());
+  const fatal = (e) => { if (stopped) return; stopped = true; clearInterval(timer); video.playbackRate = 1; video.removeEventListener('playing', onPlaying); video.removeEventListener('waiting', onWaiting); if (ac) ac.abort(); o.onFatal && o.onFatal(e); };
+
+  async function append(buf) {
+    for (let i = 0; i < 3; i++) {
+      await waitIdle(); if (stopped) return;
+      try { sb.appendBuffer(buf); await waitIdle(); return; }
+      catch (e) { if (e.name !== 'QuotaExceededError') throw e; await trim(5); await sleep(200); }
+    }
+  }
+  async function trim(keep = BEHIND) {
+    const cut = video.currentTime - keep;
+    if (!sb || cut <= 1 || !sb.buffered.length || sb.buffered.start(0) >= cut) return;
+    await waitIdle();
+    try { sb.remove(0, cut); await waitIdle(); } catch { /* nothing to remove */ }
+  }
+
+  async function connect() {
+    ac = new AbortController();
+    const res = await fetch(o.url(), { signal: ac.signal });
+    if (!res.ok || !res.body) {
+      let body = null; try { body = await res.json(); } catch { /* not JSON */ }
+      const err = new Error((body && body.error) || `The channel answered ${res.status}`); err.body = body; err.status = res.status;
+      throw err;
+    }
+    o.onInfo && o.onInfo({ upscale: res.headers.get('x-upscale') || '' });
+    return res.body.getReader();
+  }
+
+  async function run() {
+    for (;;) {
+      let reader;
+      try { reader = await connect(); }
+      catch (e) {
+        if (stopped) return;
+        // nothing played yet, or the server says to tune again differently (e.g. without the upscaler): the player handles it.
+        // Otherwise it's a reconnect: the provider may refuse for a moment after dropping us, so keep trying while there's picture left.
+        if (!sb || (e.body && e.body.retry) || ++reconnects > 5) return fatal(e);
+        dlog('live.mse.retry', { error: String(e.message || e).slice(0, 120), status: e.status || null, attempt: reconnects });
+        await sleep(800 * reconnects); continue;
+      }
+      let pending = [], size = 0, initDone = !!sb;
+      try {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (stopped) { reader.cancel().catch(() => {}); return; }
+          if (done) break;
+          pending.push(value); size += value.length;
+          if (!sb) {                                         // first connection: the codecs come from the stream's own header
+            const head = LiveFeed.concat(pending, size);
+            const mime = LiveFeed.mimeOf(head);
+            if (!mime) { if (size > 4 * 1024 * 1024) throw Object.assign(new Error('No stream header'), { mse: true }); continue; }
+            if (!window.MediaSource || !MediaSource.isTypeSupported(mime)) return fatal(Object.assign(new Error(`Unsupported: ${mime}`), { mse: true }));
+            try { sb = ms.addSourceBuffer(mime); sb.mode = 'segments'; } catch (e) { return fatal(Object.assign(e, { mse: true })); }
+            initDone = true;
+          }
+          if (!initDone) continue;
+          if (size >= 64 * 1024 || pending.length > 8) {     // live: append small pieces quickly
+            const b = LiveFeed.concat(pending, size); pending = []; size = 0;
+            await append(b); appendedSince += b.length;
+            if (appendedSince > 512 * 1024) reconnects = 0; // it's flowing again: forget earlier drops
+            if (video.paused && video.readyState < 3 && sb.buffered.length && video.currentTime < sb.buffered.start(0)) video.currentTime = sb.buffered.start(0);
+            release();
+          }
+        }
+        if (size && sb) await append(LiveFeed.concat(pending, size));
+      } catch (e) {
+        if (stopped) return;
+        if (e.mse || !sb || !sb.buffered.length) return fatal(e.mse ? e : Object.assign(e, { mse: e.name === 'NotSupportedError' }));
+        dlog('live.mse.error', { error: String(e.message || e).slice(0, 120) });
+      }
+      if (stopped) return;
+      // The connection ended: open another and append it right after what's loaded (the gap in between is skipped, as live should be).
+      if (++reconnects > 5) return fatal(new Error('The channel keeps dropping its connection.'));
+      dlog('live.mse.reconnect', { attempt: reconnects, ahead: Math.round((bufEnd() - video.currentTime) * 10) / 10 });
+      await waitIdle();
+      try { sb.abort(); } catch { /* nothing half-read */ }
+      try { sb.timestampOffset = bufEnd(); } catch { /* closed */ }
+      appendedSince = 0;
+      o.onReconnect && o.onReconnect(reconnects);
+      await sleep(reconnects > 1 ? 600 * reconnects : 0);
+    }
+  }
+
+  /** Let playback go once the cushion is there (or it has waited long enough: then play what there is). */
+  function release() {
+    if (!holding || !sb || !sb.buffered.length) return;
+    if (!holdSince) holdSince = Date.now();
+    if (bufEnd() - video.currentTime >= CUSHION || Date.now() - holdSince > holdMax) {
+      holding = false; holdSince = 0;
+      video.play().catch(() => {});
+    }
+  }
+  // while holding, the player's own play() mustn't start it early
+  const onPlaying = () => { if (holding && !stopped && bufEnd() - video.currentTime < CUSHION) video.pause(); };
+  // ran dry: hold again until the cushion has refilled
+  const onWaiting = () => { if (stopped || video.seeking || holding || !sb) return; holding = true; holdSince = Date.now(); holdMax = REFILL_MAX_MS; dlog('live.refill', { at: Math.round(video.currentTime) }); video.pause(); };
+  video.addEventListener('playing', onPlaying);
+  video.addEventListener('waiting', onWaiting);
+
+  // Stay near the live edge: after a burst (a provider sending its backlog after a hiccup) jump forward instead of drifting behind.
+  timer = setInterval(() => {
+    if (holding) { release(); return; }
+    if (stopped || !sb || video.paused || sb.updating) return;
+    const lag = bufEnd() - video.currentTime;
+    if (lag > MAX_LAG) { dlog('live.catchup', { lag: Math.round(lag) }); video.currentTime = bufEnd() - CUSHION; setRate(1); }
+    // Rebuild the cushion slowly after a reconnect cost some of it (a few % slower is not noticeable, pitch is kept), and drift
+    // back toward the live edge the same way after a burst, rather than stalling or jumping.
+    else if (lag < CUSHION - 1.5) setRate(0.96);
+    else if (lag > CUSHION * 2) setRate(1.04);
+    else if ((rate < 1 && lag >= CUSHION) || (rate > 1 && lag <= CUSHION + 1)) setRate(1);
+    if (++ticks % 3 === 0) trim();
+  }, 1000);
+  let rate = 1, ticks = 0;
+  function setRate(r) { if (r === rate) return; rate = r; video.preservesPitch = true; video.playbackRate = r; dlog('live.rate', { rate: r, ahead: Math.round((bufEnd() - video.currentTime) * 10) / 10 }); }
+
+  ms.addEventListener('sourceopen', () => run(), { once: true });
+  video.src = objectUrl;
+  return { stop() { stopped = true; clearInterval(timer); video.playbackRate = 1; if (ac) ac.abort(); video.removeEventListener('playing', onPlaying); video.removeEventListener('waiting', onWaiting); try { URL.revokeObjectURL(objectUrl); } catch { /* fine */ } } };
+}
+LiveFeed.concat = (list, size) => { if (list.length === 1) return list[0]; const b = new Uint8Array(size); let p = 0; for (const c of list) { b.set(c, p); p += c.length; } return b; };
+/** The MSE type of a fragmented MP4 from its header (ftyp + moov); null until the whole moov is there. */
+LiveFeed.mimeOf = (b) => {
+  const u32 = (i) => ((b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3]) >>> 0;
+  const type = (i) => String.fromCharCode(b[i], b[i + 1], b[i + 2], b[i + 3]);
+  let i = 0, moov = null;
+  while (i + 8 <= b.length) {
+    const n = u32(i), t = type(i + 4);
+    if (n < 8) return null;
+    if (t === 'moov') { if (i + n > b.length) return null; moov = [i, i + n]; break; }
+    i += n;
+  }
+  if (!moov) return null;
+  const find = (s, from = moov[0]) => { for (let j = from; j + 4 <= moov[1]; j++) if (b[j] === s.charCodeAt(0) && type(j) === s) return j; return -1; };
+  const hex = (x) => x.toString(16).padStart(2, '0');
+  let v = null;
+  const avcC = find('avcC');
+  if (avcC > 0) v = `avc1.${hex(b[avcC + 5])}${hex(b[avcC + 6])}${hex(b[avcC + 7])}`;
+  else if (find('hvc1') > 0 || find('hev1') > 0) v = 'hvc1.1.6.L153.90';
+  else if (find('av01') > 0) v = 'av01.0.08M.08';
+  else if (find('vp09') > 0) v = 'vp09.00.40.08';
+  const a = find('Opus') > 0 ? 'opus' : find('mp4a') > 0 ? 'mp4a.40.2' : null;
+  const codecs = [v, a].filter(Boolean);
+  return codecs.length ? `${v ? 'video' : 'audio'}/mp4; codecs="${codecs.join(',')}"` : null;
+};
+if (typeof module !== 'undefined') module.exports = { LiveFeed };
