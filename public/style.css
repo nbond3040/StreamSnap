@@ -397,7 +397,8 @@ select option { background:var(--s2); color:var(--fg); }
 .lp-desc { font-size:.92em; color:#ececf6; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
 .lp-next { font-size:.92em; color:#dcdcea; margin-top:.2em; padding-top:.5em; border-top:1px solid rgba(255,255,255,.18); }
 #lpInfo .bar { width:100%; max-width:24em; background:rgba(255,255,255,.3); }
-.lp-btns { display:flex; gap:6px; flex:none; }
+.lp-btns { display:flex; align-items:center; gap:6px; flex:none; }
+#lpVol { margin:0 10px 0 2px; }   /* beside its mute button, a little room before fullscreen, like the movie player */
 #livePlayer.idle .lp-top, #livePlayer.idle .lp-bottom { opacity:0; pointer-events:none; }
 #lpStatus { position:absolute; inset:0; display:grid; place-items:center; text-align:center; pointer-events:none; padding:24px; }
 #lpStatus.err2 { background:rgba(0,0,0,.7); pointer-events:auto; }
