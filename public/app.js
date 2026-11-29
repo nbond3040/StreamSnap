@@ -628,7 +628,6 @@ async function settings() {
       check('allowUncached', 'Allow streams not cached on Real-Debrid', 'Slow: Real-Debrid has to download them first.'),
       field('HDR / Dolby Vision', select('hdrPolicy', { allow: 'Allow', avoid: 'Avoid when an SDR option exists', only: 'HDR only' })),
       field('Downloads & recordings folder', text('downloadDir', 'text', '~/Videos/StreamSnap'), 'Absolute path. Leave blank for ~/Videos/StreamSnap.'),
-      check('calendarNba', 'Show NBA games on the calendar', 'Schedule and live scores. Games can be watched through your Live TV provider.'),
       field('Anime audio', select('animeAudio', { sub: 'Subbed: Japanese audio with subtitles', dub: 'Dubbed: audio in my language' }), 'What Play starts with for anime. You can switch while watching.'),
       check('autoplayNext', 'Autoplay next episode', 'When an episode ends, the next one starts after a short countdown. You can cancel it.'),
       check('subtitles', 'Fetch captions in my language', 'Captions are always off until you turn them on in the player.')),
@@ -732,7 +731,8 @@ async function route() {
     else if (page === 'detail') await detail(a, b);
     else if (page === 'settings') await settings();
     else if (page === 'downloads') await offlineView();
-    else if (page === 'calendar') await Calendar.view();
+    else if (page === 'nba') await NBAView.view(a, b);
+    else if (page === 'calendar') location.replace('#/nba');   // the calendar became the NBA tab
     else if (page === 'person') await personView(decodeURIComponent(a), b);
   } catch (e) { view.replaceChildren(showErr(e)); }
   window.scrollTo(0, restore);

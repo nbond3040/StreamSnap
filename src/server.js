@@ -818,33 +818,27 @@ function createServer(port) {
       }));
       return out;
     },
-    // ---- Calendar: episodes of series in the library + NBA games ----
-    async 'GET /api/calendar'(req, q) {
-      const iso = /^\d{4}-\d{2}-\d{2}$/;
-      const from = q.get('from'), to = q.get('to');
-      if (!iso.test(from || '') || !iso.test(to || '') || to < from || Date.parse(to) - Date.parse(from) > 62 * 86400000) throw new HttpError(400, 'bad date range');
-      const cfg = config.loadConfig(), data = config.loadData();
-      const series = new Map();
-      for (const m of [...data.library, ...(data.pinned || [])]) if (m.type === 'series') series.set(m.id, m);
-      for (const p of Object.values(data.progress)) if (p.meta && p.meta.type === 'series' && TITLE_ID.test(p.meta.id) && !series.has(p.meta.id)) series.set(p.meta.id, p.meta);
-      const episodes = [];
-      await Promise.all([...series.values()].slice(0, 80).map(async (m) => {
-        try {
-          const meta = await metaFor('series', m.id);
-          for (const v of (meta && meta.videos) || []) {
-            const day = typeof v.released === 'string' ? v.released.slice(0, 10) : '';
-            if (!(v.season > 0) || day < from || day > to) continue;
-            episodes.push({ kind: 'ep', series: m.id, name: m.name || meta.name, poster: m.poster || meta.poster || '', season: v.season, episode: v.episode, title: v.name || v.title || `Episode ${v.episode}`, date: day, watched: !!data.watched[`series:${v.id}`] });
-          }
-        } catch { /* one series failing doesn't hide the rest */ }
-      }));
-      episodes.sort((a, b) => a.date.localeCompare(b.date) || a.name.localeCompare(b.name) || a.season - b.season || a.episode - b.episode);
-      let games = [], gamesError = '';
-      if (cfg.calendarNba) {
-        try { games = await nba.fetchRange(Date.parse(from) - 86400000, Date.parse(to) + 2 * 86400000); }
-        catch (e) { gamesError = e.message; }
-      }
-      return { episodes, games, gamesError, nba: !!cfg.calendarNba, hasLive: !!cfg.xtreamUrl };
+    // ---- NBA tab ----
+    // Today's games (the page sends its own midnight-to-midnight, so "today" is the user's). With none today, the next day with games.
+    async 'GET /api/nba/today'(req, q) {
+      const from = Number(q.get('from')), to = Number(q.get('to'));
+      if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from || to - from > 2 * 86400000) throw new HttpError(400, 'bad day');
+      let games;
+      try { games = await nba.fetchRange(from - 86400000, to + 7 * 86400000); } catch (e) { throw new HttpError(502, e.message); }
+      const day = to - from, inDay = (k) => games.filter((g) => g.start >= from + k * day && g.start < to + k * day);
+      const today = inDay(0);
+      let next = null;
+      if (!today.length) for (let k = 1; k <= 7 && !next; k++) { const g = inDay(k); if (g.length) next = { from: from + k * day, games: g }; }
+      return { games: today, next, hasLive: !!config.loadConfig().xtreamUrl };
+    },
+    async 'GET /api/nba/teams'() {
+      try { return await nba.teams(); } catch (e) { throw new HttpError(502, e.message); }
+    },
+    async 'GET /api/nba/team'(req, q) {
+      try { return await nba.teamSeason(q.get('id')); } catch (e) { throw new HttpError(e.status === 400 ? 400 : 502, e.message); }
+    },
+    async 'GET /api/nba/boxscore'(req, q) {
+      try { return await nba.boxScore(q.get('id')); } catch (e) { throw new HttpError(e.status === 400 ? 400 : 502, e.message); }
     },
     // One game with fresh score/status and the best channels to watch it on (needs Live TV).
     async 'GET /api/nba/game'(req, q) {

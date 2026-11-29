@@ -111,6 +111,52 @@ http.createServer((req, res) => {
       return json({ epg_listings: [[-1200, 2400, 'Morning Show'], [2400, 6000, 'Evening News'], [6000, 9600, 'Late Movie']].map(([a, z, t]) => ({ title: b64(`${t} ${id}`), description: b64(`About ${t}.`), start_timestamp: String(now + a), stop_timestamp: String(now + z) })) });
     }
   }
+  // ---- ESPN-shaped NBA teams, team schedules and box scores ----
+  { const T = [[1, 'ATL', 'Atlanta', 'Hawks', 'c8102e', 'fdb927'], [2, 'BOS', 'Boston', 'Celtics', '008348', 'ffffff'], [17, 'BKN', 'Brooklyn', 'Nets', '000000', 'ffffff'], [30, 'CHA', 'Charlotte', 'Hornets', '008ca8', '1d1060'],
+      [4, 'CHI', 'Chicago', 'Bulls', 'ce1141', '000000'], [5, 'CLE', 'Cleveland', 'Cavaliers', '860038', 'bc945c'], [6, 'DAL', 'Dallas', 'Mavericks', '0064b1', 'bbc4ca'], [7, 'DEN', 'Denver', 'Nuggets', '0e2240', 'fec524'],
+      [8, 'DET', 'Detroit', 'Pistons', '1d428a', 'c8102e'], [9, 'GS', 'Golden State', 'Warriors', 'fdb927', '1d428a'], [10, 'HOU', 'Houston', 'Rockets', 'ce1141', '000000'], [11, 'IND', 'Indiana', 'Pacers', '002d62', 'fdbb30'],
+      [12, 'LAC', 'LA', 'Clippers', '12173f', 'c8102e'], [13, 'LAL', 'Los Angeles', 'Lakers', '552583', 'fdb927'], [29, 'MEM', 'Memphis', 'Grizzlies', '5d76a9', '12173f'], [14, 'MIA', 'Miami', 'Heat', '98002e', '000000'],
+      [15, 'MIL', 'Milwaukee', 'Bucks', '00471b', 'eee1c6'], [16, 'MIN', 'Minnesota', 'Timberwolves', '266092', '79bc43'], [3, 'NO', 'New Orleans', 'Pelicans', '0a2240', 'c29b62'], [18, 'NY', 'New York', 'Knicks', '1d428a', 'f58426'],
+      [25, 'OKC', 'Oklahoma City', 'Thunder', '007ac1', 'ef3b24'], [19, 'ORL', 'Orlando', 'Magic', '0077c0', 'c4ced4'], [20, 'PHI', 'Philadelphia', '76ers', '1d428a', 'e01234'], [21, 'PHX', 'Phoenix', 'Suns', '29127a', 'e56020'],
+      [22, 'POR', 'Portland', 'Trail Blazers', 'e03a3e', '000000'], [23, 'SAC', 'Sacramento', 'Kings', '5a2d81', '6a7a82'], [24, 'SA', 'San Antonio', 'Spurs', 'c4ced4', '000000'], [28, 'TOR', 'Toronto', 'Raptors', 'd91244', '000000'],
+      [26, 'UTAH', 'Utah', 'Jazz', '4e008e', '79a3dc'], [27, 'WSH', 'Washington', 'Wizards', 'e31837', '002b5c']];
+    const teamObj = ([id, ab, loc, nick, c, a]) => ({ id: String(id), abbreviation: ab, location: loc, name: nick, displayName: `${loc === 'LA' ? 'LA' : loc} ${nick}`, shortDisplayName: nick, color: c, alternateColor: a, isActive: true,
+      logos: [{ href: `${self}/nba/logo/${ab}.svg`, rel: ['full', 'default'] }] });
+    let m;
+    if ((m = /^\/nba\/logo\/(\w+)\.svg$/.exec(u.pathname))) {
+      const t = T.find((x) => x[1] === m[1]) || T[0];
+      res.writeHead(200, { 'content-type': 'image/svg+xml' });
+      return res.end(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="46" fill="#${t[4]}" stroke="#${t[5]}" stroke-width="7"/><text x="50" y="60" font-family="sans-serif" font-size="${t[1].length > 3 ? 22 : 28}" font-weight="800" fill="#${t[5] === 'ffffff' || t[5] === '000000' ? (t[4] === '000000' ? 'ffffff' : t[5]) : t[5]}" text-anchor="middle">${t[1]}</text></svg>`);
+    }
+    if (u.pathname === '/nba/teams') return json({ sports: [{ leagues: [{ teams: T.map((t) => ({ team: teamObj(t) })) }] }] });
+    // a season for any team: 16 games so far (every other one won), 4 still to come
+    if ((m = /^\/nba\/teams\/(\d+)\/schedule$/.exec(u.pathname))) {
+      const me = T.find((x) => String(x[0]) === m[1]); if (!me) { res.writeHead(404); return res.end(); }
+      if (u.searchParams.get('seasontype') === '3') return json({ events: [] });
+      const day = 86400000, base = Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate(), 0, 30) - 16 * 2 * day;
+      const events = [];
+      for (let i = 0; i < 20; i++) {
+        let opp = T[(T.indexOf(me) + 1 + i * 7) % T.length]; if (opp === me) opp = T[(T.indexOf(me) + 2) % T.length];
+        const home = i % 2 === 0, done = i < 16, won = i % 2 === 0;
+        const us = { id: String(me[0]), homeAway: home ? 'home' : 'away', team: teamObj(me), ...(done ? { score: { value: won ? 112 : 99, displayValue: won ? '112' : '99' }, winner: won } : {}) };
+        const them = { id: String(opp[0]), homeAway: home ? 'away' : 'home', team: teamObj(opp), ...(done ? { score: { value: won ? 104 : 108, displayValue: won ? '104' : '108' }, winner: !won } : {}) };
+        events.push({ id: String(500000 + me[0] * 100 + i), date: new Date(base + i * 2 * day).toISOString(), name: 'x',
+          competitions: [{ date: new Date(base + i * 2 * day).toISOString(), competitors: [us, them], status: { type: { state: done ? 'post' : 'pre', completed: done, shortDetail: done ? 'Final' : '7:30 PM ET' } }, broadcasts: [] }] });
+      }
+      return json({ team: { ...teamObj(me), recordSummary: '8-8', standingSummary: '7th in Western Conference' }, season: { year: 2027, displayName: '2026-27' }, events });
+    }
+    if (u.pathname === '/nba/summary') {
+      const ev = u.searchParams.get('event'), meId = Math.floor((+ev - 500000) / 100), me = T.find((x) => x[0] === meId) || T[9], opp = T[(T.indexOf(me) + 1 + ((+ev) % 100) * 7) % T.length];
+      const labels = ['MIN', 'FG', '3PT', 'FT', 'OREB', 'DREB', 'REB', 'AST', 'STL', 'BLK', 'TO', 'PF', '+/-', 'PTS'];
+      const roster = (t) => Array.from({ length: 12 }, (_, i) => i < 10
+        ? { active: true, starter: i < 5, didNotPlay: false, athlete: { displayName: `${t[3]} Player ${i + 1}`, shortName: `${t[1]}. Player${i + 1}`, jersey: String(i * 3), position: { abbreviation: ['PG', 'SG', 'SF', 'PF', 'C'][i % 5] } },
+          stats: [String(36 - i * 2), `${9 - (i >> 1)}-${17 - i}`, `${3 - (i >> 2)}-${7 - (i >> 1)}`, '4-5', '1', '5', '6', String(8 - (i >> 1)), '1', '0', '2', '3', '+4', String(25 - i * 2)] }
+        : { active: false, starter: false, didNotPlay: true, reason: 'DNP-COACH\'S DECISION', athlete: { displayName: `${t[3]} Bench ${i + 1}`, shortName: `${t[1]}. Bench${i + 1}`, jersey: String(40 + i), position: { abbreviation: 'G' } }, stats: [] });
+      const side = (t, ha, sc, win) => ({ homeAway: ha, score: String(sc), winner: win, team: teamObj(t), linescores: [28, 30, 24, sc - 82].map((v) => ({ displayValue: String(v) })) });
+      return json({ header: { competitions: [{ date: new Date().toISOString(), status: { type: { state: 'post', shortDetail: 'Final' } }, competitors: [side(me, 'home', 112, true), side(opp, 'away', 104, false)] }] },
+        boxscore: { players: [me, opp].map((t) => ({ team: teamObj(t), statistics: [{ labels, athletes: roster(t), totals: ['240', '42-88', '12-33', '16-20', '9', '35', '44', '26', '8', '5', '13', '19', '', '112'] }] })) } });
+    }
+  }
   if (u.pathname === '/nba/scoreboard') { // ESPN-shaped scoreboard: two games a day; today's are one live and one upcoming
     const [a, b] = (u.searchParams.get('dates') || '').split('-');
     const d0 = Date.UTC(+a.slice(0, 4), +a.slice(4, 6) - 1, +a.slice(6, 8)), d1 = b ? Date.UTC(+b.slice(0, 4), +b.slice(4, 6) - 1, +b.slice(6, 8)) : d0;
@@ -119,7 +165,7 @@ http.createServer((req, res) => {
     for (let t = d0, k = 0; t <= d1; t += 86400000, k++) pairs.forEach((p, i) => {
       const start = t + (i ? 3 : 0) * 3600000 + 23 * 3600000 + 30 * 60000;
       const state = now > start + 3 * 3600000 ? 'post' : now >= start ? 'in' : 'pre';
-      const comp = (ha, nm, nick, ab, id, sc) => ({ homeAway: ha, score: state === 'pre' ? '0' : String(sc), winner: state === 'post' && sc > 100, team: { id: String(id), abbreviation: ab, displayName: nm, shortDisplayName: nick, logo: '' }, records: [{ summary: '5-1' }] });
+      const comp = (ha, nm, nick, ab, id, sc) => ({ homeAway: ha, score: state === 'pre' ? '0' : String(sc), winner: state === 'post' && sc > 100, team: { id: String(id), abbreviation: ab, displayName: nm, shortDisplayName: nick, logo: `${self}/nba/logo/${ab}.svg` }, records: [{ summary: '5-1' }] });
       events.push({ id: String(400000 + Math.round(t / 86400000) * 2 + i), date: new Date(start).toISOString(), status: { type: { state, shortDetail: state === 'post' ? 'Final' : state === 'in' ? 'Q3 4:12' : '7:30 PM ET', description: state } },
         competitions: [{ venue: { fullName: 'Mock Arena' }, broadcasts: [{ names: ['ESPN'] }], competitors: [comp('home', p[0], p[1], p[2], p[3], 104), comp('away', p[4], p[5], p[6], p[7], 98)] }] });
     });

@@ -1,5 +1,5 @@
 'use strict';
-// NBA schedule, scores and "where can I watch this" for the calendar.
+// NBA: today's games, teams, season schedules, box scores, and "where can I watch this" (for the NBA tab).
 // Games come from ESPN's public scoreboard (no key). Streams are channels from the user's own Live TV provider:
 // a channel is a candidate when its name carries one of the game's broadcasters (ESPN, TNT, NBA TV, ...) or the
 // teams themselves (many IPTV services have per-game "NBA 03 | Lakers vs Celtics" channels), and the best candidate
@@ -13,12 +13,20 @@ const cache = new Map();           // "from-to" -> { at, games, live }
 
 const ymd = (ms) => { const d = new Date(ms); return `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, '0')}${String(d.getUTCDate()).padStart(2, '0')}`; };
 
+const scoreOf = (s) => {
+  if (s == null || s === '') return null;
+  const n = typeof s === 'object' ? Number(s.value ?? s.displayValue) : Number(s);
+  return Number.isFinite(n) ? n : null;
+};
+const logoOf = (t) => (typeof t.logo === 'string' && /^https?:\/\//.test(t.logo) ? t.logo : ((t.logos || []).find((l) => /^https?:\/\//.test(l.href || '')) || {}).href || '');
+
 function team(c) {
   const t = c.team || {};
   return {
     id: String(t.id || ''), abbr: t.abbreviation || '', name: t.displayName || '', nick: t.shortDisplayName || t.name || '',
-    logo: typeof t.logo === 'string' && /^https?:\/\//.test(t.logo) ? t.logo : '',
-    score: c.score != null && c.score !== '' ? Number(c.score) : null, record: ((c.records || [])[0] || {}).summary || '',
+    logo: logoOf(t),
+    // the scoreboard gives scores as "104", team schedules as { value: 104, displayValue: "104" }
+    score: scoreOf(c.score), record: ((c.records || c.record || [])[0] || {}).summary || ((c.records || c.record || [])[0] || {}).displayValue || '',
     winner: !!c.winner,
   };
 }
@@ -30,7 +38,7 @@ function normalize(ev) {
   const home = (comp.competitors || []).find((c) => c.homeAway === 'home'), away = (comp.competitors || []).find((c) => c.homeAway === 'away');
   const start = Date.parse(ev.date);
   if (!home || !away || !Number.isFinite(start)) return null;
-  const st = (ev.status || {}).type || {};
+  const st = (ev.status || comp.status || {}).type || {};   // the scoreboard puts the status on the event, team schedules on the game
   const state = st.state === 'in' ? 'live' : st.state === 'post' ? 'final' : 'scheduled';
   const names = new Set();
   for (const b of comp.broadcasts || []) for (const n of b.names || []) names.add(String(n));
@@ -195,4 +203,83 @@ function rankByQuality(cands, cq) {
   return cands.sort((a, b) => b.score - a.score || a.num - b.num);
 }
 
-module.exports = { fetchRange, normalize, matchChannels, confirmWithGuide, rankByQuality, qualityOf, _cache: cache, _reset() { cache.clear(); chunkCache.clear(); mode = 'range'; }, GAME_MS };
+// ---------- teams, team seasons and box scores (the NBA tab) ----------
+// All from the same public ESPN service. Each answer is remembered for a while (a finished game's box score for a day, a live one
+// for 20 seconds), and an answer that was fine a little while ago beats an error page if the service hiccups.
+const memo = new Map();   // url -> { at, ttl, value }
+async function getJson(path, ttl, what) {
+  const url = `${BASE()}${path}`, hit = memo.get(url), now = Date.now();
+  if (hit && now - hit.at < hit.ttl) return hit.value;
+  try {
+    const r = await fetch(url, { signal: AbortSignal.timeout(15000), headers: { accept: 'application/json' } });
+    if (!r.ok) throw Object.assign(new Error(`The NBA ${what} service answered ${r.status}`), { status: r.status });
+    const value = await r.json();
+    memo.set(url, { at: now, ttl: typeof ttl === 'function' ? ttl(value) : ttl, value });
+    if (memo.size > 300) memo.delete(memo.keys().next().value);
+    return value;
+  } catch (e) {
+    if (hit && now - hit.at < STALE_MS) return hit.value;
+    throw e;
+  }
+}
+const hex = (c) => (/^[0-9a-f]{6}$/i.test(String(c || '')) ? `#${c}` : '');
+
+/** All 30 teams: { id, abbr, name, short, location, color, alt, logo }, by name. */
+async function teams() {
+  const j = await getJson('/teams', 24 * 3600 * 1000, 'teams');
+  const list = (((((j.sports || [])[0] || {}).leagues || [])[0] || {}).teams || []).map((x) => x.team || x).filter((t) => t && t.id && t.isActive !== false);
+  return list.map((t) => ({
+    id: String(t.id), abbr: t.abbreviation || '', name: t.displayName || '', short: t.shortDisplayName || t.name || '', location: t.location || '',
+    color: hex(t.color), alt: hex(t.alternateColor), logo: logoOf(t),
+  })).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** One team's season: the team (with its record) and every game, oldest first, in the same shape as the schedule's games. */
+async function teamSeason(id, now = Date.now()) {
+  if (!/^\d{1,4}$/.test(String(id))) throw Object.assign(new Error('bad team'), { status: 400 });
+  const live = (j) => (j.events || []).some((e) => ((((e.competitions || [])[0] || {}).status || e.status || {}).type || {}).state === 'in');
+  const ttl = (j) => (live(j) ? LIVE_MS : FRESH_MS);
+  const reg = await getJson(`/teams/${id}/schedule?seasontype=2`, ttl, 'team schedule');
+  const month = new Date(now).getUTCMonth();   // April to June: the play-offs may have started
+  const post = month >= 3 && month <= 5 ? await getJson(`/teams/${id}/schedule?seasontype=3`, ttl, 'team schedule').catch(() => ({})) : {};
+  const games = [...(reg.events || []), ...(post.events || [])].map(normalize).filter(Boolean).sort((a, b) => a.start - b.start);
+  const t = reg.team || {};
+  // the record ESPN states; if it doesn't, count the finished games
+  let w = 0, l = 0;
+  for (const g of games) if (g.state === 'final') { const us = g.home.id === String(id) ? g.home : g.away; us.winner ? w++ : l++; }
+  return {
+    team: { id: String(id), abbr: t.abbreviation || '', name: t.displayName || '', color: hex(t.color), logo: logoOf(t),
+      record: t.recordSummary || (w + l ? `${w}-${l}` : ''), standing: t.standingSummary || '', season: ((reg.season || {}).displayName) || '' },
+    games,
+  };
+}
+
+/** A game's box score: the line score per quarter, and every player's stats per team (away first). */
+async function boxScore(eventId) {
+  if (!/^\d{1,12}$/.test(String(eventId))) throw Object.assign(new Error('bad game'), { status: 400 });
+  const j = await getJson(`/summary?event=${eventId}`, (v) => (((((((v.header || {}).competitions || [])[0] || {}).status || {}).type || {}).state === 'post') ? 24 * 3600 * 1000 : 20000), 'box score');
+  const comp = ((j.header || {}).competitions || [])[0] || {};
+  const st = (comp.status || {}).type || {};
+  const players = new Map();
+  for (const p of (j.boxscore || {}).players || []) {
+    const s = (p.statistics || [])[0] || {};
+    players.set(String((p.team || {}).id), {
+      labels: s.labels || s.names || [],
+      athletes: (s.athletes || []).map((a) => {
+        const at = a.athlete || {};
+        return { name: at.displayName || at.shortName || '', short: at.shortName || at.displayName || '', pos: (at.position || {}).abbreviation || '', jersey: at.jersey || '',
+          starter: !!a.starter, dnp: !!a.didNotPlay || !(a.stats || []).length, reason: a.reason || '', stats: (a.stats || []).map(String) };
+      }),
+      totals: (s.totals || []).map(String),
+    });
+  }
+  const teamsOut = (comp.competitors || []).map((c) => {
+    const t = c.team || {};
+    const pl = players.get(String(t.id || c.id)) || { labels: [], athletes: [], totals: [] };
+    return { id: String(t.id || c.id || ''), abbr: t.abbreviation || '', name: t.displayName || '', logo: logoOf(t), homeAway: c.homeAway || '', score: scoreOf(c.score), winner: !!c.winner,
+      lines: (c.linescores || []).map((x) => String(x.displayValue ?? x.value ?? '')), ...pl };
+  }).sort((a, b) => (a.homeAway === 'away' ? -1 : 1) - (b.homeAway === 'away' ? -1 : 1));
+  return { id: String(eventId), start: Date.parse(comp.date) || null, state: st.state === 'in' ? 'live' : st.state === 'post' ? 'final' : 'scheduled', detail: st.shortDetail || st.detail || '', teams: teamsOut };
+}
+
+module.exports = { fetchRange, normalize, matchChannels, confirmWithGuide, rankByQuality, qualityOf, teams, teamSeason, boxScore, _cache: cache, _reset() { cache.clear(); chunkCache.clear(); memo.clear(); mode = 'range'; }, GAME_MS };
