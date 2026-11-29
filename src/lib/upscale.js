@@ -32,7 +32,10 @@ const deviceArgs = (dev = state.device) => ['-init_hw_device', `vulkan=vk${dev ?
 const filter = (h) => `format=yuv420p,libplacebo=w=-2:h=${h}:upscaler=ewa_lanczossharp:downscaler=ewa_lanczos:custom_shader_path=${shader()}:format=yuv420p`;
 
 /** Encoder options for an upscaled picture: on the card, at a bitrate that keeps the restored detail (it only travels inside this computer). */
-const encodeArgs = (h) => (state.cpuTest ? ['-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '18', '-pix_fmt', 'yuv420p'] : [...gpuenc.nvencArgs(h), '-bf', '0']);
+// The usual settings (gpu.js) are sized for converting movies; an upscaled live picture is re-encoded only to cross from ffmpeg to the
+// player on this computer, so it gets far more bits (later options win in ffmpeg): sports at 16 Mbit/s smeared the restored detail.
+const encodeArgs = (h) => (state.cpuTest ? ['-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '18', '-pix_fmt', 'yuv420p']
+  : [...gpuenc.nvencArgs(h), '-bf', '0', '-cq', '19', '-b:v', h > 1440 ? '45M' : '30M', '-maxrate', h > 1440 ? '80M' : '60M', '-bufsize', h > 1440 ? '80M' : '60M']);
 
 const runFf = (args, timeout = 30000) => new Promise((resolve) => execFile('ffmpeg', args, { timeout, maxBuffer: 4e6 }, (err, stdout, stderr) => resolve({ err, stdout: String(stdout || ''), stderr: String(stderr || '') })));
 
@@ -67,13 +70,20 @@ function detect() {
   return checking;
 }
 
-/** The height to upscale a channel of `srcH` to, for a screen `screenH` pixels tall; 0 = leave it as it is. */
-function plan(srcH, screenH) {
-  if (!state.ok || state.broken || !srcH || !screenH) return 0;
+// How many output pixels a second to aim for at first: 1440p at 60 frames a second kept up on an RTX 4060 laptop GPU (720p60 source),
+// 2016p60 from a 1080p60 source didn't. Each channel's format then learns its own limit from the player (`cap`).
+const PIXEL_RATE = 2560 * 1440 * 60;
+
+/** The height to upscale a channel of `srcH` (at `fps`) to, for a screen `screenH` pixels tall; 0 = leave it as it is.
+ *  `cap`: the most this kind of channel managed here before (0 = it couldn't keep up at all). */
+function plan(srcH, screenH, fps = 0, cap) {
+  if (!state.ok || state.broken || !srcH || !screenH || cap === 0) return 0;
   if (!state.cpuTest && !gpuenc.useGpu()) return 0;
-  if (screenH < srcH * 1.3) return 0;                    // nothing for the network to add
-  const h = Math.min(screenH, srcH * 2, 2160);
-  return h - (h % 2);
+  let h = Math.min(screenH, srcH * 2, 2160);
+  if (fps > 0) h = Math.min(h, Math.floor(Math.sqrt((PIXEL_RATE * 9) / 16 / fps)));
+  if (cap > 0) h = Math.min(h, cap);
+  h -= h % 2;
+  return h >= srcH * 1.3 ? h : 0;                        // under 1.3x there is nothing for the network to add
 }
 
 /** Did ffmpeg fail because of the upscaler (so the channel should be tried again without it)? */

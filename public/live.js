@@ -278,7 +278,11 @@ const Live = (() => {
   const video = $('#liveVideo');
   let idle, infoTimer, startTimer;
   let liveMaxH = 1080;   // quality ceiling for converted channels; steps down by itself if this computer can't keep up
-  let feed = null, mseOff = false, upNow = '', upPaused = false;   // the buffered feed (msefeed.js), and what the server says it's upscaling ("720>1440")
+  let feed = null, mseOff = false, upNow = '', upSource = '', upPaused = false;
+  // what each channel format ("1080p60") could be upscaled to on this computer before it fell behind (0 = not at all), learned as it plays
+  const upCaps = (() => { try { return JSON.parse(localStorage.getItem('ss.live.upcaps')) || {}; } catch { return {}; } })();
+  const saveCaps = () => { try { localStorage.setItem('ss.live.upcaps', JSON.stringify(upCaps)); } catch { /* fine */ } };
+  const capsParam = () => { const p = Object.entries(upCaps).map(([k, v]) => `${k}-${v}`).join(','); return p ? `&upcaps=${encodeURIComponent(p)}` : ''; };   // the buffered feed (msefeed.js), and what the server says it's upscaling ("720>1440")
 
   // ---- AI upscaling (server: lib/upscale.js). Remembered on this computer; only offered when the startup test passed. ----
   const upAvailable = () => !!((window.APPINFO || {}).upscale || {}).available;
@@ -288,13 +292,19 @@ const Live = (() => {
   function paintUp() {
     const b = $('#lpUp'); if (!b) return;
     b.hidden = !upAvailable();
-    b.classList.toggle('on', upWanted() && !upPaused);
+    b.classList.toggle('on', upWanted() && !upPaused && !stoppedHere());
     const [from, to] = upNow.split('>');
-    b.title = upPaused && upWanted() ? 'AI upscaling paused: this computer couldn’t keep up with it. Click (or U) to try again.' : upWanted() ? (upNow ? `AI upscaling on: ${from}p enlarged to ${to}p by a neural network on your graphics card (U)` : 'AI upscaling on (this channel already matches your screen, so it is shown as it is) (U)') : 'AI upscaling off: enlarge low-resolution channels with a neural network on your graphics card (U)';
+    b.title = upPaused && upWanted() ? 'AI upscaling paused: this computer couldn’t keep up with it. Click (or U) to try again.'
+      : stoppedHere() ? `AI upscaling stopped for ${upSource} channels: this computer couldn’t keep up. Click (or U) to try again.` : upWanted() ? (upNow ? `AI upscaling on: ${from}p enlarged to ${to}p by a neural network on your graphics card (U)` : 'AI upscaling on (this channel already matches your screen, so it is shown as it is) (U)') : 'AI upscaling off: enlarge low-resolution channels with a neural network on your graphics card (U)';
     $('#lpUpLabel').textContent = upWanted() && upNow ? `AI ${to}p` : 'AI';
   }
-  function toggleUp(on = upPaused ? true : !upWanted(), quiet = false) {
+  // on, but stopped for this kind of channel because it couldn't keep up
+  const stoppedHere = () => upWanted() && !upNow && !!upSource && upCaps[upSource] === 0;
+  function toggleUp(on, quiet = false) {
+    const retry = upPaused || stoppedHere();
+    if (on === undefined) on = retry ? true : !upWanted();
     upPaused = false;
+    if (on && stoppedHere()) { delete upCaps[upSource]; saveCaps(); }   // pressed again here: give this kind of channel another go
     try { localStorage.setItem('ss.live.upscale', on ? '1' : '0'); } catch { /* fine */ }
     Diag.log('upscale.toggle', { on });
     if (!quiet) toast(on ? 'AI upscaling on' : 'AI upscaling off');
@@ -302,7 +312,7 @@ const Live = (() => {
     if (current && !$('#livePlayer').hidden) tune(true, current);
   }
 
-  const streamUrl = () => `/api/live/stream/${current.id}?t=${Date.now()}` + (liveMaxH < 1080 ? `&q=${liveMaxH}` : '') + (upAvailable() && upWanted() && !upPaused && liveMaxH >= 1080 ? `&up=${screenPx()}` : '');
+  const streamUrl = () => `/api/live/stream/${current.id}?t=${Date.now()}` + (liveMaxH < 1080 ? `&q=${liveMaxH}` : '') + (upAvailable() && upWanted() && !upPaused && liveMaxH >= 1080 ? `&up=${screenPx()}${capsParam()}` : '');
   function stopFeed() { if (feed) { feed.stop(); feed = null; } }
   /** Start the current channel: through the buffered feed, or (if this browser can't) by handing the video element the URL. */
   function startFeed() {
@@ -310,8 +320,8 @@ const Live = (() => {
     if (mseOff || !window.MediaSource || typeof LiveFeed === 'undefined') { video.src = streamUrl(); return; }
     const mine = current;
     feed = LiveFeed(video, {
-      url: streamUrl,
-      onInfo: (i) => { upNow = i.upscale; paintUp(); },
+      url: () => streamUrl() + '&mse=1',
+      onInfo: (i) => { upNow = i.upscale; upSource = i.source; paintUp(); },
       onReconnect: (n) => { watch.reset(false); Diag.log('live.reconnected', { key: `live:${mine.id}`, attempt: n }); },
       onFatal: (err) => {
         if (current !== mine || $('#livePlayer').hidden) return;
@@ -578,10 +588,14 @@ const Live = (() => {
   const watchBuffering = () => BufferInfo.start(() => current && `live:${current.id}`, (r) => {
     if (r.verdict === 'provider') bufferNote(r.text);
     else if (r.verdict === 'local' && ++localStrikes >= 2 && upNow) {
-      // the graphics card can't upscale this channel in real time: pause upscaling (until it's switched on again), not the quality
-      localStrikes = 0; upPaused = true;
-      toast('Paused AI upscaling: this computer couldn’t keep up with it. Press AI (or U) to try again.');
-      Diag.log('upscale.tooSlow', { key: current && `live:${current.id}`, was: upNow });
+      // the graphics card can't upscale this channel in real time: a smaller size first, then none for this kind of channel. Never the
+      // quality. Remembered, so channels like it start at what works.
+      localStrikes = 0;
+      const [from, to] = upNow.split('>').map(Number);
+      const next = to > 1440 && 1440 >= from * 1.3 ? 1440 : 0;
+      if (upSource) { upCaps[upSource] = next; saveCaps(); } else upPaused = true;
+      toast(next ? `Lowered AI upscaling to ${next}p so it keeps up with this channel.` : `Stopped AI upscaling for ${upSource || 'this'} channels: this computer can’t do it in real time. ${upSource ? 'Other channels still use it.' : 'Press AI (or U) to try again.'}`);
+      Diag.log('upscale.tooSlow', { key: current && `live:${current.id}`, was: upNow, source: upSource, cap: next });
       tune(true, current);
     } else if (r.verdict === 'local' && localStrikes >= 2 && liveMaxH > 480) {
       liveMaxH = liveMaxH > 720 ? 720 : 480; localStrikes = 0;

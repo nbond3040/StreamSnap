@@ -29,6 +29,8 @@ function probeBuffer(buf) {
         info.video = v ? v.codec_name : ''; info.audio = a ? a.codec_name : '';
         info.interlaced = !!v && !!v.field_order && !/progressive|unknown/.test(v.field_order);
         info.height = (v && Number(v.height)) || 0;
+        const fr = String((v && (v.avg_frame_rate !== '0/0' ? v.avg_frame_rate : v.r_frame_rate)) || '').split('/');
+        info.fps = fr.length === 2 && +fr[1] ? Math.round(+fr[0] / +fr[1]) : 0;
       } catch { /* unknown codec: transcode to be safe */ }
       resolve(info);
     });
@@ -78,7 +80,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * that sends nothing is off air (reported within seconds), one that sends slowly is the provider's problem (and measured
  * as such), and the whole thing uses a single connection to the provider. Closing the response ends everything.
  */
-async function streamLive(res, url, key, delayMs = 0, maxH = 1080, screenH = 0) {
+async function streamLive(res, url, key, delayMs = 0, maxH = 1080, screenH = 0, upCaps = {}, { clientJoins = false } = {}) {
   failures.delete(key);
   const ac = new AbortController();
   let ff = null, over = false, gotData = false;
@@ -136,10 +138,11 @@ async function streamLive(res, url, key, delayMs = 0, maxH = 1080, screenH = 0) 
   await gpuenc.detect();
   if (screenH) await upscale.detect();
   // AI upscaling when asked for, possible here, and the screen has more pixels than the channel (not when quality was lowered)
-  const upH = screenH && maxH >= 1080 ? upscale.plan(info.height, screenH) : 0;
+  const srcKey = `${info.height}p${info.fps || ''}`;
+  const upH = screenH && maxH >= 1080 ? upscale.plan(info.height, screenH, info.fps, upCaps[srcKey]) : 0;
   const encoder = (upH || !COPYABLE.has(info.video)) && gpuenc.useGpu() ? 'nvenc' : 'cpu';
   entry.mode = upH ? 'upscale' : COPYABLE.has(info.video) ? 'copy' : encoder === 'nvenc' ? 'gpu' : 'transcode';
-  if (upH) diag.log('upscale.start', { key, from: info.height, to: upH, video: info.video, interlaced: info.interlaced });
+  if (upH) diag.log('upscale.start', { key, from: info.height, to: upH, fps: info.fps || null, cap: upCaps[srcKey], video: info.video, interlaced: info.interlaced });
 
   // 2) hand everything to ffmpeg, then keep feeding it as the provider delivers
   ff = spawn('ffmpeg', ffmpegArgs('pipe:0', info, delayMs, maxH, encoder, upH), { stdio: ['pipe', 'pipe', 'pipe'] });
@@ -153,7 +156,7 @@ async function streamLive(res, url, key, delayMs = 0, maxH = 1080, screenH = 0) 
     diag.log('live.firstbyte', { key, ms: Date.now() - tf, sinceConnectMs: Date.now() - tc, mode: entry.mode, video: info.video || '', audio: info.audio || '' });
     if (over) return;
     gotData = true; clearTimeout(deadline);
-    res.writeHead(200, { 'content-type': 'video/mp4', 'cache-control': 'no-store', 'x-upscale': upH ? `${info.height}>${upH}` : '' });
+    res.writeHead(200, { 'content-type': 'video/mp4', 'cache-control': 'no-store', 'x-upscale': upH ? `${info.height}>${upH}` : '', 'x-source': srcKey });
     res.write(first); ff.stdout.pipe(res);
   });
   ff.on('close', () => {
@@ -170,7 +173,12 @@ async function streamLive(res, url, key, delayMs = 0, maxH = 1080, screenH = 0) 
   });
   ff.on('error', () => fail(500, "Couldn't start ffmpeg."));
 
-  const write = async (buf) => { if (!ff.stdin.write(buf)) await new Promise((r) => ff.stdin.once('drain', r)); };
+  const write = async (buf) => {
+    if (ff.stdin.write(buf)) return;
+    const tw = Date.now();
+    await new Promise((r) => ff.stdin.once('drain', r));
+    health.blocked(entry, Date.now() - tw);
+  };
   (async () => {
     try {
       for (const c of head) await write(c);
@@ -179,6 +187,9 @@ async function streamLive(res, url, key, delayMs = 0, maxH = 1080, screenH = 0) 
         let r;
         try { r = await reader.read(); } catch { r = { done: true, error: true }; }
         if (r.done) {                      // the provider closed or dropped the connection: reconnect a few times
+          // The buffered player joins a fresh stream on cleanly by itself. Feeding a new connection into the same ffmpeg instead
+          // breaks when its timestamps don't carry on from the old one (an encoder restart at the provider): the picture froze there.
+          if (clientJoins) { if (!over) diag.log('live.ended', { key, handedTo: 'player' }); break; }
           if (over || ++retries > 3) { if (!over) diag.log('live.gaveup', { key }); break; }
           diag.log('live.reconnect', { key, attempt: retries, error: !!r.error });
           await sleep(800 * retries);

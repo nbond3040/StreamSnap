@@ -20,7 +20,7 @@ function cpuTicks(pid) {
 
 /** Start tracking a stream. mode: 'copy' | 'transcode' | 'direct'. */
 function track(key, { kind, mode, needKbps = 0, label = '' }) {
-  const e = { key, kind, mode, needKbps, label, startedAt: Date.now(), speed: null, cpuPct: null, inBytes: 0, samples: [], errors: '', stop: null };
+  const e = { key, kind, mode, needKbps, label, startedAt: Date.now(), speed: null, speedNow: null, cpuPct: null, inBytes: 0, samples: [], blockedMs: 0, blockSamples: [], errors: '', stop: null };
   streams.set(key, e);
   diag.log('stream.start', { key, kind, mode, needKbps: Math.round(needKbps) || null, label: String(label).slice(0, 120) });
   return e;
@@ -49,7 +49,15 @@ function watchFfmpeg(e, ff) {
     while ((i = buf.indexOf('\n')) >= 0) {
       const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
       const m = /^speed=\s*([\d.]+)x/.exec(line);
+      const o = /^out_time_us=(\d+)/.exec(line);
       if (m) e.speed = parseFloat(m[1]);
+      else if (o) {   // ffmpeg's speed= is an average since the start (a catch-up burst flatters it for minutes): also keep the recent rate
+        const now = Date.now(), us = Number(o[1]);
+        (e.outSamples = e.outSamples || []).push([now, us]);
+        while (e.outSamples.length > 2 && now - e.outSamples[0][0] > 8000) e.outSamples.shift();
+        const [t0, u0] = e.outSamples[0];
+        if (now - t0 >= 3000) e.speedNow = Math.round(((us - u0) / 1000 / (now - t0)) * 100) / 100;
+      }
       else if (line && !PROGRESS.test(line)) e.errors = (e.errors + line + '\n').slice(-800);
     }
   });
@@ -70,6 +78,19 @@ function countIn(e, n) {
   e.samples.push([now, e.inBytes]);
   while (e.samples.length > 2 && now - e.samples[0][0] > 8000) e.samples.shift();
 }
+/** Time spent waiting for ffmpeg to take more input (live: the server feeds it). Mostly waiting = ffmpeg is what's slow. */
+function blocked(e, ms) {
+  const now = Date.now();
+  e.blockedMs += ms;
+  e.blockSamples.push([now, e.blockedMs]);
+  while (e.blockSamples.length > 2 && now - e.blockSamples[0][0] > 8000) e.blockSamples.shift();
+}
+function blockedFrac(e) {
+  const s = e.blockSamples; if (!s.length) return 0;
+  const [t0, b0] = s[0], now = Date.now();
+  if (now - t0 < 3000) return 0;
+  return Math.min(1, (e.blockedMs - b0) / (now - t0));
+}
 function inKbps(e) {
   if (e.samples.length < 2) return null;
   const [t0, b0] = e.samples[0], [t1, b1] = e.samples[e.samples.length - 1];
@@ -82,6 +103,14 @@ function verdict(e, cores = os.cpus().length, load = os.loadavg()[0]) {
   if (e.mode === 'direct') {
     const k = inKbps(e);
     return e.needKbps && k != null && k < e.needKbps * 1.1 ? 'provider' : 'ok';
+  }
+  // Live conversion: the server feeds ffmpeg as the provider delivers. If it's mostly waiting for ffmpeg to take more, ffmpeg (this
+  // computer: processor or graphics card, whichever does the work) is the bottleneck. Checked before anything CPU-based, since work
+  // on the graphics card leaves the processor looking idle.
+  if (e.kind === 'live' && e.mode !== 'copy' && Date.now() - e.startedAt > 12000) {
+    if (blockedFrac(e) > 0.5) return 'local';
+    if (e.speedNow != null && e.speedNow < 0.95) return 'provider';
+    return 'ok';
   }
   if (e.speed == null || e.speed >= 0.97) return 'ok';
   if (e.mode === 'copy') return 'provider';           // nothing to compute, so slow output means slow input
@@ -109,9 +138,9 @@ function sample() {
   const load = Math.round(os.loadavg()[0] * 10) / 10;
   for (const e of streams.values()) {
     const k = inKbps(e);
-    diag.log('health', { key: e.key, kind: e.kind, mode: e.mode, inKbps: k == null ? null : Math.round(k), needKbps: e.needKbps ? Math.round(e.needKbps) : null, speed: e.speed, cpuPct: e.cpuPct == null ? null : Math.round(e.cpuPct), load, verdict: verdict(e) });
+    diag.log('health', { key: e.key, kind: e.kind, mode: e.mode, inKbps: k == null ? null : Math.round(k), needKbps: e.needKbps ? Math.round(e.needKbps) : null, speed: e.speed, speedNow: e.speedNow == null ? undefined : e.speedNow, blocked: e.blockSamples.length ? Math.round(blockedFrac(e) * 100) / 100 : undefined, cpuPct: e.cpuPct == null ? null : Math.round(e.cpuPct), load, verdict: verdict(e) });
   }
 }
 const entry = (key) => streams.get(key) || null;
 
-module.exports = { sample, throughput, track, untrack, entry, watchFfmpeg, countIn, inKbps, verdict, snapshot, active, PROGRESS };
+module.exports = { sample, throughput, track, untrack, entry, watchFfmpeg, countIn, blocked, blockedFrac, inKbps, verdict, snapshot, active, PROGRESS };

@@ -15,6 +15,11 @@ test('AI upscaling: only when the screen has clearly more pixels than the channe
   assert.equal(up.plan(1080, 2160), 2160);
   assert.equal(up.plan(1080, 4320), 2160, 'never past 4K');
   assert.equal(up.plan(576, 1081), 1080, 'even heights only');
+  assert.equal(up.plan(1080, 2016, 60), 1440, 'a 1080p60 channel starts at 1440p, the pixel rate that kept up');
+  assert.equal(up.plan(720, 1440, 60), 1440);
+  assert.equal(up.plan(1080, 2016, 30), 2016);
+  assert.equal(up.plan(1080, 2016, 60, 0), 0, 'learned: this kind of channel could not keep up');
+  assert.equal(up.plan(720, 1600, 60, 1080), 1080, 'learned cap');
   assert.equal(up.plan(0, 1600), 0, 'unknown size: leave it');
   up._state.broken = 'x'; assert.equal(up.plan(720, 1600), 0, 'after a failure it stays off');
   up._state.broken = ''; up._state.ok = false; assert.equal(up.plan(720, 1600), 0);
@@ -32,7 +37,8 @@ test('live arguments with AI upscaling: Vulkan device first, deinterlace then FS
   const vf = a[a.indexOf('-vf') + 1];
   assert.match(vf, /^yadif=0:-1:1,format=yuv420p,libplacebo=w=-2:h=1440:.*custom_shader_path=[^:,]*FSRCNNX_x2_8-0-4-1\.glsl:format=yuv420p$/);
   assert.ok(a.includes('h264_nvenc') && !a.includes('copy'), 'an H.264 channel that would be copied is re-encoded when upscaled');
-  assert.equal(a[a.indexOf('-b:v') + 1], '16000k', '1440p gets a bitrate that keeps the detail');
+  assert.equal(a[a.lastIndexOf('-b:v') + 1], '30M', 'an upscaled picture only travels inside this computer: plenty of bits');
+  assert.equal(a[a.lastIndexOf('-cq') + 1], '19');
   const plain = ffmpegArgs('pipe:0', { video: 'h264', audio: 'aac', height: 720 }, 0, 1080, 'nvenc', 0);
   assert.ok(!plain.includes('-init_hw_device') && plain.includes('copy'));
   Object.assign(up._state, { ok: false, device: null });

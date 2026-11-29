@@ -140,7 +140,7 @@ function LiveFeed(video, o) {
   // A live stream arrives at the pace it's broadcast, so what's loaded ahead is only what came before playback started. Start (and
   // resume after running dry) with a few seconds in hand, so a provider hiccup or a reconnect is absorbed instead of shown.
   const CUSHION = 4, HOLD_MAX_MS = 3000, REFILL_MAX_MS = 6000;
-  let holding = true, holdSince = 0, holdMax = HOLD_MAX_MS;
+  let holding = true, holdSince = 0, holdMax = HOLD_MAX_MS, started = false, stuckAt = -1, stuckTicks = 0;
   const ms = new MediaSource();
   const objectUrl = URL.createObjectURL(ms);
   let sb = null, stopped = false, ac = null, reconnects = 0, appendedSince = 0, timer = null;
@@ -172,7 +172,7 @@ function LiveFeed(video, o) {
       const err = new Error((body && body.error) || `The channel answered ${res.status}`); err.body = body; err.status = res.status;
       throw err;
     }
-    o.onInfo && o.onInfo({ upscale: res.headers.get('x-upscale') || '' });
+    o.onInfo && o.onInfo({ upscale: res.headers.get('x-upscale') || '', source: res.headers.get('x-source') || '' });
     return res.body.getReader();
   }
 
@@ -237,6 +237,8 @@ function LiveFeed(video, o) {
     if (!holdSince) holdSince = Date.now();
     if (bufEnd() - video.currentTime >= CUSHION || Date.now() - holdSince > holdMax) {
       holding = false; holdSince = 0;
+      // the provider's opening burst can hold half a minute of backlog: start near the live edge rather than jumping there later
+      if (!started && (started = true) && bufEnd() - video.currentTime > CUSHION + 3) { dlog('live.edge', { skipped: Math.round(bufEnd() - CUSHION - video.currentTime) }); video.currentTime = bufEnd() - CUSHION; }
       video.play().catch(() => {});
     }
   }
@@ -249,6 +251,13 @@ function LiveFeed(video, o) {
 
   // Stay near the live edge: after a burst (a provider sending its backlog after a hiccup) jump forward instead of drifting behind.
   timer = setInterval(() => {
+    // Stuck with picture loaded ahead (a tiny gap or a timestamp hiccup where two connections were joined): step over it, as live
+    // players do, instead of waiting forever or restarting the channel.
+    const t = video.currentTime;
+    if (sb && started && !video.seeking && bufEnd() - t > 1 && video.readyState < 3 && t === stuckAt) {
+      if (++stuckTicks >= 2) { stuckTicks = 0; const to = nextPlayable(t); dlog('live.nudge', { at: Math.round(t * 10) / 10, to: Math.round(to * 10) / 10 }); video.currentTime = to; if (holding) { holding = false; holdSince = 0; } video.play().catch(() => {}); return; }
+    } else stuckTicks = 0;
+    stuckAt = t;
     if (holding) { release(); return; }
     if (stopped || !sb || video.paused || sb.updating) return;
     const lag = bufEnd() - video.currentTime;
@@ -261,6 +270,12 @@ function LiveFeed(video, o) {
     if (++ticks % 3 === 0) trim();
   }, 1000);
   let rate = 1, ticks = 0;
+  /** Where to resume when stuck at `t`: the start of the next loaded range if `t` sits in a gap, else a little further on. */
+  function nextPlayable(t) {
+    const b = sb.buffered;
+    for (let i = 0; i < b.length; i++) { if (t < b.start(i)) return b.start(i) + 0.05; if (t < b.end(i) - 0.3) return t + 0.25; }
+    return t + 0.25;
+  }
   function setRate(r) { if (r === rate) return; rate = r; video.preservesPitch = true; video.playbackRate = r; dlog('live.rate', { rate: r, ahead: Math.round((bufEnd() - video.currentTime) * 10) / 10 }); }
 
   ms.addEventListener('sourceopen', () => run(), { once: true });
