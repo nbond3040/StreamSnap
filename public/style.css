@@ -169,7 +169,7 @@ details.alts summary { cursor:pointer; color:var(--dim); font-size:13px; user-se
 .pbtn { background:none; border:0; color:#fff; min-width:40px; height:40px; border-radius:8px; font-size:18px; padding:0 10px; }
 .pbtn:hover { background:rgba(255,255,255,.16); } .pbtn.on { color:var(--accent2); }
 #pQ, #pCC { font-size:14px; font-weight:600; }
-#pVol { width:90px; accent-color:var(--accent2); }
+#pVol, #lpVol { width:90px; accent-color:var(--accent2); }
 #pSeek { position:relative; height:18px; cursor:pointer; display:flex; align-items:center; }
 #pSeek::before { content:""; position:absolute; left:0; right:0; height:4px; border-radius:2px; background:rgba(255,255,255,.25); transition:height .1s; }
 #pSeek:hover::before { height:6px; }
@@ -208,9 +208,9 @@ details.alts summary { cursor:pointer; color:var(--dim); font-size:13px; user-se
 #pQ, #pCC, #pEps { --knob:#0b0b10; }
 #pQ .ico { --knob:rgba(10,10,16,.9); }
 video::-internal-media-controls-overlay-cast-button { display:none; }
-#pVol { -webkit-appearance:none; appearance:none; width:96px; height:4px; border-radius:2px; background:rgba(255,255,255,.3); outline:0; cursor:pointer; }
-#pVol::-webkit-slider-thumb { -webkit-appearance:none; width:13px; height:13px; border-radius:50%; background:#fff; border:0; }
-#pVol::-moz-range-thumb { width:13px; height:13px; border-radius:50%; background:#fff; border:0; }
+#pVol, #lpVol { -webkit-appearance:none; appearance:none; width:96px; height:4px; border-radius:2px; background:rgba(255,255,255,.3); outline:0; cursor:pointer; }
+#pVol::-webkit-slider-thumb, #lpVol::-webkit-slider-thumb { -webkit-appearance:none; width:13px; height:13px; border-radius:50%; background:#fff; border:0; }
+#pVol::-moz-range-thumb, #lpVol::-moz-range-thumb { width:13px; height:13px; border-radius:50%; background:#fff; border:0; }
 .menu .sync { display:flex; align-items:center; justify-content:space-between; padding:6px 12px; gap:10px; font-size:14px; }
 .menu .sync .st { display:flex; align-items:center; gap:4px; }
 .menu .sync button { width:30px; height:30px; padding:0; justify-content:center; border:1px solid var(--line); }

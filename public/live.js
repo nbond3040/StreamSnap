@@ -589,7 +589,18 @@ const Live = (() => {
   $('#lpPrev').onclick = () => zap(-1);
   $('#lpNext').onclick = () => zap(1);
   $('#lpFull').onclick = fullscreen;
-  $('#lpMute').onclick = () => { video.muted = !video.muted; setIcon($('#lpMute span'), video.muted ? 'mute' : 'volume'); };
+  // volume: a slider beside mute (← / → and the controller's d-pad left / right too), remembered between channels and sessions
+  const recallVol = () => { try { const v = parseFloat(localStorage.getItem('ss.live.volume')); return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 1; } catch { return 1; } };
+  video.volume = recallVol();
+  const setVol = (v) => { video.volume = Math.min(1, Math.max(0, Math.round(v * 20) / 20)); video.muted = video.volume === 0; };
+  $('#lpMute').onclick = () => { if (video.muted && video.volume === 0) video.volume = 0.5; video.muted = !video.muted; };
+  $('#lpVol').oninput = (e) => setVol(+e.target.value);
+  $('#lpVol').addEventListener('wheel', (e) => { e.preventDefault(); setVol(video.volume + (e.deltaY < 0 ? 0.05 : -0.05)); }, { passive: false });
+  video.addEventListener('volumechange', () => {
+    setIcon($('#lpMute span'), video.muted || !video.volume ? 'mute' : video.volume < 0.5 ? 'volumeLow' : 'volume');
+    $('#lpVol').value = video.muted ? 0 : video.volume;
+    try { localStorage.setItem('ss.live.volume', String(video.volume)); } catch { /* fine */ }
+  });
   $('#lpFav').onclick = () => Live.toggleFav && current && Live.toggleFav(current.id).then(setFavIcon);
   $('#livePlayer').addEventListener('mousemove', () => wake(false));
   setInterval(() => { if (!$('#livePlayer').hidden && current) info(); }, 30000); // progress bar and "now" roll over
@@ -613,6 +624,7 @@ const Live = (() => {
     else if (e.key === 'ArrowDown' || e.key === 'PageDown') { e.preventDefault(); zap(1); }
     else if (e.key.toLowerCase() === 'f') fullscreen();
     else if (e.key.toLowerCase() === 'm') $('#lpMute').click();
+    else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); setVol((video.muted ? 0 : video.volume) + (e.key === 'ArrowRight' ? 0.05 : -0.05)); }   // the controls show while keys are pressed, slider included
     else if (e.key.toLowerCase() === 'r') refresh();
     else if (e.key === 'Escape' && !document.fullscreenElement) close();
   });
