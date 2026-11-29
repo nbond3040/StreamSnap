@@ -6,7 +6,7 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 const os = require('os');
 
-test('AI upscaling: only when the screen has clearly more pixels than the channel, at most 2x and 4K', () => {
+test('Enhance: only when the screen has clearly more pixels than the channel, at most 2x and 4K', () => {
   const up = require('../src/lib/upscale');
   Object.assign(up._state, { ok: true, broken: '', cpuTest: true });
   assert.equal(up.plan(720, 1600), 1440, '2x is the most the network adds');
@@ -27,7 +27,7 @@ test('AI upscaling: only when the screen has clearly more pixels than the channe
   assert.ok(!up.upscaleError('Connection refused'));
 });
 
-test('live arguments with AI upscaling: Vulkan device first, deinterlace then FSRCNNX, always re-encoded', () => {
+test('live arguments with Enhance: Vulkan device first, deinterlace, denoise, enlarge and sharpen, always re-encoded', () => {
   const up = require('../src/lib/upscale');
   Object.assign(up._state, { ok: true, broken: '', cpuTest: false, device: 'NVIDIA' });
   const { ffmpegArgs } = require('../src/lib/live');
@@ -35,7 +35,7 @@ test('live arguments with AI upscaling: Vulkan device first, deinterlace then FS
   assert.deepEqual(a.slice(a.indexOf('-init_hw_device'), a.indexOf('-init_hw_device') + 4), ['-init_hw_device', 'vulkan=vk:NVIDIA', '-filter_hw_device', 'vk']);
   assert.ok(a.indexOf('-init_hw_device') < a.indexOf('-i'));
   const vf = a[a.indexOf('-vf') + 1];
-  assert.match(vf, /^yadif=0:-1:1,format=yuv420p,libplacebo=w=-2:h=1440:.*custom_shader_path=[^:,]*FSRCNNX_x2_8-0-4-1\.glsl:format=yuv420p$/);
+  assert.match(vf, /^yadif=0:-1:1,hqdn3d=[\d.:]+,format=yuv420p,libplacebo=w=-2:h=1440:upscaler=ewa_lanczos:antiringing=[\d.]+:deband=1:custom_shader_path=[^:,]*streamsnap-cas\.glsl:format=yuv420p$/);
   assert.ok(a.includes('h264_nvenc') && !a.includes('copy'), 'an H.264 channel that would be copied is re-encoded when upscaled');
   assert.equal(a[a.lastIndexOf('-b:v') + 1], '30M', 'an upscaled picture only travels inside this computer: plenty of bits');
   assert.equal(a[a.lastIndexOf('-cq') + 1], '19');
@@ -44,11 +44,11 @@ test('live arguments with AI upscaling: Vulkan device first, deinterlace then FS
   Object.assign(up._state, { ok: false, device: null });
 });
 
-test('the bundled FSRCNNX shader is intact and keeps its licence header', () => {
-  const f = fs.readFileSync(path.join(__dirname, '..', 'src', 'shaders', 'FSRCNNX_x2_8-0-4-1.glsl'), 'utf8');
-  assert.match(f, /GNU Lesser General Public/);
-  assert.equal((f.match(/\/\/!HOOK LUMA/g) || []).length, 14);
-  assert.equal(require('crypto').createHash('sha256').update(f).digest('hex'), 'e800dbc5c1c95185cc82216c597724533ff5f2880179f256eef600f03e8dc2ae');
+test('the sharpening shader is a valid libplacebo hook on the enlarged picture', () => {
+  const f = fs.readFileSync(path.join(__dirname, '..', 'src', 'shaders', 'streamsnap-cas.glsl'), 'utf8');
+  assert.match(f, /^\/\/!HOOK SCALED$/m);
+  assert.match(f, /^\/\/!BIND HOOKED$/m);
+  assert.match(f, /vec4 hook\(\)/);
 });
 
 test('live feed: the MSE type is read from the stream header, with the real H.264 profile', (t) => {

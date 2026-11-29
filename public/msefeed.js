@@ -131,7 +131,7 @@ MseFeed.supported = (mime) => !!(mime && window.MediaSource && MediaSource.isTyp
 
    LiveFeed(video, {
      url(): string                a fresh stream URL
-     onInfo({ upscale })          the server's answer headers (x-upscale: "720>1440" when AI upscaling is on)
+     onInfo({ upscale })          the server's answer headers (x-upscale: "720>1440" when Enhance is on)
      onReconnect(n)               a dropped connection was replaced
      onFatal(err)                 err.mse: this browser can't take the stream this way (play it plainly); err.body: the server's reason
    })                             -> { stop() } */

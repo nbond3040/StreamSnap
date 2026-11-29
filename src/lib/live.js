@@ -47,7 +47,7 @@ function ffmpegArgs(url, info, delayMs = 0, maxH = 1080, encoder = 'cpu', upscal
   const filters = [...(info.interlaced || !info.video ? ['yadif=0:-1:1'] : []), ...(info.height > maxH || !info.height ? [`scale=-2:'min(${maxH},ih)'`] : [])];
   const deint = info.interlaced || !info.video ? ['yadif=0:-1:1'] : [];
   const video = upscaleH
-    ? ['-vf', [...deint, upscale.filter(upscaleH)].join(','), ...upscale.encodeArgs(upscaleH)]   // AI upscaling: always re-encoded
+    ? ['-vf', [...deint, upscale.filter(upscaleH)].join(','), ...upscale.encodeArgs(upscaleH)]   // Enhance: always re-encoded
     : COPYABLE.has(info.video)
     ? ['-c:v', 'copy']
     : encoder === 'nvenc' ? ['-vf', [...filters, 'format=yuv420p'].join(','), ...gpuenc.nvencArgs(maxH)]
@@ -137,7 +137,7 @@ async function streamLive(res, url, key, delayMs = 0, maxH = 1080, screenH = 0, 
   if (!known && (info.video || info.audio)) probes.set(key, { at: Date.now(), info });
   await gpuenc.detect();
   if (screenH) await upscale.detect();
-  // AI upscaling when asked for, possible here, and the screen has more pixels than the channel (not when quality was lowered)
+  // Enhance when asked for, possible here, and the screen has more pixels than the channel (not when quality was lowered)
   const srcKey = `${info.height}p${info.fps || ''}`;
   const upH = screenH && maxH >= 1080 ? upscale.plan(info.height, screenH, info.fps, upCaps[srcKey]) : 0;
   const encoder = (upH || !COPYABLE.has(info.video)) && gpuenc.useGpu() ? 'nvenc' : 'cpu';
@@ -163,7 +163,7 @@ async function streamLive(res, url, key, delayMs = 0, maxH = 1080, screenH = 0, 
     clearTimeout(deadline);
     if (!gotData && upH && upscale.upscaleError(errText())) {   // the upscaler failed: off for this session, the player tunes again without it
       upscale.broke(errText().trim().split('\n')[0]);
-      return fail(502, 'AI upscaling couldn’t start on this computer, so it has been turned off.', { retry: true });
+      return fail(502, 'Enhance couldn’t start on this computer, so it has been turned off.', { retry: true });
     }
     if (!gotData && encoder === 'nvenc' && gpuenc.gpuError(errText())) {   // the card failed: the next try of this channel uses the processor
       gpuenc.failed(errText().trim().split('\n').slice(-1)[0], { key, live: true });

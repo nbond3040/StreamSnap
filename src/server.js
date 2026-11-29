@@ -990,7 +990,7 @@ function createServer(port) {
         const cfg = config.loadConfig();
         if (!cfg.xtreamUrl || !player.available().ffmpeg) throw new HttpError(400, player.available().ffmpeg ? 'Live TV isn\'t set up.' : 'Live TV needs ffmpeg (sudo dnf/apt install ffmpeg).');
         return await live.streamLive(res, xtream.clientFor(cfg).liveUrl(m[1]), m[1], parseInt(url.searchParams.get('a'), 10) || 0, [1080, 720, 480].includes(Number(url.searchParams.get('q'))) ? Number(url.searchParams.get('q')) : 1080,
-          Math.max(0, Math.min(4320, parseInt(url.searchParams.get('up'), 10) || 0)),   // up: the screen's height, when AI upscaling is on
+          Math.max(0, Math.min(4320, parseInt(url.searchParams.get('up'), 10) || 0)),   // up: the screen's height, when Enhance is on
           // upcaps: what the player learned each channel format can be upscaled to here, e.g. "1080p60-1440,720p50-0"
           Object.fromEntries(String(url.searchParams.get('upcaps') || '').split(',').map((p) => /^(\d{3,4}p\d{0,3})-(\d{1,4})$/.exec(p)).filter(Boolean).slice(0, 20).map((m) => [m[1], Number(m[2])])),
           { clientJoins: url.searchParams.get('mse') === '1' });   // the buffered player reconnects (and joins the streams) itself
