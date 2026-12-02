@@ -25,6 +25,7 @@ const Player = (() => {
     pick = ctx.picks.find((p) => p.resolution === resolution) || ctx.picks[0];
     $('#pTitle').textContent = ctx.title;
     $('#pSub').textContent = ctx.subtitleLine || '';
+    if (inPip) { inPip = false; document.exitPictureInPicture().catch(() => {}); }   // something new chosen while one played in the small window
     root.hidden = false; document.body.style.overflow = 'hidden';
     embedded = []; buildSubs(); buildMenus();
     $('#pAudio').hidden = !ctx.anime; updateAudioBtn();
@@ -545,7 +546,28 @@ const Player = (() => {
   root.addEventListener('mousemove', wake);
   root.addEventListener('click', (e) => { wake(); if (!e.target.closest('.menuwrap')) document.querySelectorAll('.menu').forEach((m) => (m.hidden = true)); });
 
+  // ---- picture in picture: the video in a small always-on-top window, the app free to browse underneath ----
+  let inPip = false;
+  async function pip() {
+    if (document.pictureInPictureElement) { document.exitPictureInPicture().catch(() => {}); return; }
+    if (!document.pictureInPictureEnabled || !video.requestPictureInPicture) return toast('Picture in picture isn’t available here');
+    try {
+      await video.requestPictureInPicture();
+      inPip = true; root.hidden = true; document.body.style.overflow = '';
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    } catch (e) { toast('Couldn’t open picture in picture: ' + e.message); }
+  }
+  // The small window was left: its close button pauses the video (stop playback), its "back to tab" button doesn't (full player again).
+  video.addEventListener('leavepictureinpicture', () => {
+    if (!inPip) return;
+    inPip = false;
+    if (video.paused) { root.hidden = false; close(); }
+    else { root.hidden = false; document.body.style.overflow = 'hidden'; wake(); }
+  });
+  $('#pPip').onclick = pip;
+
   function close() {
+    if (inPip) { inPip = false; document.exitPictureInPicture().catch(() => {}); root.hidden = false; }
     if (root.hidden) return;
     markProgress(); token++; cancelAutoplay();
     stopFeed(); video.pause(); video.removeAttribute('src'); video.load();
@@ -566,6 +588,7 @@ const Player = (() => {
     else if (k === 'arrowup') { e.preventDefault(); video.volume = Math.min(1, video.volume + 0.05); }
     else if (k === 'arrowdown') { e.preventDefault(); video.volume = Math.max(0, video.volume - 0.05); }
     else if (k === 'f') fullscreen();
+    else if (k === 'p') pip();
     else if (k === 'm') video.muted = !video.muted;
     else if (k === 'c') cycleCaptions();
     else if (k === 'a' && ctx.anime) switchAudio();
@@ -577,7 +600,7 @@ const Player = (() => {
 
   // what the phone remote (remotectl.js) sees and can do while a movie or episode plays
   const remote = {
-    active: () => !root.hidden && !!ctx,
+    active: () => (!root.hidden || inPip) && !!ctx,
     status: () => ({ kind: 'vod', title: ctx.title, sub: ctx.subtitleLine || '', poster: (ctx.meta && ctx.meta.poster) || '', pos: Math.round(cur()), dur: Math.round(total()),
       paused: video.paused, volume: Math.round(video.volume * 100) / 100, muted: video.muted, captions: allSubs().length > 0, fullscreen: !!document.fullscreenElement }),
     ctl(action, v) {

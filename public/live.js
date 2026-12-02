@@ -309,6 +309,7 @@ const Live = (() => {
     playlist = list.length ? list : [ch];
     idx = Math.max(0, playlist.findIndex((c) => c.id === ch.id));
     gFilter = state.q.trim() || state.sel.type === 'home' ? { type: 'all' } : { ...state.sel }; // the guide starts from the list you came from
+    if (lpPip) { lpPip = false; document.exitPictureInPicture().catch(() => {}); }
     $('#livePlayer').hidden = false; document.body.style.overflow = 'hidden';
     tune();
   }
@@ -607,7 +608,27 @@ const Live = (() => {
   }
   const fullscreen = () => (document.fullscreenElement ? document.exitFullscreen() : $('#livePlayer').requestFullscreen().catch(() => {}));
 
+  // ---- picture in picture: the channel in a small always-on-top window while browsing (see player.js) ----
+  let lpPip = false;
+  async function pip() {
+    if (document.pictureInPictureElement) { document.exitPictureInPicture().catch(() => {}); return; }
+    if (!document.pictureInPictureEnabled || !video.requestPictureInPicture) return toast('Picture in picture isn’t available here');
+    try {
+      await video.requestPictureInPicture();
+      lpPip = true; $('#livePlayer').hidden = true; document.body.style.overflow = ''; guideEl.hidden = true;
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    } catch (e) { toast('Couldn’t open picture in picture: ' + e.message); }
+  }
+  video.addEventListener('leavepictureinpicture', () => {
+    if (!lpPip) return;
+    lpPip = false;
+    $('#livePlayer').hidden = false;
+    if (video.paused) close(); else { document.body.style.overflow = 'hidden'; wake(true); }
+  });
+  $('#lpPip').onclick = pip;
+
   function close() {
+    if (lpPip) { lpPip = false; document.exitPictureInPicture().catch(() => {}); $('#livePlayer').hidden = false; }
     if ($('#livePlayer').hidden) return;
     clearTimeout(startTimer); stopFeed(); video.pause(); video.removeAttribute('src'); video.load(); guideEl.hidden = true; warn.hidden = true;
     $('#livePlayer').hidden = true; document.body.style.overflow = '';
@@ -655,9 +676,10 @@ const Live = (() => {
     else if (e.key.toLowerCase() === 'm') $('#lpMute').click();
     else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); setVol((video.muted ? 0 : video.volume) + (e.key === 'ArrowRight' ? 0.05 : -0.05)); }   // the controls show while keys are pressed, slider included
     else if (e.key.toLowerCase() === 'r') refresh();
+    else if (e.key.toLowerCase() === 'p') pip();
     else if (e.key === 'Escape' && !document.fullscreenElement) close();
   });
-  addEventListener('hashchange', close);
+  addEventListener('hashchange', () => { if (!lpPip) close(); });   // browsing with the channel in picture in picture keeps it playing
 
   /** Tune straight to a channel from elsewhere in the app (e.g. the NBA calendar). */
   /** Watch a channel from elsewhere (the NBA game card). `alternates`: the game's other channels, best first: ↑/↓ step through
@@ -675,7 +697,7 @@ const Live = (() => {
 
   // what the phone remote (remotectl.js) sees and can do while a channel plays
   const remote = {
-    active: () => !$('#livePlayer').hidden && !!current,
+    active: () => (!$('#livePlayer').hidden || lpPip) && !!current,
     status: () => ({ kind: 'live', title: current ? disp(current) : '', sub: $('#lpNow').textContent || '', poster: (current && current.logo) || '',
       paused: video.paused, volume: Math.round(video.volume * 100) / 100, muted: video.muted, fullscreen: !!document.fullscreenElement }),
     ctl(action, v) {
