@@ -23,6 +23,10 @@ test('Live TV end to end against a mock Xtream server', { skip: !haveFfmpeg && '
   // H.264 with a keyframe only every 6 s, joined a third of the way in: the stream's set-up only arrives with the next keyframe
   spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=d=12:s=640x360:r=30', '-f', 'lavfi', '-i', 'sine=d=12', '-c:v', 'libx264', '-preset', 'ultrafast', '-b:v', '3M', '-g', '180', '-keyint_min', '180', '-sc_threshold', '0', '-c:a', 'aac', '-f', 'mpegts', path.join(dir, 'full.ts')]);
   if (fs.existsSync(path.join(dir, 'full.ts'))) { const b = fs.readFileSync(path.join(dir, 'full.ts')); fs.writeFileSync(path.join(dir, 'midgop.ts'), b.subarray(Math.floor(b.length / 3 / 188) * 188)); }
+  // HLS for the ordinary channels: 2 s segments of an H.264 clip (the special channels 115-120 have none and use .ts)
+  fs.mkdirSync(path.join(dir, 'hls'));
+  spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=d=30:s=320x180:r=25', '-f', 'lavfi', '-i', 'sine=f=400:d=30', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '50', '-c:a', 'aac',
+    '-f', 'segment', '-segment_time', '2', '-segment_format', 'mpegts', path.join(dir, 'hls', 's%03d.ts')]);
   const mock = spawn('node', [path.join(__dirname, 'devmock.js'), '7991'], { env: { ...process.env, MOCK_VIDEO_DIR: dir }, stdio: 'ignore' });
   process.env.STREAMSNAP_LIVE_DEADLINE = '4000';
   t.after(() => mock.kill());
@@ -57,6 +61,12 @@ test('Live TV end to end against a mock Xtream server', { skip: !haveFfmpeg && '
 
   assert.deepEqual((await (await post('/api/live/favorite', { id: 103 })).json()).favorites, [103]);
   assert.deepEqual((await (await post('/api/live/favorite', { id: 103 })).json()).favorites, []);
+
+  // a channel the provider offers as HLS is fetched that way (segments, through the token redirect), and plays
+  const viaHls = await fetch(base + '/api/live/stream/102');
+  assert.equal(viaHls.status, 200);
+  { let n = 0; for await (const c of viaHls.body) { n += c.length; if (n > 100000) break; } }
+  assert.equal(require('../src/lib/live')._hlsState.worked, true, 'played over HLS');
 
   // a channel that isn't live fails with a clear message instead of buffering forever
   const gone = await fetch(base + '/api/live/stream/116');

@@ -135,12 +135,14 @@ MseFeed.supported = (mime) => !!(mime && window.MediaSource && MediaSource.isTyp
      onFatal(err)                 err.mse: this browser can't take the stream this way (play it plainly); err.body: the server's reason
    })                             -> { stop() } */
 function LiveFeed(video, o) {
-  const BEHIND = 30, MAX_LAG = 24;
   // A live stream arrives at the pace it's broadcast, so what's loaded ahead is only what came before playback started. Start (and
   // resume after running dry) with a few seconds in hand, so a provider hiccup or a reconnect is absorbed instead of shown.
-  // 8 s: one provider went quiet for 3-4 s every minute or so, which a 4 s cushion couldn't ride out. Live is that much further
-  // behind the broadcast, which providers already are by far more.
-  const CUSHION = 8, HOLD_MAX_MS = 3000, REFILL_MAX_MS = 8000;
+  // `cushion` is Settings > Live delay: 8 s by default (one provider went quiet for 3-4 s every minute or so, which 4 s couldn't ride
+  // out); 20 s for Extra stable, taken from the backlog the provider sends (or that the HLS playlist lists) when a channel opens.
+  const CUSHION = Math.max(3, Math.min(30, o.cushion || 8));
+  const BEHIND = Math.max(30, CUSHION + 10), MAX_LAG = Math.max(24, CUSHION * 2 + 8);
+  const HOLD_MAX_MS = CUSHION >= 15 ? 8000 : 3000, REFILL_MAX_MS = 8000;
+  const REFILL_TO = Math.min(CUSHION, 8);   // after running dry, resume once this much is back (the slow-down rebuilds the rest)
   let holding = true, holdSince = 0, holdMax = HOLD_MAX_MS, started = false, stuckAt = -1, stuckTicks = 0;
   const ms = new MediaSource();
   const objectUrl = URL.createObjectURL(ms);
@@ -237,7 +239,7 @@ function LiveFeed(video, o) {
   function release() {
     if (!holding || !sb || !sb.buffered.length) return;
     if (!holdSince) holdSince = Date.now();
-    if (bufEnd() - video.currentTime >= CUSHION || Date.now() - holdSince > holdMax) {
+    if (bufEnd() - video.currentTime >= (started ? REFILL_TO : CUSHION) || Date.now() - holdSince > holdMax) {
       holding = false; holdSince = 0;
       // the provider's opening burst can hold half a minute of backlog: start near the live edge rather than jumping there later
       if (!started && (started = true) && bufEnd() - video.currentTime > CUSHION + 3) { dlog('live.edge', { skipped: Math.round(bufEnd() - CUSHION - video.currentTime) }); video.currentTime = bufEnd() - CUSHION; }
@@ -245,7 +247,7 @@ function LiveFeed(video, o) {
     }
   }
   // while holding, the player's own play() mustn't start it early
-  const onPlaying = () => { if (holding && !stopped && bufEnd() - video.currentTime < CUSHION) video.pause(); };
+  const onPlaying = () => { if (holding && !stopped && bufEnd() - video.currentTime < (started ? REFILL_TO : CUSHION)) video.pause(); };
   // Waiting: if it ran dry, hold until the cushion has refilled. If picture is loaded ahead it isn't dry but stuck (a gap, or a join):
   // step over it straight away. Holding there just looped (release, still stuck, hold...), and every loop counted as a stall.
   const onWaiting = () => {

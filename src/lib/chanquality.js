@@ -83,7 +83,7 @@ async function measure(id, url, { maxBytes = 2.5e6, maxMs = 6000 } = {}) {
   const chunks = []; let size = 0;
   const t0 = Date.now();
   try {
-    const r = await fetch(url, { signal: ac.signal, headers: { 'user-agent': 'StreamSnap/0.1' } });
+    const r = await fetch(url, { signal: ac.signal, headers: { 'user-agent': require('./xtream').PROVIDER_UA } });
     if (!r.ok || !r.body) throw new Error(`answered ${r.status}`);
     const reader = r.body.getReader();
     while (size < maxBytes) { const { value, done } = await reader.read(); if (done) break; chunks.push(Buffer.from(value)); size += value.length; }

@@ -1010,8 +1010,11 @@ function createServer(port) {
       if ((m = /^\/api\/live\/stream\/(\d+)$/.exec(url.pathname)) && req.method === 'GET') {
         const cfg = config.loadConfig();
         if (!cfg.xtreamUrl || !player.available().ffmpeg) throw new HttpError(400, player.available().ffmpeg ? 'Live TV isn\'t set up.' : 'Live TV needs ffmpeg (sudo dnf/apt install ffmpeg).');
-        return await live.streamLive(res, xtream.clientFor(cfg).liveUrl(m[1]), m[1], parseInt(url.searchParams.get('a'), 10) || 0, [1080, 720, 480].includes(Number(url.searchParams.get('q'))) ? Number(url.searchParams.get('q')) : 1080,
-          { clientJoins: url.searchParams.get('mse') === '1' });   // the buffered player reconnects (and joins the streams) itself
+        const xc = xtream.clientFor(cfg);
+        return await live.streamLive(res, xc.liveUrl(m[1]), m[1], parseInt(url.searchParams.get('a'), 10) || 0, [1080, 720, 480].includes(Number(url.searchParams.get('q'))) ? Number(url.searchParams.get('q')) : 1080,
+          { clientJoins: url.searchParams.get('mse') === '1',   // the buffered player reconnects (and joins the streams) itself
+            hlsUrl: cfg.liveFormat === 'ts' ? '' : xc.liveUrl(m[1], 'm3u8'),   // segmented HLS first, unless set to the continuous stream
+            backlog: Math.max(0, Math.min(60, Number(url.searchParams.get('backlog')) || 0)) });   // seconds back from live (Live delay)
       }
       if ((m = /^\/api\/compat\/([0-9a-f]{20})$/.exec(url.pathname)) && req.method === 'GET') return await compatStream(req, res, m[1], parseFloat(url.searchParams.get('t')) || 0, parseFloat(url.searchParams.get('a')) || 0, [1080, 720, 480].includes(Number(url.searchParams.get('q'))) ? Number(url.searchParams.get('q')) : 1080, /^[a-z]{2,3}$/.test(url.searchParams.get('al') || '') ? url.searchParams.get('al') : undefined, url.searchParams.get('tx') === '1');
       if ((m = /^\/api\/embsub\/([0-9a-f]{20})\/(\d{1,2})\.vtt$/.exec(url.pathname)) && req.method === 'GET') {

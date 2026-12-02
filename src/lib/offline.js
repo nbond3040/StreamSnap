@@ -181,7 +181,7 @@ async function recordOne(rec, liveUrl) {
       if (freeBytes(path.dirname(file)) < 300 * 1e6) { lastErr = 'The disk is nearly full.'; break; }
       try {
         if (connects++) diag.log('recording.reconnect', { channel: rec.channelId, attempt: connects - 1, error: lastErr.slice(0, 120) });
-        const r = await fetch(liveUrl, { signal: ac.signal, headers: { 'user-agent': 'StreamSnap' } });
+        const r = await fetch(liveUrl, { signal: ac.signal, headers: { 'user-agent': require('./xtream').PROVIDER_UA } });
         if (!r.ok || !r.body) throw new Error(`The provider answered ${r.status}`);
         for await (const chunk of Readable.fromWeb(r.body)) { bytes += chunk.length; if (!out.write(chunk)) await new Promise((ok) => out.once('drain', ok)); }
       } catch (e) { if (!ac.signal.aborted) lastErr = e.message; }

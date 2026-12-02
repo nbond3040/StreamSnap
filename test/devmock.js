@@ -193,6 +193,31 @@ http.createServer((req, res) => {
     const t = setInterval(() => { if (Date.now() > until || pos >= buf.length) { clearInterval(t); return res.destroy(); } res.write(buf.subarray(pos, pos += Math.ceil(rate))); }, 100);
     return req.on('close', () => clearInterval(t));
   }
+  // ---- HLS (…/<id>.m3u8): redirected to a token address like real providers do, a live window of 2 s segments cut from hls/*.ts,
+  // moving on in real time. Channels without an hls/ folder, and the special ones (115-120), have no HLS (404: the .ts is used) ----
+  { let m;
+    const hdir = path.join(dir, 'hls');
+    if ((m = /^\/live\/u\/p\/(\d+)\.m3u8$/.exec(u.pathname))) {
+      if (!fs.existsSync(hdir) || +m[1] >= 115 && +m[1] <= 120) { res.writeHead(404); return res.end(); }
+      res.writeHead(302, { location: `/hlsr/${m[1]}/tok${Date.now() % 1000}/index.m3u8` }); return res.end();
+    }
+    if ((m = /^\/hlsr\/(\d+)\/(tok\d+)\/index\.m3u8$/.exec(u.pathname))) {
+      const files = fs.readdirSync(hdir).filter((f) => f.endsWith('.ts')).sort();
+      flaky.hlsStart = flaky.hlsStart || {}; flaky.hlsStart[m[1]] = flaky.hlsStart[m[1]] || Date.now();
+      const now = Math.floor((Date.now() - flaky.hlsStart[m[1]]) / 2000) + 6;   // the newest segment; six of backlog from the start
+      const first = Math.max(0, now - 8);
+      const segs = []; for (let q = first; q <= now && q < files.length; q++) segs.push(`#EXTINF:2.000,\nseg/${q}.ts`);
+      res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' });
+      return res.end(`#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:${first}\n${segs.join('\n')}\n${now >= files.length - 1 ? '#EXT-X-ENDLIST\n' : ''}`);
+    }
+    if ((m = /^\/hlsr\/(\d+)\/tok\d+\/seg\/(\d+)\.ts$/.exec(u.pathname))) {
+      const files = fs.readdirSync(hdir).filter((f) => f.endsWith('.ts')).sort();
+      const f = files[+m[2]]; if (!f) { res.writeHead(404); return res.end(); }
+      flaky.seg = (flaky.seg || 0) + 1;
+      if (process.env.MOCK_HLS_FLAKY && flaky.seg % 4 === 0) { res.writeHead(503); return res.end(); }   // every 4th request fails once
+      res.writeHead(200, { 'content-type': 'video/mp2t' }); return fs.createReadStream(path.join(hdir, f)).pipe(res);
+    }
+  }
   if (u.pathname === '/live/u/p/120.ts') { // joined between keyframes: the first bytes carry no picture set-up (SPS/PPS) yet
     const f = path.join(dir, 'midgop.ts'); if (!fs.existsSync(f)) { res.writeHead(404); return res.end(); }
     res.writeHead(200, { 'content-type': 'video/mp2t' }); return fs.createReadStream(f).pipe(res);

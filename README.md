@@ -45,6 +45,7 @@ The Flatpak builds its own ffmpeg; for the RPM and AppImage install `ffmpeg` (Fe
 - Built-in player: switch quality mid-playback (swaps the underlying stream and keeps your position), captions off by default with a CC menu, an episode/season sidebar, and an "Up next" countdown at the end of an episode when Autoplay next is on
 - Seven colors, each in dark, light or system mode (Settings → Appearance), cover-art "+" to add to your library, and every available stream is shown (labelled with its audio language) when nothing exists in your language
 - Live TV (Settings → Live TV): connect an Xtream Codes IPTV service, browse channels by category, search, favorite, see what's on now, and channel-surf with ↑/↓. Needs ffmpeg; your login stays on the server side and never reaches the page
+- Live TV fetches channels as segmented HLS when the provider offers it (a dropped request resumes at exactly the next segment, failed segments are fetched again), falling back to the continuous stream per channel; Settings → Live TV → Live delay sets how much is kept ready (Low 4 s, Balanced 8 s, Extra stable 20 s)
 - Live TV plays through a buffered feed: a few seconds in hand, a dropped provider connection is replaced and joined on without restarting the channel, and playback eases a few percent slower or faster to stay near the live edge
 - Video conversion on an NVIDIA graphics card (NVDEC + NVENC) when available, with automatic fallback to the processor; each file's start and index are kept in memory so starts and skips cost one request to the provider
 

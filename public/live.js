@@ -280,7 +280,9 @@ const Live = (() => {
   let liveMaxH = 1080;   // quality ceiling for converted channels; steps down by itself if this computer can't keep up
   let feed = null, mseOff = false;   // the buffered feed (msefeed.js); off when this browser can't take a channel that way
 
-  const streamUrl = () => `/api/live/stream/${current.id}?t=${Date.now()}` + (liveMaxH < 1080 ? `&q=${liveMaxH}` : '');
+  // Settings > Live delay: seconds kept ready ahead of what's shown; the server starts a segmented (HLS) channel a little further back
+  const cushion = () => ({ low: 4, balanced: 8, stable: 20 })[cfg.liveDelay] || 8;
+  const streamUrl = () => `/api/live/stream/${current.id}?t=${Date.now()}` + (liveMaxH < 1080 ? `&q=${liveMaxH}` : '') + `&backlog=${cushion() + 4}`;
   function stopFeed() { if (feed) { feed.stop(); feed = null; } }
   /** Start the current channel: through the buffered feed, or (if this browser can't) by handing the video element the URL. */
   function startFeed() {
@@ -288,6 +290,7 @@ const Live = (() => {
     if (mseOff || !window.MediaSource || typeof LiveFeed === 'undefined') { video.src = streamUrl(); return; }
     const mine = current;
     feed = LiveFeed(video, {
+      cushion: cushion(),
       url: () => streamUrl() + '&mse=1',
       onReconnect: (n) => { watch.reset(false); Diag.log('live.reconnected', { key: `live:${mine.id}`, attempt: n }); },
       onFatal: (err) => {

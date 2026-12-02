@@ -1,0 +1,128 @@
+'use strict';
+// Live TV over the provider's HLS output (…/live/<user>/<pass>/<id>.m3u8) instead of one endless .ts connection. HLS cuts the channel
+// into numbered few-second segments listed in a playlist. Fetched one request at a time (still a single connection, for one-connection
+// plans), that changes what a hiccup at the provider costs:
+//   - a dropped request resumes at exactly the next segment: nothing is skipped and the stream needn't be re-joined
+//   - a segment that fails is fetched again; one that keeps failing is skipped (a moment of picture lost, not the channel)
+//   - the playlist lists the provider's last 20-60 s, so playback can start that far back (Settings > Live delay)
+// The bytes handed on are plain MPEG-TS, exactly like the .ts stream, so the rest of Live TV doesn't know the difference.
+// A provider (or channel) whose HLS doesn't work is detected on the first playlist, and the caller falls back to .ts.
+const diag = require('./diag');
+
+const sleep = (ms, signal) => new Promise((r) => { const t = setTimeout(r, ms); signal && signal.addEventListener('abort', () => { clearTimeout(t); r(); }, { once: true }); });
+
+/** Parse a playlist. null when it isn't one. Master playlists give `variants`, media playlists `segments`. */
+function parse(text, base) {
+  if (!/^﻿?#EXTM3U/.test(String(text).trim())) return null;
+  const lines = String(text).split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const out = { variants: [], segments: [], seq: 0, target: 6, end: false, map: false, encrypted: false };
+  let dur = 0, seqSet = false;
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (l.startsWith('#EXT-X-STREAM-INF')) {
+      const next = lines[i + 1];
+      if (next && !next.startsWith('#')) { out.variants.push({ bw: Number((/BANDWIDTH=(\d+)/i.exec(l) || [])[1]) || 0, url: new URL(next, base).href }); i++; }
+    } else if (l.startsWith('#EXT-X-MEDIA-SEQUENCE:')) { out.seq = Number(l.split(':')[1]) || 0; seqSet = true; }
+    else if (l.startsWith('#EXT-X-TARGETDURATION:')) out.target = Number(l.split(':')[1]) || 6;
+    else if (l.startsWith('#EXTINF:')) dur = parseFloat(l.slice(8)) || 0;
+    else if (l.startsWith('#EXT-X-MAP')) out.map = true;
+    else if (l.startsWith('#EXT-X-ENDLIST')) out.end = true;
+    else if (l.startsWith('#EXT-X-KEY') && !/METHOD=NONE/i.test(l)) out.encrypted = true;
+    else if (!l.startsWith('#')) { out.segments.push({ seq: out.seq + out.segments.length, url: new URL(l, base).href, dur }); dur = 0; }
+  }
+  out.hasSeq = seqSet;
+  return out;
+}
+
+/**
+ * Open a channel's HLS stream. Resolves once the first playlist has been read, with { read(), cancel() } like a stream reader
+ * (read() -> { value: Uint8Array, done }), or rejects: err.notHls when this channel has no usable HLS (fall back to .ts), err.status
+ * when the provider refused it.
+ * @param backlog  seconds of the provider's backlog to start with (0: the usual 2-3 segments from the live edge)
+ */
+async function open(url, { signal, backlog = 0, key = '', ua = '' } = {}) {
+  let media = null;   // the media playlist's address (after redirects and the master playlist)
+  const get = (u, ms) => fetch(u, { signal: AbortSignal.any([signal || new AbortController().signal, AbortSignal.timeout(ms)]), headers: { 'user-agent': ua }, redirect: 'follow' });
+
+  async function playlist() {
+    let u = media || url;
+    for (let hop = 0; hop < 4; hop++) {
+      const r = await get(u, 10000);
+      if (!r.ok) { r.body && r.body.cancel().catch(() => {}); throw Object.assign(new Error(`The provider answered ${r.status} for the playlist`), { status: r.status }); }
+      const text = await r.text();
+      const p = parse(text, r.url || u);
+      if (!p) throw Object.assign(new Error('Not an HLS playlist'), { notHls: true });
+      if (p.variants.length) { u = p.variants.sort((a, b) => b.bw - a.bw)[0].url; continue; }   // master playlist: the best variant
+      media = r.url || u;
+      return p;
+    }
+    throw Object.assign(new Error('Playlist redirects in a loop'), { notHls: true });
+  }
+
+  // first playlist: a refusal is retried like a .ts connect is (providers still count a just-closed connection for a moment)
+  let first;
+  for (let attempt = 0; ; attempt++) {
+    try { first = await playlist(); break; }
+    catch (e) {
+      if (e.notHls || !e.status || e.status === 404 || attempt >= 3 || (signal && signal.aborted)) throw e;
+      await sleep(1500 * (attempt + 1), signal);
+    }
+  }
+  if (first.map || first.encrypted) throw Object.assign(new Error(first.map ? 'fMP4 segments' : 'encrypted segments'), { notHls: true });
+  if (!first.segments.length && first.end) throw Object.assign(new Error('Empty playlist'), { notHls: true });
+
+  async function* segments() {
+    let p = first, last = null, playlistFails = 0, segFails = 0;
+    for (;;) {
+      let list = p.segments;
+      if (last == null && list.length) {
+        // where to start: `backlog` seconds back from the live edge (at least two target durations, like any HLS player)
+        let acc = 0, i = list.length;
+        const want = Math.max(backlog, p.target * 2);
+        while (i > 0 && acc < want) { i--; acc += list[i].dur || p.target; }
+        list = list.slice(i);
+        diag.log('hls.start', { key, segments: p.segments.length, startAt: i, behindLive: Math.round(acc), target: p.target });
+      } else if (last != null) {
+        if (list.length && list[0].seq > last + 1) diag.log('hls.behind', { key, skipped: list[0].seq - last - 1 });   // fell out of the provider's window
+        list = list.filter((s) => s.seq > last);
+      }
+      for (const s of list) {
+        if (signal && signal.aborted) return;
+        // each segment whole before it's handed on, so a retry never repeats half of one
+        let buf = null;
+        for (let a = 0; a < 3 && !buf; a++) {
+          try {
+            const r = await get(s.url, Math.max(15000, (s.dur || p.target) * 3000));
+            if (!r.ok) { r.body && r.body.cancel().catch(() => {}); throw new Error(`segment answered ${r.status}`); }
+            buf = new Uint8Array(await r.arrayBuffer());
+          } catch (e) {
+            if (signal && signal.aborted) return;
+            diag.log('hls.retry', { key, seq: s.seq, attempt: a + 1, error: String(e.message || e).slice(0, 80) });
+            await sleep(400 * (a + 1), signal);
+          }
+        }
+        last = s.seq;
+        if (!buf) { diag.log('hls.skip', { key, seq: s.seq }); if (++segFails >= 6) { diag.log('hls.gaveup', { key, why: 'segments' }); return; } continue; }
+        segFails = 0;
+        for (let o = 0; o < buf.length; o += 256 * 1024) yield buf.subarray(o, Math.min(buf.length, o + 256 * 1024));
+      }
+      if (p.end) return;
+      if (!list.length) await sleep(Math.max(1000, p.target * 500), signal);   // caught up with the live edge: wait for the next segment
+      if (signal && signal.aborted) return;
+      try { p = await playlist(); playlistFails = 0; }
+      catch (e) {
+        if (signal && signal.aborted) return;
+        if (++playlistFails > 8) { diag.log('hls.gaveup', { key, why: String(e.message || e).slice(0, 80) }); return; }
+        if (e.status) media = null;   // a token in the playlist address may have expired: start again from the channel's own address
+        diag.log('hls.playlist', { key, attempt: playlistFails, error: String(e.message || e).slice(0, 80) });
+        p = { ...p, segments: [], end: false };
+        await sleep(Math.min(5000, 700 * playlistFails), signal);
+      }
+    }
+  }
+
+  const it = segments();
+  return { read: () => it.next().then((r) => (r.done ? { done: true } : { done: false, value: r.value })), cancel: () => it.return().catch(() => {}) };
+}
+
+module.exports = { open, parse };

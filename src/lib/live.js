@@ -7,6 +7,8 @@ const health = require('./health');
 const diag = require('./diag');
 const gpuenc = require('./gpu');
 const chanquality = require('./chanquality');
+const { PROVIDER_UA } = require('./xtream');
+const hls = require('./hls');
 
 const probes = new Map();   // channel -> { at, info } so a channel we've seen before starts without waiting to inspect it
 const COPYABLE = new Set(['h264', 'vp9', 'av1']);
@@ -32,7 +34,7 @@ function ffmpegArgs(url, info, delayMs = 0, maxH = 1080, encoder = 'cpu') {
   const afilters = ['aresample=async=1000:first_pts=0', ...(d > 0 ? [`adelay=${d}:all=1`] : d < 0 ? [`atrim=start=${(-d / 1000).toFixed(3)}`, 'asetpts=PTS-STARTPTS'] : [])];
   const audio = info.audio === 'opus' && !d ? ['-c:a', 'copy'] : ['-c:a', 'libopus', '-b:a', '128k', '-ac', '2', '-strict', '-2', '-af', afilters.join(',')];
   const input = /^https?:/.test(url)
-    ? ['-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '4', '-rw_timeout', '15000000', '-user_agent', 'StreamSnap/0.1', '-i', url]
+    ? ['-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '4', '-rw_timeout', '15000000', '-user_agent', PROVIDER_UA, '-i', url]
     // the server feeds the stream in itself (url is 'pipe:0'). Up to 5 s / 5 MB to find each stream's set-up: a channel joined between
     // two keyframes has no picture parameters (SPS/PPS) or audio format yet, and with half a second ffmpeg gave up ("non-existing PPS",
     // "Error while filtering: Invalid argument") and the channel "didn't play". It stops looking as soon as it has them.
@@ -59,7 +61,20 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * that sends nothing is off air (reported within seconds), one that sends slowly is the provider's problem (and measured
  * as such), and the whole thing uses a single connection to the provider. Closing the response ends everything.
  */
-async function streamLive(res, url, key, delayMs = 0, maxH = 1080, { clientJoins = false } = {}) {
+// Which channels' HLS works: a channel whose playlist failed is fetched as .ts for a while, and after five channels fail with none
+// working this session, the provider is taken not to offer HLS at all (no point trying a playlist first every time).
+const hlsState = { bad: new Map(), worked: false, failedChannels: 0 };
+const hlsWorth = (key) => {
+  if (!hlsState.worked && hlsState.failedChannels >= 5) return false;
+  const b = hlsState.bad.get(String(key));
+  return !(b && Date.now() - b < 6 * 3600 * 1000);
+};
+
+/**
+ * @param opts.hlsUrl     the channel's .m3u8 address: tried first (see lib/hls.js), .ts (`url`) when it doesn't work
+ * @param opts.backlog    seconds of the provider's backlog to start with (HLS; the player's Live delay setting)
+ */
+async function streamLive(res, url, key, delayMs = 0, maxH = 1080, { clientJoins = false, hlsUrl = '', backlog = 0 } = {}) {
   failures.delete(key);
   const ac = new AbortController();
   let ff = null, over = false, gotData = false;
@@ -79,29 +94,55 @@ async function streamLive(res, url, key, delayMs = 0, maxH = 1080, { clientJoins
   const connect = async () => {
     const timer = setTimeout(() => { silent = true; ac.abort(); }, FIRST_BYTE_MS());
     try {
-      const r = await fetch(url, { signal: ac.signal, headers: { 'user-agent': 'StreamSnap/0.1' } });
+      const r = await fetch(url, { signal: ac.signal, headers: { 'user-agent': PROVIDER_UA } });
       clearTimeout(timer);
       return r;
     } catch (e) { clearTimeout(timer); throw e; }
   };
 
-  // Free the provider connection a quality check may be holding (one-connection plans), then connect. A refusal is tried twice more
-  // after a pause: providers often still count the previous channel's connection for a moment after it closes (fast channel flipping).
+  // Free the provider connection a quality check may be holding (one-connection plans), then connect: HLS first when the channel
+  // offers it, otherwise (or if its playlist doesn't work) the continuous .ts stream. A .ts refusal is tried three more times after a
+  // pause: providers often still count the previous channel's connection for a moment after it closes (fast channel flipping).
   chanquality.cancelChecks();
-  let resp;
   const tc = Date.now();
-  for (let attempt = 0; ; attempt++) {
-    try { resp = await connect(); diag.log('live.connect', { key, ms: Date.now() - tc, status: resp.status, attempt }); }
-    catch (e) { return silent ? fail(504, reasonFrom('')) : fail(502, over ? '' : reasonFrom(String(e.cause?.code || e.message))); }
-    if (resp.ok || attempt >= 3 || over || resp.status === 404) break;
-    resp.body && resp.body.cancel().catch(() => {});
-    await sleep(1500 * (attempt + 1));
-    if (over) return;
-  }
-  if (!resp.ok) return fail(502, reasonFrom(String(resp.status)));
+  let via = 'ts';
+  const openHls = async () => {
+    if (!hlsUrl || !hlsWorth(key)) return null;
+    try {
+      const r = await hls.open(hlsUrl, { signal: ac.signal, backlog, key, ua: PROVIDER_UA });
+      diag.log('live.connect', { key, ms: Date.now() - tc, via: 'hls' });
+      return r;
+    } catch (e) {
+      if (over) return null;
+      hlsState.bad.set(String(key), Date.now()); if (!hlsState.worked) hlsState.failedChannels++;
+      diag.log('hls.unavailable', { key, status: e.status || null, error: String(e.message || e).slice(0, 100) });
+      return null;
+    }
+  };
+  const openTs = async () => {
+    let resp;
+    for (let attempt = 0; ; attempt++) {
+      try { resp = await connect(); diag.log('live.connect', { key, ms: Date.now() - tc, status: resp.status, attempt, via: 'ts' }); }
+      catch (e) { fail(silent ? 504 : 502, silent ? reasonFrom('') : over ? '' : reasonFrom(String(e.cause?.code || e.message))); return null; }
+      if (resp.ok || attempt >= 3 || over || resp.status === 404) break;
+      resp.body && resp.body.cancel().catch(() => {});
+      await sleep(1500 * (attempt + 1));
+      if (over) return null;
+    }
+    if (!resp.ok) { fail(502, reasonFrom(String(resp.status))); return null; }
+    return resp.body.getReader();
+  };
+  const openSource = async () => {
+    const h = await openHls();
+    if (h) { via = 'hls'; return h; }
+    if (over) return null;
+    via = 'ts';
+    return openTs();
+  };
 
   // 1) read the opening bytes: enough to see what's inside, but never wait long on a slow provider
-  let reader = resp.body.getReader();
+  let reader = await openSource();
+  if (!reader || over) return;
   const head = []; let size = 0; const t0 = Date.now(); const cached = probes.get(key);
   const known = cached && Date.now() - cached.at < 10 * 60 * 1000;
   const readOne = async () => {
@@ -136,7 +177,8 @@ async function streamLive(res, url, key, delayMs = 0, maxH = 1080, { clientJoins
   const tf = Date.now();
   ff.stdout.once('data', (first) => {
     if (encoder === 'nvenc') gpuenc.worked();
-    diag.log('live.firstbyte', { key, ms: Date.now() - tf, sinceConnectMs: Date.now() - tc, mode: entry.mode, video: info.video || '', audio: info.audio || '' });
+    if (via === 'hls') { hlsState.worked = true; hlsState.bad.delete(String(key)); }
+    diag.log('live.firstbyte', { key, ms: Date.now() - tf, sinceConnectMs: Date.now() - tc, mode: entry.mode, via, video: info.video || '', audio: info.audio || '' });
     if (over) return;
     gotData = true; clearTimeout(deadline); chanquality.played(key);
     res.writeHead(200, { 'content-type': 'video/mp4', 'cache-control': 'no-store' });
@@ -172,7 +214,7 @@ async function streamLive(res, url, key, delayMs = 0, maxH = 1080, { clientJoins
           if (over || ++retries > 3) { if (!over) diag.log('live.gaveup', { key }); break; }
           diag.log('live.reconnect', { key, attempt: retries, error: !!r.error });
           await sleep(800 * retries);
-          try { resp = await connect(); if (!resp.ok) break; reader = resp.body.getReader(); } catch { break; }
+          try { reader = await openSource(); if (!reader) break; } catch { break; }
           continue;
         }
         retries = 0;
@@ -186,4 +228,4 @@ async function streamLive(res, url, key, delayMs = 0, maxH = 1080, { clientJoins
 
 const why = (key) => (failures.get(String(key)) || {}).reason || null;
 
-module.exports = { streamLive, ffmpegArgs, why };
+module.exports = { streamLive, ffmpegArgs, why, _hlsState: hlsState };

@@ -1,0 +1,98 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const http = require('http');
+const hls = require('../src/lib/hls');
+
+test('playlists are parsed: master (variants, best first by bandwidth), media (sequence, durations), unsupported kinds flagged', () => {
+  const master = hls.parse('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\nlow/index.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=5000000\nhigh/index.m3u8\n', 'http://p/live/1.m3u8');
+  assert.deepEqual(master.variants.map((v) => v.url), ['http://p/live/low/index.m3u8', 'http://p/live/high/index.m3u8']);
+  const media = hls.parse('#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:4.0,\na.ts\n#EXTINF:3.5,\nhttp://cdn/b.ts?tok=1\n', 'http://p/x/index.m3u8');
+  assert.deepEqual(media.segments, [{ seq: 100, url: 'http://p/x/a.ts', dur: 4 }, { seq: 101, url: 'http://cdn/b.ts?tok=1', dur: 3.5 }]);
+  assert.equal(media.target, 4);
+  assert.equal(hls.parse('<html>not found</html>', 'http://p/'), null);
+  assert.equal(hls.parse('#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:2,\na.m4s\n', 'http://p/').map, true);
+  assert.equal(hls.parse('#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="k"\n#EXTINF:2,\na.ts\n', 'http://p/').encrypted, true);
+});
+
+/** A small live provider: segment n's bytes are "S<n>|" repeated; the window moves on one segment per `tick` ms. */
+function provider({ flaky = () => false, window = 6, tick = 150, total = 40, master = false } = {}) {
+  const seen = { seg: [], playlists: 0 };
+  const t0 = Date.now();
+  const body = (n) => Buffer.from(`S${n}|`.repeat(200));
+  const srv = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://x');
+    if (u.pathname === '/live/u/p/1.m3u8') { res.writeHead(302, { location: master ? '/master.m3u8' : '/tok/index.m3u8' }); return res.end(); }
+    if (u.pathname === '/master.m3u8') { res.writeHead(200); return res.end('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=900000\n/low/index.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=6000000\n/tok/index.m3u8\n'); }
+    if (u.pathname === '/tok/index.m3u8') {
+      seen.playlists++;
+      const now = Math.min(total - 1, Math.floor((Date.now() - t0) / tick) + window - 1), first = Math.max(0, now - window + 1);
+      const segs = []; for (let n = first; n <= now; n++) segs.push(`#EXTINF:2.0,\nseg/${n}.ts`);
+      res.writeHead(200); return res.end(`#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:${first}\n${segs.join('\n')}\n${now === total - 1 ? '#EXT-X-ENDLIST\n' : ''}`);
+    }
+    const m = /^\/tok\/seg\/(\d+)\.ts$/.exec(u.pathname);
+    if (m) {
+      const n = +m[1]; seen.seg.push(n);
+      if (flaky(n, seen.seg.filter((x) => x === n).length)) { res.writeHead(503); return res.end(); }
+      res.writeHead(200); return res.end(body(n));
+    }
+    res.writeHead(404); res.end();
+  });
+  return new Promise((r) => srv.listen(0, '127.0.0.1', () => r({ srv, seen, body, url: `http://127.0.0.1:${srv.address().port}/live/u/p/1.m3u8` })));
+}
+async function drain(reader, max = 1e9) {
+  const parts = []; let size = 0;
+  for (;;) { const r = await reader.read(); if (r.done) break; parts.push(Buffer.from(r.value)); size += r.value.length; if (size >= max) break; }
+  return Buffer.concat(parts).toString();
+}
+const order = (text) => [...new Set(text.split('|').filter(Boolean))].map((s) => +s.slice(1));
+
+test('HLS: every segment once, in order, through a token redirect, following the live window to the end', async () => {
+  // (the mock moves a 2 s segment on every 150 ms, so its window holds 20 to stay realistic against the 1 s playlist reload)
+  const p = await provider({ window: 20, total: 60 });
+  try {
+    const r = await hls.open(p.url, { signal: new AbortController().signal });
+    const got = order(await drain(r));
+    assert.deepEqual(got, Array.from({ length: got.length }, (_, i) => got[0] + i), 'no segment skipped or repeated');
+    assert.equal(got[got.length - 1], 59, 'followed the window to the end');
+    assert.ok(got[0] >= 17 && got[0] <= 18, `started near the live edge (segment ${got[0]} of the first window 0-19)`);
+  } finally { p.srv.close(); }
+});
+
+test('HLS: a failed segment is fetched again and nothing is lost; one that keeps failing is skipped, not the channel', async () => {
+  const p = await provider({ flaky: (n, tries) => (n === 8 && tries === 1) || (n === 12 && tries <= 2) || n === 15, total: 20, window: 20 });
+  try {
+    const got = order(await drain(await hls.open(p.url, { signal: new AbortController().signal, backlog: 60 })));   // from the window's start
+    assert.ok(got.includes(8) && got.includes(12), 'segments that failed once or twice still arrive');
+    assert.ok(!got.includes(15) && got.includes(16) && got.includes(19), 'a segment that always fails is skipped, the rest carries on');
+    assert.equal(p.seen.seg.filter((n) => n === 15).length, 3, 'tried three times');
+  } finally { p.srv.close(); }
+});
+
+test('HLS: Live delay starts further back in the provider\'s window; the master playlist\'s best variant is used', async () => {
+  const p = await provider({ master: true, window: 10, tick: 400 });
+  try {
+    const r = await hls.open(p.url, { signal: new AbortController().signal, backlog: 14 });
+    const got = order(await drain(r, 3000));
+    assert.ok(got[0] <= 3, `started 7 segments (14 s) back: segment ${got[0]} of window 0-9`);
+  } finally { p.srv.close(); }
+});
+
+test('HLS: a channel without it is reported as such (the caller uses .ts), and stopping is immediate', async () => {
+  const srv = http.createServer((req, res) => { if (/2\.m3u8/.test(req.url)) { res.writeHead(200); return res.end('<html>no hls</html>'); } res.writeHead(404); res.end(); });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    await assert.rejects(hls.open(`${base}/live/u/p/1.m3u8`, { signal: new AbortController().signal }), (e) => e.status === 404);
+    await assert.rejects(hls.open(`${base}/live/u/p/2.m3u8`, { signal: new AbortController().signal }), (e) => e.notHls);
+  } finally { srv.close(); }
+  const p = await provider({ tick: 100000 });
+  try {
+    const ac = new AbortController();
+    const r = await hls.open(p.url, { signal: ac.signal });
+    await r.read();
+    const t = Date.now(); ac.abort();
+    let done = false; for (let i = 0; i < 50 && !done; i++) done = (await r.read()).done;
+    assert.ok(done && Date.now() - t < 2000, 'ends right away once stopped');
+  } finally { p.srv.close(); }
+});

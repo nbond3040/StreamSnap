@@ -35,7 +35,7 @@ class Xtream {
   async api(action, params = {}) {
     const qs = new URLSearchParams({ username: this.user, password: this.pass, ...(action ? { action } : {}), ...params });
     let res;
-    try { res = await fetch(`${this.base}/player_api.php?${qs}`, { headers: { 'user-agent': 'StreamSnap/0.1' }, signal: AbortSignal.timeout(25000) }); }
+    try { res = await fetch(`${this.base}/player_api.php?${qs}`, { headers: { 'user-agent': PROVIDER_UA }, signal: AbortSignal.timeout(25000) }); }
     catch (e) { throw new Error(`Couldn't reach the server (${e.name === 'TimeoutError' ? 'timed out' : (e.cause && e.cause.code) || e.message}).`); }
     if (res.status === 401 || res.status === 403) throw new Error('The server rejected the username or password.');
     if (!res.ok) throw new Error(`The server returned HTTP ${res.status}.`);
@@ -82,7 +82,8 @@ class Xtream {
     });
   }
 
-  liveUrl(id) { return `${this.base}/live/${encodeURIComponent(this.user)}/${encodeURIComponent(this.pass)}/${Number(id)}.ts`; }
+  /** A channel's stream: 'ts' (one continuous connection) or 'm3u8' (HLS: a playlist of few-second segments). */
+  liveUrl(id, ext = 'ts') { return `${this.base}/live/${encodeURIComponent(this.user)}/${encodeURIComponent(this.pass)}/${Number(id)}.${ext === 'm3u8' ? 'm3u8' : 'ts'}`; }
 }
 
 /** One client per credential set so the caches survive between requests. */
@@ -92,4 +93,8 @@ function clientFor(cfg) {
   return clients.get(key);
 }
 
-module.exports = { Xtream, clientFor, normalizeBase, decodeText };
+// How StreamSnap introduces itself to the IPTV provider: as VLC, the most common player. Some providers treat clients they don't
+// recognise worse (lower priority, stricter limits); nothing else about the requests changes.
+const PROVIDER_UA = 'VLC/3.0.21 LibVLC/3.0.21';
+
+module.exports = { Xtream, clientFor, normalizeBase, decodeText, PROVIDER_UA };
