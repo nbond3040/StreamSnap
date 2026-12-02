@@ -139,10 +139,17 @@ function LiveFeed(video, o) {
   // resume after running dry) with a few seconds in hand, so a provider hiccup or a reconnect is absorbed instead of shown.
   // `cushion` is Settings > Live delay: 8 s by default (one provider went quiet for 3-4 s every minute or so, which 4 s couldn't ride
   // out); 20 s for Extra stable, taken from the backlog the provider sends (or that the HLS playlist lists) when a channel opens.
-  const CUSHION = Math.max(3, Math.min(30, o.cushion || 8));
-  const BEHIND = Math.max(30, CUSHION + 10), MAX_LAG = Math.max(24, CUSHION * 2 + 8);
-  const HOLD_MAX_MS = CUSHION >= 15 ? 8000 : 3000, REFILL_MAX_MS = 8000;
-  const REFILL_TO = Math.min(CUSHION, 8);   // after running dry, resume once this much is back (the slow-down rebuilds the rest)
+  // A segmented (HLS) channel delivers in whole segments, a new one every few seconds (10-12 s at one provider): the cushion must hold
+  // at least two of them plus a little, or playback that caught up with the newest segment runs dry before the next is published.
+  let CUSHION, BEHIND, MAX_LAG, HOLD_MAX_MS, REFILL_TO;
+  const REFILL_MAX_MS = 8000;
+  function setCushion(c) {
+    CUSHION = Math.max(3, Math.min(40, c));
+    BEHIND = Math.max(30, CUSHION + 10); MAX_LAG = Math.max(24, CUSHION * 2 + 8);
+    HOLD_MAX_MS = CUSHION >= 15 ? 8000 : 3000;
+    REFILL_TO = Math.min(CUSHION, 8);   // after running dry, resume once this much is back (the slow-down rebuilds the rest)
+  }
+  setCushion(o.cushion || 8);
   let holding = true, holdSince = 0, holdMax = HOLD_MAX_MS, started = false, stuckAt = -1, stuckTicks = 0;
   const ms = new MediaSource();
   const objectUrl = URL.createObjectURL(ms);
@@ -175,6 +182,8 @@ function LiveFeed(video, o) {
       const err = new Error((body && body.error) || `The channel answered ${res.status}`); err.body = body; err.status = res.status;
       throw err;
     }
+    const seg = Number(res.headers.get('x-segment-seconds'));
+    if (seg > 0 && CUSHION < seg * 2 + 3) { dlog('live.cushion', { segment: seg, from: CUSHION, to: Math.ceil(seg * 2 + 3) }); setCushion(Math.ceil(seg * 2 + 3)); holdMax = HOLD_MAX_MS; }
     return res.body.getReader();
   }
 

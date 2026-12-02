@@ -204,15 +204,17 @@ http.createServer((req, res) => {
     if ((m = /^\/hlsr\/(\d+)\/(tok\d+)\/index\.m3u8$/.exec(u.pathname))) {
       const files = fs.readdirSync(hdir).filter((f) => f.endsWith('.ts')).sort();
       flaky.hlsStart = flaky.hlsStart || {}; flaky.hlsStart[m[1]] = flaky.hlsStart[m[1]] || Date.now();
-      const now = Math.floor((Date.now() - flaky.hlsStart[m[1]]) / 2000) + 6;   // the newest segment; six of backlog from the start
-      const first = Math.max(0, now - 8);
-      const segs = []; for (let q = first; q <= now && q < files.length; q++) segs.push(`#EXTINF:2.000,\nseg/${q}.ts`);
+      const SEG = Number(process.env.MOCK_HLS_SEG || 2);   // the length the segments were cut to (real providers: often ~10 s)
+      const now = Math.floor((Date.now() - flaky.hlsStart[m[1]]) / (SEG * 1000)) + Math.ceil(12 / SEG);   // the newest segment; ~12 s of backlog
+      const first = Math.max(0, now - Math.ceil(16 / SEG));
+      const segs = []; for (let q = first; q <= now && q < files.length; q++) segs.push(`#EXTINF:${SEG}.0101,\nseg/${q}.ts`);   // fractional, like real providers
       res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' });
-      return res.end(`#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:${first}\n${segs.join('\n')}\n${now >= files.length - 1 ? '#EXT-X-ENDLIST\n' : ''}`);
+      return res.end(`#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:${SEG + 1}\n#EXT-X-MEDIA-SEQUENCE:${first}\n${segs.join('\n')}\n${now >= files.length - 1 ? '#EXT-X-ENDLIST\n' : ''}`);
     }
     if ((m = /^\/hlsr\/(\d+)\/tok\d+\/seg\/(\d+)\.ts$/.exec(u.pathname))) {
       const files = fs.readdirSync(hdir).filter((f) => f.endsWith('.ts')).sort();
       const f = files[+m[2]]; if (!f) { res.writeHead(404); return res.end(); }
+      if (m[1] === '112') { res.writeHead(500); return res.end(); }   // a channel whose HLS segments never work (its .ts does)
       flaky.seg = (flaky.seg || 0) + 1;
       if (process.env.MOCK_HLS_FLAKY && flaky.seg % 4 === 0) { res.writeHead(503); return res.end(); }   // every 4th request fails once
       res.writeHead(200, { 'content-type': 'video/mp2t' }); return fs.createReadStream(path.join(hdir, f)).pipe(res);

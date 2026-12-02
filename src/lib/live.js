@@ -77,12 +77,15 @@ const hlsWorth = (key) => {
 async function streamLive(res, url, key, delayMs = 0, maxH = 1080, { clientJoins = false, hlsUrl = '', backlog = 0 } = {}) {
   failures.delete(key);
   const ac = new AbortController();
-  let ff = null, over = false, gotData = false;
+  let ff = null, over = false, gotData = false, via = 'ts';
   const entry = health.track(`live:${key}`, { kind: 'live', mode: 'copy' });
   const errText = () => entry.errors;
   const fail = (code, reason, extra = {}) => {
     if (over) return; over = true;
     if (!gotData) chanquality.failed(key, reason);   // the game card stops suggesting it first for a while
+    // nothing came through over HLS: the next try of this channel (the player retries by itself) uses the continuous stream, so a
+    // problem with a provider's HLS can only ever cost a slower start, never the channel
+    if (!gotData && via === 'hls') { hlsState.bad.set(String(key), Date.now()); diag.log('hls.fellback', { key, reason: String(reason || '').slice(0, 100) }); }
     diag.log('live.fail', { key, code, reason: String(reason || '').slice(0, 160) });
     failures.set(key, { reason, at: Date.now(), ...extra });
     ac.abort(); if (ff) ff.kill('SIGKILL'); health.untrack(entry);
@@ -105,7 +108,6 @@ async function streamLive(res, url, key, delayMs = 0, maxH = 1080, { clientJoins
   // pause: providers often still count the previous channel's connection for a moment after it closes (fast channel flipping).
   chanquality.cancelChecks();
   const tc = Date.now();
-  let via = 'ts';
   const openHls = async () => {
     if (!hlsUrl || !hlsWorth(key)) return null;
     try {
@@ -181,7 +183,7 @@ async function streamLive(res, url, key, delayMs = 0, maxH = 1080, { clientJoins
     diag.log('live.firstbyte', { key, ms: Date.now() - tf, sinceConnectMs: Date.now() - tc, mode: entry.mode, via, video: info.video || '', audio: info.audio || '' });
     if (over) return;
     gotData = true; clearTimeout(deadline); chanquality.played(key);
-    res.writeHead(200, { 'content-type': 'video/mp4', 'cache-control': 'no-store' });
+    res.writeHead(200, { 'content-type': 'video/mp4', 'cache-control': 'no-store', 'x-segment-seconds': via === 'hls' && reader.target ? String(reader.target) : '' });
     res.write(first); ff.stdout.pipe(res);
   });
   ff.on('close', () => {

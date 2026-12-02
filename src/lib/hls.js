@@ -42,12 +42,13 @@ function parse(text, base) {
  */
 async function open(url, { signal, backlog = 0, key = '', ua = '' } = {}) {
   let media = null;   // the media playlist's address (after redirects and the master playlist)
-  const get = (u, ms) => fetch(u, { signal: AbortSignal.any([signal || new AbortController().signal, AbortSignal.timeout(ms)]), headers: { 'user-agent': ua }, redirect: 'follow' });
+  // (whole milliseconds: segment lengths are fractional, like 10.0101 s, and a fractional timeout threw for every segment)
+  const get = (u, ms) => fetch(u, { signal: AbortSignal.any([signal || new AbortController().signal, AbortSignal.timeout(Math.ceil(ms))]), headers: { 'user-agent': ua }, redirect: 'follow' });
 
   async function playlist() {
     let u = media || url;
     for (let hop = 0; hop < 4; hop++) {
-      const r = await get(u, 10000);
+      const r = await get(u, 6000);
       if (!r.ok) { r.body && r.body.cancel().catch(() => {}); throw Object.assign(new Error(`The provider answered ${r.status} for the playlist`), { status: r.status }); }
       const text = await r.text();
       const p = parse(text, r.url || u);
@@ -99,6 +100,7 @@ async function open(url, { signal, backlog = 0, key = '', ua = '' } = {}) {
             if (signal && signal.aborted) return;
             diag.log('hls.retry', { key, seq: s.seq, attempt: a + 1, error: String(e.message || e).slice(0, 80) });
             await sleep(400 * (a + 1), signal);
+            if (/out of range|must be an integer|is not a function|undefined/i.test(String(e.message))) throw e;   // a bug here, not the provider: don't hide it as a skip
           }
         }
         last = s.seq;
@@ -122,7 +124,8 @@ async function open(url, { signal, backlog = 0, key = '', ua = '' } = {}) {
   }
 
   const it = segments();
-  return { read: () => it.next().then((r) => (r.done ? { done: true } : { done: false, value: r.value })), cancel: () => it.return().catch(() => {}) };
+  // `target`: the provider's segment length; the player keeps at least two of them ready (a new one only appears every `target` s)
+  return { target: first.target, read: () => it.next().then((r) => (r.done ? { done: true } : { done: false, value: r.value })), cancel: () => it.return().catch(() => {}) };
 }
 
 module.exports = { open, parse };

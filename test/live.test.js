@@ -68,6 +68,13 @@ test('Live TV end to end against a mock Xtream server', { skip: !haveFfmpeg && '
   { let n = 0; for await (const c of viaHls.body) { n += c.length; if (n > 100000) break; } }
   assert.equal(require('../src/lib/live')._hlsState.worked, true, 'played over HLS');
 
+  // a channel whose HLS segments never come: that try fails, and the next one (the player retries by itself) uses the .ts stream
+  const badHls = await fetch(base + '/api/live/stream/112');
+  assert.notEqual(badHls.status, 200); await badHls.text();
+  const viaTs = await fetch(base + '/api/live/stream/112');
+  assert.equal(viaTs.status, 200, 'the retry played, over the continuous stream');
+  await viaTs.body.cancel();
+
   // a channel that isn't live fails with a clear message instead of buffering forever
   const gone = await fetch(base + '/api/live/stream/116');
   assert.equal(gone.status, 502); assert.match((await gone.json()).error, /isn't available/);

@@ -16,7 +16,7 @@ test('playlists are parsed: master (variants, best first by bandwidth), media (s
 });
 
 /** A small live provider: segment n's bytes are "S<n>|" repeated; the window moves on one segment per `tick` ms. */
-function provider({ flaky = () => false, window = 6, tick = 150, total = 40, master = false } = {}) {
+function provider({ flaky = () => false, window = 6, tick = 150, total = 40, master = false, extinf = '2.0', target = 2 } = {}) {
   const seen = { seg: [], playlists: 0 };
   const t0 = Date.now();
   const body = (n) => Buffer.from(`S${n}|`.repeat(200));
@@ -27,8 +27,8 @@ function provider({ flaky = () => false, window = 6, tick = 150, total = 40, mas
     if (u.pathname === '/tok/index.m3u8') {
       seen.playlists++;
       const now = Math.min(total - 1, Math.floor((Date.now() - t0) / tick) + window - 1), first = Math.max(0, now - window + 1);
-      const segs = []; for (let n = first; n <= now; n++) segs.push(`#EXTINF:2.0,\nseg/${n}.ts`);
-      res.writeHead(200); return res.end(`#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:${first}\n${segs.join('\n')}\n${now === total - 1 ? '#EXT-X-ENDLIST\n' : ''}`);
+      const segs = []; for (let n = first; n <= now; n++) segs.push(`#EXTINF:${extinf},\nseg/${n}.ts`);
+      res.writeHead(200); return res.end(`#EXTM3U\n#EXT-X-TARGETDURATION:${target}\n#EXT-X-MEDIA-SEQUENCE:${first}\n${segs.join('\n')}\n${now === total - 1 ? '#EXT-X-ENDLIST\n' : ''}`);
     }
     const m = /^\/tok\/seg\/(\d+)\.ts$/.exec(u.pathname);
     if (m) {
@@ -94,5 +94,16 @@ test('HLS: a channel without it is reported as such (the caller uses .ts), and s
     const t = Date.now(); ac.abort();
     let done = false; for (let i = 0; i < 50 && !done; i++) done = (await r.read()).done;
     assert.ok(done && Date.now() - t < 2000, 'ends right away once stopped');
+  } finally { p.srv.close(); }
+});
+
+test('HLS: real provider numbers: ~10.01 s segments (fractional lengths once made every download fail) and the segment length reported', async () => {
+  const p = await provider({ extinf: '10.0101', target: 11, window: 20, total: 24 });
+  try {
+    const r = await hls.open(p.url, { signal: new AbortController().signal });
+    assert.equal(r.target, 11, 'the player is told the segment length (it keeps two ready)');
+    const got = order(await drain(r));
+    assert.ok(got.length >= 3, `segments arrived: ${got.join(',')}`);
+    assert.deepEqual(got, Array.from({ length: got.length }, (_, i) => got[0] + i));
   } finally { p.srv.close(); }
 });
