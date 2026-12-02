@@ -645,7 +645,8 @@ body.has-backdrop::before { content:''; position:fixed; inset:-60px; z-index:-1;
 body.has-backdrop::after { content:''; position:fixed; inset:0; z-index:-1; pointer-events:none; background:linear-gradient(180deg, transparent 0%, var(--bg) 85%); }
 /* cast cards */
 .cast { margin-top:28px; }
-.cast-row { display:flex; gap:14px; overflow-x:auto; padding-bottom:8px; scrollbar-width:thin; }
+.cast-row { gap:14px; }
+.cast-row .cast-card { scroll-snap-align:start; }
 .cast-card { flex:none; width:112px; display:flex; flex-direction:column; align-items:center; gap:6px; text-align:center; text-decoration:none; color:var(--fg); }
 .cast-card img, .cast-ph { width:92px; height:92px; border-radius:50%; object-fit:cover; background:var(--s2); box-shadow:0 6px 18px #0006; transition:transform .15s; }
 .cast-ph { display:grid; place-items:center; font-weight:800; font-size:26px; color:#fff; background:linear-gradient(135deg, hsl(var(--h) 55% 42%), hsl(calc(var(--h) + 40) 60% 30%)); }

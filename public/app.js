@@ -549,7 +549,7 @@ function castCards(meta, id) {
   const cardFor = (c) => h('a', { class: 'cast-card', href: '#/person/' + encodeURIComponent(c.name) + '/' + from, title: `More from ${c.name}` },
     c.photo ? h('img', { src: c.photo, alt: '', loading: 'lazy' }) : h('span', { class: 'cast-ph', style: `--h:${hue(c.name)}` }, initials(c.name)),
     h('b', {}, c.name), c.character && h('small', {}, c.character));
-  const row = h('div', { class: 'cast-row' }, names.map((n) => cardFor({ name: n })));
+  const row = h('div', { class: 'scroller cast-row' }, names.map((n) => cardFor({ name: n })));   // a row like the others: same scrollbar, wheel scrolls it
   if (/^tt\d+$/.test(from)) api('/cast?id=' + from).then((list) => { if (list.length) row.replaceChildren(...list.slice(0, 15).map(cardFor)); }).catch(() => {});
   return h('section', { class: 'cast' }, h('h2', { class: 'sec' }, 'Cast'), row);
 }
@@ -950,7 +950,7 @@ view.addEventListener('wheel', (e) => {
   if (Math.abs(e.deltaY) < Math.abs(e.deltaX)) return;                   // a sideways trackpad swipe scrolls the row by itself
   e.preventDefault();
   const px = e.deltaMode === 1 ? e.deltaY * 40 : e.deltaMode === 2 ? e.deltaY * row.clientWidth : e.deltaY;
-  const first = row.querySelector('.card, .skel');
+  const first = row.querySelector('.card, .skel, .cast-card');
   const step = first ? first.getBoundingClientRect().width + (parseFloat(getComputedStyle(row).columnGap) || 16) : 200;
   const st = wheelState.get(row) || { acc: 0, target: null, timer: null };
   st.acc += px;
