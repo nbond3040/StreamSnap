@@ -199,12 +199,80 @@ async function discover(type) {
   show();
 }
 
+// ---------- one search for everything: movies, shows, anime, live channels, NBA teams ----------
+let liveIndex = null;   // { at, channels }: the provider's channel list, kept for a few minutes for searching
+async function liveChannels() {
+  if (liveIndex && Date.now() - liveIndex.at < 10 * 60 * 1000) return liveIndex.channels;
+  const d = await api('/live/browse');
+  liveIndex = { at: Date.now(), channels: d.configured ? d.channels : [], favorites: new Set(d.favorites || []) };
+  return liveIndex.channels;
+}
+const norm = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '');
+/** Every word of the search somewhere in the name; names that start with it first, then favourites, then shortest. */
+function matchByWords(list, q, nameOf, limit) {
+  const words = norm(q).split(/[^a-z0-9+]+/).filter(Boolean);
+  if (!words.length) return [];
+  const nq = norm(q).trim();
+  return list.map((x) => ({ x, n: norm(nameOf(x)) })).filter((o) => words.every((w) => o.n.includes(w)))
+    .sort((a, b) => (b.n.startsWith(nq) - a.n.startsWith(nq)) || ((liveIndex && liveIndex.favorites.has(b.x.id)) - (liveIndex && liveIndex.favorites.has(a.x.id))) || a.n.length - b.n.length)
+    .slice(0, limit).map((o) => o.x);
+}
+/** NBA teams the search names: by nickname, city or abbreviation ("warriors", "golden state", "gsw"). */
+const TEAM_ALT = { gs: ['gsw'], ny: ['nyk'], sa: ['sas'], no: ['nop', 'nola'], utah: ['uta'], wsh: ['was'], bkn: ['brk'], phx: ['pho'] };
+function matchTeams(teams, q) {
+  const nq = norm(q).trim();
+  if (nq.length < 2) return [];
+  return teams.filter((t) => {
+    const ab = norm(t.abbr);
+    if (nq === ab || (TEAM_ALT[ab] || []).includes(nq)) return true;
+    if (nq.length < 3) return false;
+    return [t.name, t.short, t.location].map(norm).some((n) => n.startsWith(nq) || n.split(' ').some((w) => w.startsWith(nq)) || (nq.includes(' ') && n.includes(nq)));
+  });
+}
+
 async function searchView(q) {
-  view.replaceChildren(...section(`Results for “${q}”`, skeletons()));
-  const results = await Promise.allSettled([api(`/catalog?type=movie&q=${encodeURIComponent(q)}`), api(`/catalog?type=series&q=${encodeURIComponent(q)}`)]);
-  const part = (title, r, noun) => section(title, r.error ? retryBox(r.error, () => searchView(q))
-    : r.value.length ? h('div', { class: 'grid' }, r.value.map((x) => card(x))) : h('div', { class: 'empty' }, `No ${noun} found.`));
-  view.replaceChildren(...part(`Movies for “${q}”`, settled(results, 0), 'movies'), ...part('Series', settled(results, 1), 'series'));
+  const box = (cls) => h('div', { class: cls });
+  const teamsBox = box('srch-teams'), liveBox = box('srch-live'), movieBox = box(''), seriesBox = box(''), animeBox = box('');
+  view.replaceChildren(h('h1', { class: 'srch-h' }, 'Results for ', h('span', {}, `“${q}”`)), teamsBox, liveBox, movieBox, seriesBox, animeBox);
+  movieBox.replaceChildren(...section('Movies', skeletons()));
+  const grid = (items) => h('div', { class: 'grid' }, items.map((x) => card(x)));
+  let found = 0;
+  const done = () => { if (!found && !view.querySelector('.srch-none')) view.append(h('div', { class: 'empty srch-none' }, `Nothing found for “${q}”.`)); };
+
+  const jobs = [
+    api(`/catalog?type=movie&q=${encodeURIComponent(q)}`).then((r) => { movieBox.replaceChildren(...(r.length ? section('Movies', grid(r)) : [])); found += r.length; }, (e) => movieBox.replaceChildren(...section('Movies', retryBox(e, () => searchView(q))))),
+    api(`/catalog?type=series&q=${encodeURIComponent(q)}`).then((r) => { seriesBox.replaceChildren(...(r.length ? section('Shows', grid(r)) : [])); found += r.length; }, () => {}),
+    api(`/anime/catalog?kind=trending&genre=&q=${encodeURIComponent(q)}&skip=0`).then((r) => { if (r.length) { animeBox.replaceChildren(...section('Anime', grid(r))); Anime.badges(animeBox); found += r.length; } }, () => {}),
+    liveChannels().then((all) => {
+      const hits = matchByWords(all, q, (c) => c.name, 12);
+      if (!hits.length) return;
+      found += hits.length;
+      const more = matchByWords(all, q, (c) => c.name, 1000).length - hits.length;
+      liveBox.replaceChildren(h('h2', { class: 'sec' }, 'Live TV', more > 0 && h('span', { class: 'count' }, `+${more} more`)),
+        h('div', { class: 'srch-chans' }, hits.map((c) => h('button', { class: 'srch-chan', title: `Watch ${c.name}`, onclick: () => Live.watchChannel(c) },
+          c.logo ? h('img', { src: c.logo, alt: '', loading: 'lazy' }) : h('span', { class: 'srch-num' }, c.num),
+          h('span', {}, h('b', {}, c.name.replace(/^\s*[A-Za-z0-9+]{1,5}\s*\|\s*/, '')), h('small', {}, `Channel ${c.num}`)),
+          liveIndex.favorites.has(c.id) && h('i', { class: 'srch-fav' }, '★')))));
+    }, () => {}),
+    api('/nba/teams').then(async (teams) => {
+      const hits = matchTeams(teams, q);
+      if (!hits.length) return;
+      found += hits.length;
+      const d0 = new Date(); d0.setHours(0, 0, 0, 0); const d1 = new Date(d0); d1.setDate(d0.getDate() + 1);
+      const today = await api(`/nba/today?from=${+d0}&to=${+d1}`).then((r) => r.games, () => []);
+      teamsBox.replaceChildren(h('h2', { class: 'sec' }, 'NBA'), h('div', { class: 'srch-teamrow' }, hits.map((t) => {
+        const g = today.find((x) => x.home.id === t.id || x.away.id === t.id);
+        const vs = g && (g.home.id === t.id ? `vs ${g.away.nick || g.away.abbr}` : `@ ${g.home.nick || g.home.abbr}`);
+        const when = g && (g.state === 'live' ? `Live now ${vs}` : g.state === 'final' ? `Final ${vs}` : `${new Date(g.start).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} ${vs}`);
+        return h('div', { class: 'srch-team', style: `--c:${t.color || '#555'}` },
+          h('a', { href: `#/nba/team/${t.id}`, class: 'srch-team-main' }, t.logo ? h('img', { src: t.logo, alt: '' }) : h('span', { class: 'nba-abbr' }, t.abbr),
+            h('span', {}, h('b', {}, t.name), h('small', {}, t.wins != null ? `${t.wins}-${t.losses}` : 'Team page'))),
+          g && h('button', { class: 'btn sm' + (g.state === 'live' ? '' : ' ghost'), onclick: () => (g.state === 'final' ? NBAView.openBox(g) : NBAView.openGame(g)) }, g.state === 'final' ? `${when} · Box score` : `${when} · Where to watch`));
+      })));
+    }, () => {}),
+  ];
+  await Promise.allSettled(jobs);
+  done();
 }
 
 async function libraryView() {
@@ -356,9 +424,17 @@ function renderStreams(box, ctx, cfg) {
     return;
   }
   const withAlt = (res, alt) => ({ ...ctx, picks: ctx.picks.map((p) => (p.resolution === res ? { ...p, stream: alt } : p)) });
-  box.replaceChildren(h('div', { class: 'panel' },
-    h('h3', {}, 'Auto-selected streams', h('span', { class: 'subtle' }, 'best per resolution')),
+  // One stream is picked (the one Play starts); everything else waits behind "Choose a different stream", closed by default.
+  const best = ctx.picks.find((p) => p.resolution === bestPick(ctx, cfg.preferredResolution)) || ctx.picks[0];
+  const b = best.stream, options = ctx.picks.reduce((n, p) => n + 1 + p.alternatives.length, 0);
+  const about = [b.source && b.source.toUpperCase(), b.codec && b.codec.toUpperCase(), b.hdr && 'HDR', fmtSize(b.size), ctx.languageFallback && (b.audioLangs || []).length ? (b.audioLangs || []).join('/').toUpperCase() : ''].filter(Boolean).join(' · ');
+  box.replaceChildren(h('div', { class: 'panel auto-panel' },
     ctx.languageFallback && h('div', { class: 'notice warn' }, `No ${ctx.language} streams were found for this title, so every available stream is shown. Check each one's audio language.`),
+    h('div', { class: 'auto-pick' },
+      h('div', { class: 'q r' + best.resolution }, resLabel(best.resolution)),
+      h('div', { class: 'auto-what' }, h('b', {}, 'Picked for you'), h('small', {}, about || 'Best match for your settings')),
+      dlButton(ctx, b)),
+    h('details', { class: 'alts streams-more' }, h('summary', {}, `Choose a different stream · ${options} available`),
     h('div', { class: 'picks' }, ctx.picks.map((p) => h('div', { class: 'pick' },
       h('div', { class: 'q r' + p.resolution }, resLabel(p.resolution)),
       h('div', { class: 'fn' }, p.stream.filename), streamChips(p.stream, ctx.languageFallback),
@@ -366,7 +442,7 @@ function renderStreams(box, ctx, cfg) {
       p.alternatives.length > 0 && h('details', { class: 'alts' }, h('summary', {}, `${p.alternatives.length} other options`),
         p.alternatives.map((a) => h('div', { class: 'alt' }, h('span', {}, `${fmtSize(a.size)} · ${a.source || '?'} ${a.codec} · 👤${a.seeders}`),
           h('span', { class: 'row' }, h('button', { class: 'btn ghost sm', onclick: () => Player.open(withAlt(p.resolution, a), p.resolution) }, 'Play'), dlButton(ctx, a)))))))),
-    h('p', { class: 'subtle', style: 'margin:12px 0 0' }, note)));
+    h('p', { class: 'subtle', style: 'margin:12px 0 0' }, note))));
 }
 
 /** Regular episodes (specials only if there is nothing else), sorted, with watched flags. */
