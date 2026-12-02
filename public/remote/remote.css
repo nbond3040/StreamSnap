@@ -6,6 +6,7 @@
   color-scheme: dark;
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+svg { width: 22px; height: 22px; flex: none; fill: currentColor; }   /* icons stay icon-sized unless a rule says otherwise */
 html, body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.4 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; }
 body { min-height: 100dvh; overscroll-behavior-y: contain; background: radial-gradient(120% 60% at 50% -10%, #2a1f55 0%, var(--bg) 60%) fixed; }
 button { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; touch-action: manipulation; }
@@ -104,6 +105,7 @@ input[type=range]::-moz-range-thumb { width: 24px; height: 24px; border-radius: 
 .sheet-head { display: flex; gap: 14px; align-items: flex-start; }
 .sheet-head img { width: 90px; aspect-ratio: 2 / 3; object-fit: cover; border-radius: 10px; background: var(--s2); flex: none; }
 .sheet-head h3 { margin: 2px 0 4px; font-size: 19px; } .sheet-head p { margin: 6px 0 0; font-size: 13px; color: var(--fg2); display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.big svg { width: 20px; height: 20px; flex: none; }
 .big { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; padding: 15px; margin-top: 16px; border-radius: 14px; background: var(--accent); color: #fff; font-weight: 700; font-size: 16px; }
 .big.ghost { background: var(--s2); color: var(--fg); }
 .sheet-card select { width: 100%; margin: 16px 0 8px; padding: 12px; border-radius: 12px; background: var(--s2); color: var(--fg); border: 1px solid var(--line); font: inherit; }
