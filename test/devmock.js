@@ -12,6 +12,27 @@ const flaky = {};
 const BIG = Number(process.env.MOCK_CHANNELS || 0), BIGCATS = Number(process.env.MOCK_CATS || 400);
 // MOCK_ART: generated artwork (a gradient with the title) so pages can be looked at; without it, no images, as before
 const art = (kind, n) => (process.env.MOCK_ART ? `${self}/art/${kind}/${encodeURIComponent(n)}.svg` : '');
+// MOCK_EPG=rich: a varied, made-up schedule per channel (shows of different lengths on half-hour boundaries), so a guide grid looks real
+const EPG_SHOWS = {
+  news: [['Morning Briefing', 60], ['Headlines at the Hour', 30], ['Market Watch', 30], ['World Report', 60], ['Weather Watch', 30], ['Evening News', 60], ['Debate Night', 90]],
+  sports: [['Basketball: Warriors at Rockets', 150], ['Pre-Game Live', 30], ['Football Highlights', 60], ['Tennis: Final Round', 120], ['The Sports Desk', 60], ['Hockey Tonight', 150], ['Golf Classic', 90]],
+  movies: [['The Long Road Home', 120], ['Midnight Harbor', 105], ['Star Run', 120], ['A Quiet Summer', 90], ['Heist Season', 135], ['Coming Attractions', 30]],
+  kids: [['Cartoon Corner', 30], ['Puzzle Pals', 30], ['Little Explorers', 30], ['Science Squad', 30], ['Story Time', 30]],
+  nature: [['Deep Sea', 60], ['Wild Plains', 60], ['Birds of the North', 30], ['Volcano Hunters', 60]],
+  music: [['Top 20 Countdown', 60], ['Live Sessions', 90], ['Throwback Hits', 60], ['Acoustic Hour', 60]],
+};
+const EPG_THEME = { 101: 'news', 102: 'news', 107: 'news', 103: 'sports', 104: 'sports', 108: 'sports', 120: 'sports', 121: 'sports', 122: 'sports', 123: 'sports', 105: 'movies', 106: 'movies', 109: 'movies', 110: 'kids', 111: 'nature', 112: 'music' };
+function richEpg(id, limit) {
+  const shows = EPG_SHOWS[EPG_THEME[id] || 'news'], slot = 1800, now = Math.floor(Date.now() / 1000);
+  let i = id * 7, t = Math.floor(now / slot) * slot - slot * (1 + (id % 3));   // something already on air, started a while ago
+  const out = [];
+  while (out.length < limit) {
+    const [title, min] = shows[i++ % shows.length], end = t + min * 60;
+    if (end > now) out.push([t, end, title, `${title}: a short description of this programme, like a real listing.`]);
+    t = end;
+  }
+  return out;
+}
 const posters = (n) => ({ poster: art('poster', n), background: art('bg', n), description: `Mock description for ${n}. A longer line of text so the banner has something to show across two or three lines, like a real synopsis would.`, imdbRating: '8.1', releaseInfo: '2024', genres: ['Drama'] });
 const movie = { id: 'tt0000001', imdb_id: 'tt0000001', type: 'movie', name: 'Mock Movie', cast: ['Jane Actor', 'Sam Support'], director: ['Dan Director'], writer: ['Wes Writer'], ...posters('movie'), genres: ['Action', 'Drama'], runtime: '30 s' };
 const videos = [];
@@ -116,6 +137,7 @@ http.createServer((req, res) => {
     }
     if (act === 'get_short_epg') {
       const b64 = (t) => Buffer.from(t).toString('base64'), now = Math.floor(Date.now() / 1000), id = q.get('stream_id');
+      if (process.env.MOCK_EPG === 'rich') return json({ epg_listings: richEpg(+id, +q.get('limit') || 4).map(([a2, z, t, d]) => ({ title: b64(t), description: b64(d), start_timestamp: String(a2), stop_timestamp: String(z) })) });
       return json({ epg_listings: [[-1200, 2400, 'Morning Show'], [2400, 6000, 'Evening News'], [6000, 9600, 'Late Movie']].map(([a, z, t]) => ({ title: b64(`${t} ${id}`), description: b64(`About ${t}.`), start_timestamp: String(now + a), stop_timestamp: String(now + z) })) });
     }
   }

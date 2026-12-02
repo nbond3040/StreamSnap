@@ -12,12 +12,13 @@ const Live = (() => {
   const nextOf = (list, t = Date.now()) => (list || []).find((p) => p.start > t);
   const initials = (n) => n.replace(/[^\p{L}\p{N} ]/gu, '').split(' ').filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase() || 'TV';
 
-  async function fetchEpg(ids) {
-    const need = ids.filter((id) => !epg.has(id) || Date.now() - epg.get(id).at > 3 * 60 * 1000);
+  /** Programme info for these channels; `limit` listings each (the guide grid asks for more, to fill hours ahead). */
+  async function fetchEpg(ids, limit = 4) {
+    const need = ids.filter((id) => { const e = epg.get(id); return !e || e.limit < limit || Date.now() - e.at > 3 * 60 * 1000; });
     for (let i = 0; i < need.length; i += 30) {
       try {
-        const out = await api('/live/epg?ids=' + need.slice(i, i + 30).join(','));
-        for (const [id, list] of Object.entries(out)) epg.set(Number(id), { at: Date.now(), list });
+        const out = await api(`/live/epg?limit=${limit}&ids=` + need.slice(i, i + 30).join(','));
+        for (const [id, list] of Object.entries(out)) epg.set(Number(id), { at: Date.now(), list, limit });
       } catch { /* the list still works without programme info */ }
     }
   }
@@ -175,13 +176,17 @@ const Live = (() => {
   }
 
   // --- the channel list (shared) ---
+  let mode = recall('ss.liveView', 'list');   // 'list' (channel by channel) or 'guide' (a timeline grid)
+  const modeSwitch = () => h('div', { class: 'seg lv-mode' }, [['list', 'List'], ['guide', 'Guide']].map(([v, label]) =>
+    h('button', { class: mode === v ? 'on' : '', onclick: () => { if (mode !== v) { mode = v; store('ss.liveView', v); fillList(); } } }, label)));
   function fillList() {
     rowsObs && rowsObs.disconnect();
     const s = state.sel;
     if (cfg.liveLayout === 'drilldown' && !state.q.trim() && (s.type === 'home' || (s.type === 'region' && !s.list))) { listBox.replaceChildren(tiles()); return; }
     const rows = pool();
+    if (mode === 'guide') return guideGrid(rows);
     const body = h('div', { class: 'rows' });
-    listBox.replaceChildren(h('div', { class: 'live-head' }, h('h2', {}, title()), h('span', { class: 'count' }, n(rows.length))),
+    listBox.replaceChildren(h('div', { class: 'live-head' }, h('h2', {}, title()), h('span', { class: 'count' }, n(rows.length)), modeSwitch()),
       h('div', { class: 'live-cols' }, h('span', { class: 'c-ch' }, 'Channel'), h('span', { class: 'c-now' }, 'On now'), h('span', { class: 'c-next' }, 'Up next')), body);
     if (!rows.length) { body.append(h('div', { class: 'empty' }, state.q.trim() ? 'No channels match your search.' : s.type === 'fav' ? 'No favorites yet. Tap ☆ on a channel to add it.' : 'No channels here.')); return; }
     const playable = rows.filter((c) => !isSep(c.name));
@@ -206,6 +211,81 @@ const Live = (() => {
       if (shown < rows.length) { body.append(sentinel); rowsObs.observe(sentinel); }
     }
     more();
+  }
+
+  // --- the guide grid: channels down the side, time across the top, each programme a block as long as it runs ---
+  const SLOT = 30 * 60000, HOURS = 6;
+  function guideGrid(rows) {
+    const playable = rows.filter((c) => !isSep(c.name));
+    const ppm = 5.2 * (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--ls')) || 1);   // pixels per minute
+    const t0 = Math.floor(Date.now() / SLOT) * SLOT, t1 = t0 + HOURS * 3600000, width = Math.round((t1 - t0) / 60000 * ppm);
+    const x = (t) => Math.round((Math.min(Math.max(t, t0), t1) - t0) / 60000 * ppm);
+    const day = (t) => { const d = new Date(t), today = new Date(); return d.toDateString() === today.toDateString() ? '' : 'Tomorrow '; };
+    const times = h('div', { class: 'lg2-times', style: `width:${width}px` });
+    for (let t = t0; t < t1; t += SLOT) times.append(h('span', { style: `left:${x(t)}px;width:${Math.round(SLOT / 60000 * ppm)}px` }, (new Date(t).getHours() === 0 && new Date(t).getMinutes() === 0 ? day(t) : '') + clock(t)));
+    const nowLine = h('i', { class: 'lg2-now' }), nowTag = h('b', { class: 'lg2-nowtag' });
+    const body = h('div', { class: 'lg2-body' }, nowLine);
+    const scroller = h('div', { class: 'lg2' }, h('div', { class: 'lg2-head' }, h('div', { class: 'lg2-corner' }, h('span', {}, 'Today')), h('div', { class: 'lg2-tl', style: `width:${width}px` }, times, nowTag)), body);
+    const jump = (dx) => scroller.scrollBy({ left: dx, behavior: 'smooth' });
+    const page = () => Math.max(200, scroller.clientWidth - scroller.querySelector('.lg2-corner').offsetWidth - 40);
+    listBox.replaceChildren(h('div', { class: 'live-head' }, h('h2', {}, title()), h('span', { class: 'count' }, n(rows.length)),
+      h('div', { class: 'lg2-nav' }, h('button', { class: 'btn ghost sm', title: 'Earlier', onclick: () => jump(-page()) }, '‹'), h('button', { class: 'btn ghost sm', onclick: () => scroller.scrollTo({ left: 0, behavior: 'smooth' }) }, 'Now'), h('button', { class: 'btn ghost sm', title: 'Later', onclick: () => jump(page()) }, '›')),
+      modeSwitch()), scroller);
+    if (!playable.length) { body.append(h('div', { class: 'empty' }, state.q.trim() ? 'No channels match your search.' : state.sel.type === 'fav' ? 'No favorites yet. Tap ☆ on a channel to add it.' : 'No channels here.')); return; }
+
+    function placeNow() {
+      if (!scroller.isConnected) return clearInterval(tick);
+      const at = x(Date.now()); nowLine.style.left = nowTag.style.left = `${at}px`; nowTag.textContent = clock(Date.now());
+      body.querySelectorAll('.lg2-row').forEach((r) => paintTrack(r));
+    }
+    const tick = setInterval(placeNow, 60000);
+    function paintTrack(r) {
+      const id = Number(r.dataset.id), list = (epg.get(id) || {}).list, track = r.querySelector('.lg2-track'), now = Date.now();
+      if (!list) return;
+      const progs = list.filter((p) => p.end > t0 && p.start < t1);
+      if (!progs.length) { track.replaceChildren(h('div', { class: 'lg2-none' }, 'No programme info')); return; }
+      track.replaceChildren(...progs.map((p) => {
+        const on = p.start <= now && p.end > now, l = x(p.start), w = Math.max(2, x(p.end) - l - 3);
+        const el = h('button', { class: 'lg2-prog' + (on ? ' on' : '') + (p.end <= now ? ' past' : '') + (p.start < t0 ? ' cont' : ''), style: `left:${l}px;width:${w}px`,
+          title: `${p.title}\n${clock(p.start)} – ${clock(p.end)}${p.desc ? '\n\n' + p.desc : ''}`, onclick: () => play(playable.find((c) => c.id === id), playable) },
+          h('b', {}, p.title), h('small', {}, `${clock(p.start)} – ${clock(p.end)}`), on && h('i', { style: `width:${Math.min(100, (now - p.start) / (p.end - p.start) * 100)}%` }));
+        return el;
+      }));
+    }
+    function gridRow(ch) {
+      const name = disp(ch);
+      const logo = h('span', { class: 'logo' }, ch.logo ? h('img', { src: ch.logo, alt: '', loading: 'lazy', onerror: (e) => e.target.replaceWith(initials(name)) }) : initials(name));
+      const star = h('button', { class: 'star' + (fav.has(ch.id) ? ' on' : ''), title: 'Favorite', onclick: (e) => { e.stopPropagation(); toggleFav(ch.id); } });
+      setIcon(star, fav.has(ch.id) ? 'starFill' : 'star');
+      return h('div', { class: 'lg2-row', 'data-id': ch.id },
+        h('div', { class: 'lg2-ch', 'data-id': ch.id, tabindex: 0, title: `Watch ${ch.name}`, onclick: () => play(ch, playable), onkeydown: (e) => { if (e.key === 'Enter') play(ch, playable); } },
+          h('span', { class: 'num' }, ch.num), logo, h('b', { class: 'name' }, name), star),
+        h('div', { class: 'lg2-track', style: `width:${width}px` }, h('div', { class: 'lg2-load' })));
+    }
+    // rows (and their listings) are made as they scroll into view, like the list
+    let shown = 0; const pending = new Set(); let timer;
+    rowsObs = new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        if (!e.isIntersecting) continue;
+        if (e.target.classList.contains('sentinel')) { more(); continue; }
+        pending.add(Number(e.target.dataset.id)); rowsObs.unobserve(e.target);
+      }
+      clearTimeout(timer);
+      timer = setTimeout(async () => {
+        const ids = [...pending]; pending.clear(); if (!ids.length) return;
+        await fetchEpg(ids, 12);
+        ids.forEach((id) => { const r = body.querySelector(`.lg2-row[data-id="${id}"]`); if (r) paintTrack(r); });
+      }, 150);
+    }, { root: scroller, rootMargin: '300px 0px' });
+    const sentinel = h('div', { class: 'sentinel' });
+    function more() {
+      sentinel.remove();
+      for (const ch of playable.slice(shown, shown + PAGE)) { const r = gridRow(ch); body.append(r); if (epg.get(ch.id)?.limit >= 12) paintTrack(r); else rowsObs.observe(r); }
+      shown += PAGE;
+      if (shown < playable.length) { body.append(sentinel); rowsObs.observe(sentinel); }
+    }
+    more(); placeNow();
+    scroller.style.setProperty('--stick', scroller.querySelector('.lg2-corner').offsetWidth + 'px');   // in pixels: an em inside a smaller label would be smaller
   }
 
   function row(ch, playable) {
@@ -235,7 +315,7 @@ const Live = (() => {
   async function toggleFav(id) {
     try { fav = new Set((await api('/live/favorite', { id })).favorites); } catch (e) { return toast(e.message); }
     if (state.sel.type === 'fav' && !state.q.trim()) draw();
-    else document.querySelectorAll(`.ch[data-id="${id}"] .star`).forEach((b) => { b.classList.toggle('on', fav.has(id)); setIcon(b, fav.has(id) ? 'starFill' : 'star'); });
+    else document.querySelectorAll(`.ch[data-id="${id}"] .star, .lg2-ch[data-id="${id}"] .star`).forEach((b) => { b.classList.toggle('on', fav.has(id)); setIcon(b, fav.has(id) ? 'starFill' : 'star'); });
     if (cfg.liveLayout === 'grouped') { const f = [...document.querySelectorAll('.live-rail .cat')].find((b) => /Favorites/.test(b.textContent)); if (f) f.querySelector('small').textContent = n(fav.size); }
   }
 
