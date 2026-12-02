@@ -78,8 +78,9 @@ const NBAView = (() => {
     const my = ++token, root = view();
     clearInterval(pageTimer);
     const d0 = startOfDay(), d1 = new Date(d0); d1.setDate(d0.getDate() + 1);
-    const todayBox = h('section', { class: 'nba-today' }, h('div', { class: 'empty' }, 'Loading today’s games…'));
-    const teamsBox = h('section', { class: 'nba-teams' });
+    // card-shaped placeholders while the schedule and the teams load
+    const todayBox = h('section', { class: 'nba-today' }, h('div', { class: 'nba-grid nba-skel' }, [0, 1, 2, 3].map(() => h('div', { class: 'skel nba-skel-card' }))));
+    const teamsBox = h('section', { class: 'nba-teams' }, h('div', { class: 'nba-confs' }, [0, 1].map(() => h('div', { class: 'skel nba-skel-conf' }))));
     root.replaceChildren(h('div', { class: 'nba-head' }, h('h2', {}, 'Today'), h('span', { class: 'subtle' }, dayName(d0))), todayBox,
       h('h2', { class: 'nba-h2' }, 'Teams'), teamsBox);
 
@@ -109,7 +110,7 @@ const NBAView = (() => {
   async function teamPage(id) {
     const my = ++token, root = view();
     clearInterval(pageTimer);
-    root.replaceChildren(h('div', { class: 'empty', style: 'margin-top:40px' }, 'Loading…'));
+    root.replaceChildren(h('div', { class: 'skel nba-skel-banner' }), h('div', { class: 'nba-list' }, [0, 1, 2, 3, 4, 5].map(() => h('div', { class: 'skel nba-skel-row' }))));
     let r;
     try { r = await api(`/nba/team?id=${encodeURIComponent(id)}`); } catch (e) { if (my === token) root.replaceChildren(h('a', { class: 'btn ghost sm', href: '#/nba' }, '‹ NBA'), h('div', { class: 'notice warn', style: 'margin-top:14px' }, e.message)); return; }
     if (my !== token) return;

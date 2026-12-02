@@ -929,6 +929,12 @@ function createServer(port) {
       }
       catch (e) { throw new HttpError(e.status || 400, e.message); }
     },
+    // A title's cast with photos (TMDB, when a key is set): the cast cards on its page. Without a key: [] (initials are shown).
+    async 'GET /api/cast'(req, q) {
+      const id = q.get('id') || '', key = config.loadConfig().tmdbKey;
+      if (!/^tt\d+$/.test(id) || !key) return [];
+      try { return await tmdb.castOf(id, key); } catch { return []; }
+    },
     // Get the picked stream ready while its page is open, so Play starts at once: the provider's link, what's inside the file (whether
     // it needs converting), and for converted files the file's start and end (lib/source.js). All three are cached anyway; this only
     // does them early. Never while something plays (it would compete for the connection), and once per stream.

@@ -116,12 +116,8 @@ async function home() {
   const movies = moviesR.status === 'fulfilled' ? moviesR.value : [];
   const series = seriesR.status === 'fulfilled' ? seriesR.value : [];
   const out = [];
-  const feat = movies.find((m) => m.background && m.description) || movies[0];
-  if (feat) out.push(h('div', { class: 'hero', style: feat.background ? `background-image:url("${encodeURI(feat.background)}")` : '' },
-    h('div', {}, h('h1', {}, feat.name),
-      h('div', { class: 'meta' }, feat.imdbRating && h('span', { class: 'star' }, '★ ' + feat.imdbRating), feat.releaseInfo && h('span', { class: 'dot' }, feat.releaseInfo), (feat.genres || []).slice(0, 3).map((g) => h('span', { class: 'dot' }, g))),
-      h('p', {}, feat.description || ''),
-      h('a', { class: 'btn', href: `#/detail/movie/${feat.id}` }, '▶ Watch now'))));
+  const hero = await heroSlides(lib.continueWatching || [], movies);
+  if (hero) out.push(hero);
   if (!cfg.hasRealDebridKey && !cfg.torrentioUrl) {
     out.push(h('div', { class: 'notice' }, 'Add your Real-Debrid API key in ', h('a', { href: '#/settings' }, 'Settings'), ' to start streaming.'));
   }
@@ -144,6 +140,42 @@ async function home() {
   out.push(...row('Popular movies', moviesR, movies, 'movie'), ...row('Popular series', seriesR, series, 'series'));
   view.replaceChildren(...out);
   applyBadges(); Anime.badges(view);
+}
+
+/** The home banner: what you're in the middle of first (Resume, time left), then popular titles; up to five slides, cross-fading
+ *  every 9 s (paused while the pointer is on it), with dots to jump. Artwork for the titles you're watching comes from their details
+ *  (cached by the server); a slow answer is skipped rather than waited for. */
+async function heroSlides(cont, movies) {
+  const withArt = await Promise.all(cont.slice(0, 3).map((c) => Promise.race([api(`/meta?type=${c.type}&id=${c.id}`).catch(() => null), new Promise((r) => setTimeout(() => r(null), 1500))])
+    .then((m) => (m && m.background ? { c, m } : null))));
+  const slides = withArt.filter(Boolean).map(({ c, m }) => {
+    const left = c.dur && c.pos ? Math.max(1, Math.round((c.dur - c.pos) / 60)) : 0;
+    const what = c.season ? `S${c.season} E${c.episode}${c.episodeName ? ' · ' + c.episodeName : ''}` : '';
+    return { bg: m.background, label: 'Continue watching', title: m.name || c.name, meta: [what, left ? `${left} min left` : ''], desc: m.description,
+      progress: c.dur ? c.pos / c.dur : 0, primary: ['▶ Resume', () => resumeWatching(c)], href: `#/detail/${c.type}/${c.id}` };
+  });
+  for (const m of movies.filter((x) => x.background && x.description)) {
+    if (slides.length >= 5) break;
+    slides.push({ bg: m.background, label: 'Popular now', title: m.name, meta: [m.imdbRating && `★ ${m.imdbRating}`, m.releaseInfo, ...(m.genres || []).slice(0, 2)], desc: m.description,
+      primary: ['▶ Play', () => quickPlay({ ...m, type: 'movie' })], href: `#/detail/movie/${m.id}` });
+  }
+  if (!slides.length) return null;
+  let i = 0, timer = null, hover = false;
+  const els = slides.map((sl, k) => h('div', { class: 'hero hero-slide' + (k ? '' : ' on'), style: `background-image:url("${encodeURI(sl.bg)}")`, 'aria-hidden': k ? 'true' : 'false' },
+    h('div', {}, h('span', { class: 'hero-label' }, sl.label), h('h1', {}, sl.title),
+      h('div', { class: 'meta' }, sl.meta.filter(Boolean).map((x) => h('span', { class: 'dot' }, x))),
+      sl.progress > 0 && h('div', { class: 'hero-prog' }, h('i', { style: `width:${Math.round(sl.progress * 100)}%` })),
+      h('p', {}, sl.desc || ''),
+      h('div', { class: 'row' }, h('button', { class: 'btn', onclick: sl.primary[1] }, sl.primary[0]), h('a', { class: 'btn ghost', href: sl.href }, 'Details')))));
+  const dots = h('div', { class: 'hero-dots' }, slides.map((_, k) => h('button', { class: k ? '' : 'on', 'aria-label': `Slide ${k + 1}`, onclick: () => go(k) })));
+  const box = h('div', { class: 'hero-car', onmouseenter: () => (hover = true), onmouseleave: () => (hover = false) }, ...els, slides.length > 1 ? dots : null);
+  function go(k) {
+    i = (k + slides.length) % slides.length;
+    els.forEach((e, n) => { e.classList.toggle('on', n === i); e.setAttribute('aria-hidden', n === i ? 'false' : 'true'); });
+    [...dots.children].forEach((d, n) => d.classList.toggle('on', n === i));
+  }
+  if (slides.length > 1) timer = setInterval(() => { if (!document.body.contains(box)) return clearInterval(timer); if (!hover && !document.hidden) go(i + 1); }, 9000);
+  return box;
 }
 
 // Discover remembers what has been loaded (per type and genre) and the genre you picked, so Back restores the same list.
@@ -507,10 +539,36 @@ async function loadCollection(box, id) {
   } catch { /* the collection row is a bonus; stay quiet on failure */ }
 }
 
+/** The cast as cards: photo and character when TMDB knows them (with a key), initials otherwise. Each opens the person's page. */
+function castCards(meta, id) {
+  const names = (meta.cast || []).filter((n) => typeof n === 'string' && n.trim()).slice(0, 15);
+  if (!names.length) return null;
+  const hue = (n) => [...n].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 7);
+  const initials = (n) => n.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
+  const from = meta.imdb_id || id;
+  const cardFor = (c) => h('a', { class: 'cast-card', href: '#/person/' + encodeURIComponent(c.name) + '/' + from, title: `More from ${c.name}` },
+    c.photo ? h('img', { src: c.photo, alt: '', loading: 'lazy' }) : h('span', { class: 'cast-ph', style: `--h:${hue(c.name)}` }, initials(c.name)),
+    h('b', {}, c.name), c.character && h('small', {}, c.character));
+  const row = h('div', { class: 'cast-row' }, names.map((n) => cardFor({ name: n })));
+  if (/^tt\d+$/.test(from)) api('/cast?id=' + from).then((list) => { if (list.length) row.replaceChildren(...list.slice(0, 15).map(cardFor)); }).catch(() => {});
+  return h('section', { class: 'cast' }, h('h2', { class: 'sec' }, 'Cast'), row);
+}
+/** The whole page takes on the title's artwork: blurred, dimmed, behind everything (cleared on leaving the page). */
+function setBackdrop(url) {
+  if (!url) return clearBackdrop();
+  document.body.style.setProperty('--backdrop', `url("${encodeURI(url)}")`);
+  document.body.classList.add('has-backdrop');
+}
+function clearBackdrop() { document.body.classList.remove('has-backdrop'); }
+const detailSkeleton = () => h('div', { class: 'dskel' }, h('div', { class: 'skel dskel-poster' }), h('div', { class: 'dskel-lines' },
+  h('div', { class: 'skel', style: 'width:46%;height:38px' }), h('div', { class: 'skel', style: 'width:30%;height:16px' }), h('div', { class: 'skel', style: 'width:80%;height:14px' }),
+  h('div', { class: 'skel', style: 'width:72%;height:14px' }), h('div', { class: 'skel', style: 'width:36%;height:44px;border-radius:999px;margin-top:12px' })));
+
 let lastCtx = null;   // the stream list on screen (the page's own selection, for preparing its pick)
 async function detail(type, id) {
-  view.replaceChildren(h('div', { class: 'empty', style: 'margin-top:40px' }, 'Loading…'));
+  view.replaceChildren(detailSkeleton());
   const [meta, cfg] = await Promise.all([api(`/meta?type=${type}&id=${id}`), api('/config')]);
+  setBackdrop(meta.background || meta.poster);
   if (meta.anime && meta.type) type = meta.type;   // a Kitsu title knows whether it is a film or a series
   const base = { id, type, name: meta.name, poster: meta.poster, genres: meta.genres || [] };
   const streamsBox = h('div');
@@ -540,7 +598,7 @@ async function detail(type, id) {
         h('div', { class: 'meta' }, meta.imdbRating && h('span', { class: 'star' }, '★ ' + meta.imdbRating), metaLine.map((c) => h('span', { class: 'dot' }, c))),
         h('div', { class: 'chips' }, (meta.genres || []).map((g) => h('span', { class: 'chip' }, g))),
         h('p', { class: 'desc' }, meta.description || ''),
-        credits('Directed by', meta.director, meta.imdb_id || id), credits('Cast', (meta.cast || []).slice(0, 12), meta.imdb_id || id),
+        credits('Directed by', meta.director, meta.imdb_id || id),
         h('div', { class: 'actions' }, playBtn, keepBtn, libBtn))));
 
   function ready(ctx) {
@@ -558,7 +616,7 @@ async function detail(type, id) {
 
   if (type === 'movie') {
     const collBox = h('div');
-    view.replaceChildren(hero, seasonsBox, h('div', { style: 'margin-top:24px' }, streamsBox), collBox);
+    view.replaceChildren(...[hero, seasonsBox, h('div', { style: 'margin-top:24px' }, streamsBox), castCards(meta, id), collBox].filter(Boolean));
     loadCollection(collBox, id);
     streamsBox.replaceChildren(h('div', { class: 'panel' }, h('div', { class: 'skel', style: 'aspect-ratio:auto;height:90px;flex:none' })));
     buildContext(base, id, null).then(ready, fail);
@@ -588,8 +646,8 @@ async function detail(type, id) {
   if (!episodes.length) { view.replaceChildren(hero, h('div', { class: 'empty' }, 'No episodes listed for this series.')); return; }
   sSel.value = start.season;
   if (/^kitsu:/.test(id) && seasons.length < 2) sSel.hidden = true;   // an anime entry is a single season; the others are on the Seasons row above
-  view.replaceChildren(hero, seasonsBox, h('div', { class: 'dlayout' },
-    h('div', { class: 'panel' }, h('h3', {}, 'Episodes', sSel), epBox), streamsBox));
+  view.replaceChildren(...[hero, seasonsBox, h('div', { class: 'dlayout' },
+    h('div', { class: 'panel' }, h('h3', {}, 'Episodes', sSel), epBox), streamsBox), castCards(meta, id)].filter(Boolean));
   pickEpisode(start);
   epBox.querySelector('.on')?.scrollIntoView({ block: 'center' });
 }
@@ -842,7 +900,8 @@ async function route() {
   else if (nav.stack[nav.stack.length - 2] === hash) { nav.stack.pop(); restore = nav.scroll.get(hash) || 0; } // going back
   else nav.stack.push(hash);
   document.querySelectorAll('#top [data-nav]').forEach((n) => n.classList.toggle('on', n.dataset.nav === (page || 'home')));
-  document.body.dataset.page = page || 'home';   // lets a page change the layout (the NBA tab uses the whole width of a big screen)
+  document.body.dataset.page = page || 'home';
+  if (page !== 'detail') clearBackdrop();   // lets a page change the layout (the NBA tab uses the whole width of a big screen)
   try {
     if (!page) await home();
     else if (page === 'discover') await (a === 'anime' ? Anime.discover() : discover(a === 'series' ? 'series' : 'movie'));

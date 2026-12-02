@@ -10,7 +10,9 @@ const dir = process.env.MOCK_VIDEO_DIR || __dirname;
 const self = `http://127.0.0.1:${port}`;
 const flaky = {};
 const BIG = Number(process.env.MOCK_CHANNELS || 0), BIGCATS = Number(process.env.MOCK_CATS || 400);
-const posters = (n) => ({ poster: '', background: '', description: `Mock description for ${n}.`, imdbRating: '8.1', releaseInfo: '2024', genres: ['Drama'] });
+// MOCK_ART: generated artwork (a gradient with the title) so pages can be looked at; without it, no images, as before
+const art = (kind, n) => (process.env.MOCK_ART ? `${self}/art/${kind}/${encodeURIComponent(n)}.svg` : '');
+const posters = (n) => ({ poster: art('poster', n), background: art('bg', n), description: `Mock description for ${n}. A longer line of text so the banner has something to show across two or three lines, like a real synopsis would.`, imdbRating: '8.1', releaseInfo: '2024', genres: ['Drama'] });
 const movie = { id: 'tt0000001', imdb_id: 'tt0000001', type: 'movie', name: 'Mock Movie', cast: ['Jane Actor', 'Sam Support'], director: ['Dan Director'], writer: ['Wes Writer'], ...posters('movie'), genres: ['Action', 'Drama'], runtime: '30 s' };
 const videos = [];
 for (const [s, n] of [[1, 3], [2, 2]]) for (let e = 1; e <= n; e++) videos.push({ season: s, episode: e, name: `Episode ${s}.${e}`, released: new Date(Date.now() + ((s - 1) * 3 + e - 2) * 86400000).toISOString() });
@@ -29,7 +31,12 @@ http.createServer = (handler) => realCreate((req, res) => (LAT && /\/stream\/|\/
 http.createServer((req, res) => {
   const json = (o) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
   const u = new URL(req.url, self);
-  let m;
+  let m, m0;
+  if ((m0 = /^\/art\/(poster|bg)\/(.+)\.svg$/.exec(u.pathname))) {
+    const name = decodeURIComponent(m0[2]), hue = [...name].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 11), wide = m0[1] === 'bg';
+    res.writeHead(200, { 'content-type': 'image/svg+xml' });
+    return res.end(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${wide ? '1280 720' : '400 600'}"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="hsl(${hue},60%,38%)"/><stop offset="1" stop-color="hsl(${(hue + 70) % 360},55%,16%)"/></linearGradient></defs><rect width="100%" height="100%" fill="url(#g)"/><circle cx="${wide ? 980 : 300}" cy="${wide ? 220 : 160}" r="${wide ? 260 : 140}" fill="hsl(${(hue + 30) % 360},70%,60%)" opacity=".25"/><text x="50%" y="${wide ? '82%' : '86%'}" text-anchor="middle" font-family="sans-serif" font-weight="800" font-size="${wide ? 64 : 38}" fill="#fff" opacity=".85">${name.replace(/[<&>]/g, '')}</text></svg>`);
+  }
   if (/^\/catalog\/movie\/.*boom/.test(u.pathname)) { res.writeHead(504); return res.end(); } // simulate a Cinemeta gateway timeout
   // ---- Kitsu API stand-in: kitsu:1 -> 2 -> 3 are seasons of one show, 6 is its film; 4 and 5 stand alone ----
   { const FR = { 1: { name: 'Mock Anime', subtype: 'TV', date: '2020-04-01', eps: 12 }, 2: { name: 'Mock Anime 2nd Season', subtype: 'TV', date: '2021-04-01', eps: 12 }, 3: { name: 'Mock Anime 3rd Season', subtype: 'TV', date: '2022-04-01', eps: 12 },

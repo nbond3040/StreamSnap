@@ -134,4 +134,19 @@ async function filmography(name, key, fromImdb) {
   return value;
 }
 
-module.exports = { collectionFor, filmography, _cache: cache, _ids: () => ids() };
+/** A title's cast with photos and characters (for the cast cards on its page): [{ name, character, photo }], billing order. */
+async function castOf(imdbId, key) {
+  if (!/^tt\d+$/.test(imdbId)) throw new Error('invalid id');
+  const k = `cast:${imdbId}`, hit = cache.get(k);
+  if (hit && Date.now() - hit.at < hit.ttl) return hit.value;
+  const found = await call(`/find/${imdbId}?external_source=imdb_id`, key);
+  const movie = (found.movie_results || [])[0], show = (found.tv_results || [])[0];
+  let cast = [];
+  if (movie) cast = (await call(`/movie/${movie.id}/credits`, key)).cast || [];
+  else if (show) cast = ((await call(`/tv/${show.id}/aggregate_credits`, key)).cast || []).map((c) => ({ ...c, character: ((c.roles || [])[0] || {}).character || '' }));
+  const value = cast.slice(0, 20).map((c) => ({ name: c.name, character: c.character || '', photo: c.profile_path ? `https://image.tmdb.org/t/p/w185${c.profile_path}` : '' }));
+  cache.set(k, { at: Date.now(), ttl: 7 * DAY, value });
+  return value;
+}
+
+module.exports = { collectionFor, filmography, castOf, _cache: cache, _ids: () => ids() };
