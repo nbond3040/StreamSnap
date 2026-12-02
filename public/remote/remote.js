@@ -200,7 +200,7 @@ async function openTitle(m, resume) {
   const draw = () => list.replaceChildren(...eps.filter((v) => String(v.season) === sel.value).map((v) => h('button', { onclick: () => play({ ...item, videoId: v.vid }, `S${v.season} E${v.episode}`) },
     h('b', {}, v.episode), h('span', {}, v.name || v.title || `Episode ${v.episode}`), watched[`series:${v.vid}`] && h('i', {}, '✓'))));
   sel.addEventListener('change', draw); draw();
-  card.replaceChildren(head, h('button', { class: 'big', onclick: () => play(item) }, icon('play'), cur ? `Continue S${cur.season} E${cur.episode}` : 'Play on the PC'), ...(eps.length > 1 ? [sel] : []), list);
+  card.replaceChildren(head, h('button', { class: 'big', onclick: () => (cur ? play({ ...item, videoId: cur.vid }, `S${cur.season} E${cur.episode}`) : play(item)) }, icon('play'), cur ? `Continue S${cur.season} E${cur.episode}` : 'Play on the PC'), ...(eps.length > 1 ? [sel] : []), list);
 }
 
 // ---------- live TV ----------

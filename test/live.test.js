@@ -75,6 +75,17 @@ test('Live TV end to end against a mock Xtream server', { skip: !haveFfmpeg && '
   assert.equal(viaTs.status, 200, 'the retry played, over the continuous stream');
   await viaTs.body.cancel();
 
+  // HLS that plays but keeps dropping out: the 102 connection above was short, and a second short one in three minutes
+  // sends the channel's next connection to the continuous stream
+  const hlsState = require('../src/lib/live')._hlsState;
+  assert.ok(!hlsState.bad.has('102'), 'one short connection is not enough');
+  const again = await fetch(base + '/api/live/stream/102');
+  assert.equal(again.status, 200);
+  { let n = 0; for await (const c of again.body) { n += c.length; if (n > 100000) break; } }
+  for (let i = 0; i < 50 && !hlsState.bad.has('102'); i++) await new Promise((r) => setTimeout(r, 20));
+  assert.ok(hlsState.bad.has('102'), 'two short HLS connections: .ts next time');
+  hlsState.bad.delete('102');
+
   // a channel that isn't live fails with a clear message instead of buffering forever
   const gone = await fetch(base + '/api/live/stream/116');
   assert.equal(gone.status, 502); assert.match((await gone.json()).error, /isn't available/);

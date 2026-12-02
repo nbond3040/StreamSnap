@@ -131,7 +131,10 @@ function summarize(events, sinceMs) {
   }
   if (loopBad.length) findings.push(`The app's server froze for 100 ms or more ${loopBad.length} time(s) (worst ${Math.max(...loopBad.map((l) => l.max))} ms).`);
   if (counts('drift.fix')) findings.push(`Automatic re-sync acted ${counts('drift.fix')} time(s).`);
-  if (counts('restart')) findings.push(`Playback was restarted automatically ${counts('restart')} time(s) because it fell behind.`);
+  // only a first strike restarts the stream; later ones show the "keeps dropping frames / stalling" warning instead
+  const restarts = ev.filter((e) => e.type === 'restart' && (e.strike || 1) === 1).length, warned = counts('restart') - restarts;
+  if (restarts) findings.push(`Playback was restarted automatically ${restarts} time(s) because it fell behind.`);
+  if (warned > 0) findings.push(`The "keeps dropping frames / stalling" warning was shown ${warned} time(s).`);
   if (counts('live.reconnect')) findings.push(`The live provider dropped the connection ${counts('live.reconnect')} time(s) (reconnected).`);
   if (counts('gpu.fallback')) findings.push(`A conversion failed on the graphics card and was redone on the processor ${counts('gpu.fallback')} time(s).`);
   if (!real.length) findings.push('No stalls recorded in this period.');

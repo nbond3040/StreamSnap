@@ -63,7 +63,17 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  */
 // Which channels' HLS works: a channel whose playlist failed is fetched as .ts for a while, and after five channels fail with none
 // working this session, the provider is taken not to offer HLS at all (no point trying a playlist first every time).
-const hlsState = { bad: new Map(), worked: false, failedChannels: 0 };
+const hlsState = { bad: new Map(), worked: false, failedChannels: 0, short: new Map() };
+// HLS that plays but keeps dropping out (a playlist that half-answers): two connections in three minutes that each ended within
+// 90 s, and the channel's next connection uses the continuous stream instead. Flipping back and forth between channels can trip
+// this too; that only means the channel plays over .ts, which works just as well.
+function noteHlsEnd(key, ms) {
+  if (ms >= 90000) return;
+  const k = String(key), now = Date.now(), ends = (hlsState.short.get(k) || []).filter((t) => now - t < 180000);
+  ends.push(now);
+  if (ends.length >= 2) { hlsState.short.delete(k); hlsState.bad.set(k, now); diag.log('hls.fellback', { key, reason: 'kept dropping out' }); }
+  else hlsState.short.set(k, ends);
+}
 const hlsWorth = (key) => {
   if (!hlsState.worked && hlsState.failedChannels >= 5) return false;
   const b = hlsState.bad.get(String(key));
@@ -91,7 +101,11 @@ async function streamLive(res, url, key, delayMs = 0, maxH = 1080, { clientJoins
     ac.abort(); if (ff) ff.kill('SIGKILL'); health.untrack(entry);
     if (!res.headersSent) { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: reason, ...extra })); } else res.end();
   };
-  res.on('close', () => { over = true; ac.abort(); if (ff) ff.kill('SIGKILL'); health.untrack(entry); });
+  const opened = Date.now();
+  res.on('close', () => {
+    if (!over && gotData && via === 'hls') noteHlsEnd(key, Date.now() - opened);
+    over = true; ac.abort(); if (ff) ff.kill('SIGKILL'); health.untrack(entry);
+  });
 
   let silent = false;   // true when we gave up because the provider said nothing at all
   const connect = async () => {

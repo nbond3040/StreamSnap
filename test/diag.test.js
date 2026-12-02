@@ -42,6 +42,8 @@ test('the summary turns events into findings', () => {
     { t, type: 'health', inKbps: 3000, needKbps: 8000 }, { t, type: 'health', inKbps: 9000, needKbps: 8000 },
     { t, type: 'drift.fix' }, { t, type: 'live.reconnect' },
     { t, type: 'slow', name: 'save anime-franchise', ms: 44 },
+    // a first strike restarts; the strikes after it only show the warning
+    { t, type: 'restart', reason: 'dropped', strike: 1 }, { t, type: 'restart', reason: 'dropped', strike: 2 }, { t, type: 'restart', reason: 'dropped', strike: 3 },
   ];
   const s = diag.summarize(ev, t - 1000);
   assert.deepEqual(s.stalls, { count: 2, seconds: 10, byCause: { provider: 2 }, afterSkips: 1, atStart: 1 });
@@ -53,6 +55,8 @@ test('the summary turns events into findings', () => {
   assert.match(text, /froze for 100 ms or more 1 time/);
   assert.match(text, /re-sync acted 1/);
   assert.match(text, /dropped the connection 1/);
+  assert.match(text, /restarted automatically 1 time/);
+  assert.match(text, /warning was shown 2 time/);
   assert.deepEqual(s.slowWork, [{ name: 'save anime-franchise', worstMs: 44 }]);
 });
 

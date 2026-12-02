@@ -765,6 +765,7 @@ const Live = (() => {
   /** Watch a channel from elsewhere (the NBA game card). `alternates`: the game's other channels, best first: ↑/↓ step through
    *  them, and if this one won't play the next is tried by itself. */
   async function watchChannel(ch, alternates = []) {
+    if (current && current.id === ch.id && !$('#livePlayer').hidden) return;   // already on: don't restart it
     if (!data) {
       try { [data, cfg] = await Promise.all([api('/live/browse'), api('/config')]); fav = new Set(data.favorites); prepare(); }
       catch (e) { return toast(e.message); }
