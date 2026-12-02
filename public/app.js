@@ -507,6 +507,7 @@ async function loadCollection(box, id) {
   } catch { /* the collection row is a bonus; stay quiet on failure */ }
 }
 
+let lastCtx = null;   // the stream list on screen (the page's own selection, for preparing its pick)
 async function detail(type, id) {
   view.replaceChildren(h('div', { class: 'empty', style: 'margin-top:40px' }, 'Loading…'));
   const [meta, cfg] = await Promise.all([api(`/meta?type=${type}&id=${id}`), api('/config')]);
@@ -546,6 +547,10 @@ async function detail(type, id) {
     renderStreams(streamsBox, ctx, cfg);
     if (ctx.picks.length) {
       const res = bestPick(ctx, cfg.preferredResolution);
+      // still on this page (and this episode) a moment later: get the picked stream ready, so Play starts at once
+      const here = location.hash, pickRef = (ctx.picks.find((p) => p.resolution === res) || ctx.picks[0]).stream.ref;
+      setTimeout(() => { if (location.hash === here && ctx === lastCtx) api('/prepare', { ref: pickRef }).catch(() => {}); }, 1500);
+      lastCtx = ctx;
       playBtn.disabled = false; playBtn.textContent = `▶ Play ${resLabel(res)}`; playBtn.onclick = () => Player.open(ctx, res);
     } else { playBtn.disabled = true; playBtn.textContent = 'No streams'; }
   }

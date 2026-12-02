@@ -34,6 +34,7 @@ const diag = require('./lib/diag');
 const gpuenc = require('./lib/gpu');
 const chanquality = require('./lib/chanquality');
 const remote = require('./lib/remote');
+const prepared = new Map();   // ref -> promise of its preparation (POST /api/prepare)
 
 // ---- the best feed for a game: channels ranked by what they really send (see lib/chanquality.js) ----
 const rankByQuality = (cands) => nba.rankByQuality(cands, chanquality);
@@ -927,6 +928,26 @@ function createServer(port) {
         return { ...rec, status: rec.start <= Date.now() + 1000 ? 'recording' : rec.status };
       }
       catch (e) { throw new HttpError(e.status || 400, e.message); }
+    },
+    // Get the picked stream ready while its page is open, so Play starts at once: the provider's link, what's inside the file (whether
+    // it needs converting), and for converted files the file's start and end (lib/source.js). All three are cached anyway; this only
+    // does them early. Never while something plays (it would compete for the connection), and once per stream.
+    async 'POST /api/prepare'(req) {
+      const ref = String((await readBody(req)).ref || '');
+      if (!/^[0-9a-f]{20}$/.test(ref) || !streamsByRef.has(ref)) throw new HttpError(400, 'bad ref');
+      if (health.active() > 0) return { skipped: 'playing' };
+      if (!prepared.has(ref)) {
+        const t0 = Date.now();
+        prepared.set(ref, (async () => {
+          await resolveFinal(ref);
+          const info = await probe(ref);
+          if (info.mode === 'compat' && localSrc(ref)) source.warm(ref, srcOpts(ref)).catch(() => {});
+          diag.log('prepare', { ref, ms: Date.now() - t0, mode: info.mode });
+          return info.mode;
+        })().catch((e) => { prepared.delete(ref); diag.log('prepare', { ref, error: String(e.message || e).slice(0, 100) }); return null; }));
+        if (prepared.size > 50) prepared.delete(prepared.keys().next().value);
+      }
+      return { mode: await prepared.get(ref) };
     },
     // ---- Phone remote (lib/remote.js) ----
     async 'GET /api/remote/info'() { return remote.info(); },
