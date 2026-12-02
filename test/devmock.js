@@ -190,7 +190,8 @@ http.createServer((req, res) => {
     const buf = fs.readFileSync(path.join(dir, 'live.ts')); const rate = buf.length / Number(process.env.MOCK_LIVE_SECS || 30) / 10; let pos = 0;
     const until = Date.now() + Number(process.env.MOCK_DROP_S || 12) * 1000;
     res.writeHead(200, { 'content-type': 'video/mp2t' });
-    const t = setInterval(() => { if (Date.now() > until || pos >= buf.length) { clearInterval(t); return res.destroy(); } res.write(buf.subarray(pos, pos += Math.ceil(rate))); }, 100);
+    // MOCK_STALL: instead of dropping the connection, keep it open and just stop sending (a feed the provider stopped)
+    const t = setInterval(() => { if (Date.now() > until || pos >= buf.length) { clearInterval(t); return process.env.MOCK_STALL ? undefined : res.destroy(); } res.write(buf.subarray(pos, pos += Math.ceil(rate))); }, 100);
     return req.on('close', () => clearInterval(t));
   }
   // ---- HLS (…/<id>.m3u8): redirected to a token address like real providers do, a live window of 2 s segments cut from hls/*.ts,

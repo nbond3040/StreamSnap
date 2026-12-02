@@ -107,3 +107,24 @@ test('HLS: real provider numbers: ~10.01 s segments (fractional lengths once mad
     assert.deepEqual(got, Array.from({ length: got.length }, (_, i) => got[0] + i));
   } finally { p.srv.close(); }
 });
+
+test('HLS: a feed the provider stopped is given up on in good time (a 2-minute freeze once), whether its playlist fails or just stops growing', async () => {
+  // playlist starts failing after a few segments
+  let dead = false;
+  const p = await provider({ window: 20, total: 400, tick: 300 });
+  const origEmit = p.srv.emit.bind(p.srv);
+  p.srv.emit = (ev, req, res) => { if (ev === 'request' && dead && /index\.m3u8/.test(req.url)) { res.writeHead(500); res.end(); return true; } return origEmit(ev, req, res); };
+  try {
+    const r = await hls.open(p.url, { signal: new AbortController().signal, giveUpMs: 2500 });
+    await r.read(); dead = true;
+    const t = Date.now(); while (!(await r.read()).done) { /* drain what was already listed */ }
+    assert.ok(Date.now() - t < 9000, `ended ${Date.now() - t} ms after the playlist died`);
+  } finally { p.srv.close(); }
+  // playlist keeps answering but never lists anything new (tick far longer than the test)
+  const q = await provider({ window: 4, total: 400, tick: 1e9 });
+  try {
+    const r = await hls.open(q.url, { signal: new AbortController().signal, giveUpMs: 2500 });
+    const t = Date.now(); while (!(await r.read()).done) { /* the backlog, then nothing */ }
+    assert.ok(Date.now() - t < 12000, `ended ${Date.now() - t} ms after the playlist stopped growing`);
+  } finally { q.srv.close(); }
+});

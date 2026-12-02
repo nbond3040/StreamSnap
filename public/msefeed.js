@@ -153,7 +153,8 @@ function LiveFeed(video, o) {
   let holding = true, holdSince = 0, holdMax = HOLD_MAX_MS, started = false, stuckAt = -1, stuckTicks = 0;
   const ms = new MediaSource();
   const objectUrl = URL.createObjectURL(ms);
-  let sb = null, stopped = false, ac = null, reconnects = 0, appendedSince = 0, timer = null;
+  let segSecs = 0;
+  let sb = null, stopped = false, ac = null, reconnects = 0, refusals = 0, appendedSince = 0, timer = null;
   const sleep = (t) => new Promise((r) => setTimeout(r, t));
   const dlog = (type, f) => { if (typeof Diag !== 'undefined') Diag.log(type, f); };
   const bufEnd = () => { const b = sb && sb.buffered; return b && b.length ? b.end(b.length - 1) : 0; };
@@ -183,6 +184,7 @@ function LiveFeed(video, o) {
       throw err;
     }
     const seg = Number(res.headers.get('x-segment-seconds'));
+    segSecs = seg > 0 ? seg : 0;
     if (seg > 0 && CUSHION < seg * 2 + 3) { dlog('live.cushion', { segment: seg, from: CUSHION, to: Math.ceil(seg * 2 + 3) }); setCushion(Math.ceil(seg * 2 + 3)); holdMax = HOLD_MAX_MS; }
     return res.body.getReader();
   }
@@ -195,15 +197,24 @@ function LiveFeed(video, o) {
         if (stopped) return;
         // nothing played yet, or the server says to tune again differently : the player handles it.
         // Otherwise it's a reconnect: the provider may refuse for a moment after dropping us, so keep trying while there's picture left.
-        if (!sb || (e.body && e.body.retry) || ++reconnects > 5) return fatal(e);
+        // the server answering with an error twice running means the channel is gone at the provider: let the player move on
+        if (!sb || (e.body && e.body.retry) || ++reconnects > 5 || (e.status && ++refusals >= 2)) return fatal(e);
         dlog('live.mse.retry', { error: String(e.message || e).slice(0, 120), status: e.status || null, attempt: reconnects });
         await sleep(800 * reconnects); continue;
       }
       let pending = [], size = 0, initDone = !!sb;
+      // No data at all for a while on an open connection: the provider has stopped sending this channel. End this connection (the
+      // reconnect below asks the server again, which then fails if the channel is gone, and the player moves on). Waiting it out
+      // froze the picture for 2 minutes once, because pausing to refill kept resetting the player's own "nothing is arriving" timer.
+      let lastData = Date.now();
+      // (segmented channels deliver a whole segment every 10-12 s, so they get a segment's length plus 8 s; a continuous stream 12 s)
+      const quietMs = segSecs > 0 ? (segSecs + 8) * 1000 : 12000;
+      const silence = setInterval(() => { if (!stopped && Date.now() - lastData > quietMs) { dlog('live.silent', { secs: Math.round((Date.now() - lastData) / 1000) }); clearInterval(silence); reader.cancel().catch(() => {}); } }, 2000);
       try {
         for (;;) {
           const { value, done } = await reader.read();
-          if (stopped) { reader.cancel().catch(() => {}); return; }
+          lastData = Date.now();
+          if (stopped) { clearInterval(silence); reader.cancel().catch(() => {}); return; }
           if (done) break;
           pending.push(value); size += value.length;
           if (!sb) {                                         // first connection: the codecs come from the stream's own header
@@ -218,17 +229,19 @@ function LiveFeed(video, o) {
           if (size >= 64 * 1024 || pending.length > 8) {     // live: append small pieces quickly
             const b = LiveFeed.concat(pending, size); pending = []; size = 0;
             await append(b); appendedSince += b.length;
-            if (appendedSince > 512 * 1024) reconnects = 0; // it's flowing again: forget earlier drops
+            if (appendedSince > 512 * 1024) { reconnects = 0; refusals = 0; } // it's flowing again: forget earlier drops
             if (video.paused && video.readyState < 3 && sb.buffered.length && video.currentTime < sb.buffered.start(0)) video.currentTime = sb.buffered.start(0);
             release();
           }
         }
         if (size && sb) await append(LiveFeed.concat(pending, size));
       } catch (e) {
-        if (stopped) return;
+        if (stopped) { clearInterval(silence); return; }
+        clearInterval(silence);
         if (e.mse || !sb || !sb.buffered.length) return fatal(e.mse ? e : Object.assign(e, { mse: e.name === 'NotSupportedError' }));
         dlog('live.mse.error', { error: String(e.message || e).slice(0, 120) });
       }
+      clearInterval(silence);
       if (stopped) return;
       // The connection ended: open another and append it right after what's loaded (the gap in between is skipped, as live should be).
       if (++reconnects > 5) return fatal(new Error('The channel keeps dropping its connection.'));

@@ -40,7 +40,7 @@ function parse(text, base) {
  * when the provider refused it.
  * @param backlog  seconds of the provider's backlog to start with (0: the usual 2-3 segments from the live edge)
  */
-async function open(url, { signal, backlog = 0, key = '', ua = '' } = {}) {
+async function open(url, { signal, backlog = 0, key = '', ua = '', giveUpMs = 20000 } = {}) {
   let media = null;   // the media playlist's address (after redirects and the master playlist)
   // (whole milliseconds: segment lengths are fractional, like 10.0101 s, and a fractional timeout threw for every segment)
   const get = (u, ms) => fetch(u, { signal: AbortSignal.any([signal || new AbortController().signal, AbortSignal.timeout(Math.ceil(ms))]), headers: { 'user-agent': ua }, redirect: 'follow' });
@@ -73,7 +73,7 @@ async function open(url, { signal, backlog = 0, key = '', ua = '' } = {}) {
   if (!first.segments.length && first.end) throw Object.assign(new Error('Empty playlist'), { notHls: true });
 
   async function* segments() {
-    let p = first, last = null, playlistFails = 0, segFails = 0;
+    let p = first, last = null, playlistFails = 0, segFails = 0, failingSince = 0, lastNew = Date.now();
     for (;;) {
       let list = p.segments;
       if (last == null && list.length) {
@@ -109,13 +109,19 @@ async function open(url, { signal, backlog = 0, key = '', ua = '' } = {}) {
         for (let o = 0; o < buf.length; o += 256 * 1024) yield buf.subarray(o, Math.min(buf.length, o + 256 * 1024));
       }
       if (p.end) return;
+      if (list.length) lastNew = Date.now();
+      // a playlist that still answers but stopped getting new segments: the feed has stalled at the provider, end like above
+      else if (Date.now() - lastNew > Math.max(giveUpMs, p.target * 3000)) { diag.log('hls.gaveup', { key, why: 'no new segments', secs: Math.round((Date.now() - lastNew) / 1000) }); return; }
       if (!list.length) await sleep(Math.max(1000, p.target * 500), signal);   // caught up with the live edge: wait for the next segment
       if (signal && signal.aborted) return;
-      try { p = await playlist(); playlistFails = 0; }
+      try { p = await playlist(); playlistFails = 0; failingSince = 0; }
       catch (e) {
         if (signal && signal.aborted) return;
-        if (++playlistFails > 8) { diag.log('hls.gaveup', { key, why: String(e.message || e).slice(0, 80) }); return; }
-        if (e.status) media = null;   // a token in the playlist address may have expired: start again from the channel's own address
+        // Give up after ~20 s of a playlist that won't answer: by then the player's cushion is about gone, and ending here lets it
+        // reconnect, then try the game's next channel. (8 tries took ~100 s once: a 2-minute freeze on a feed the provider had dropped.)
+        failingSince = failingSince || Date.now(); playlistFails++;
+        if (Date.now() - failingSince > giveUpMs) { diag.log('hls.gaveup', { key, why: String(e.message || e).slice(0, 80), tries: playlistFails }); return; }
+        media = null;   // the playlist address may carry a token that expired, or point at a server that's gone: start again from the channel's own
         diag.log('hls.playlist', { key, attempt: playlistFails, error: String(e.message || e).slice(0, 80) });
         p = { ...p, segments: [], end: false };
         await sleep(Math.min(5000, 700 * playlistFails), signal);
