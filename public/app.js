@@ -482,7 +482,8 @@ function buildEpisodes(meta, id) {
   const all = (meta.videos || []).filter((v) => v.season != null && v.episode != null);
   const regular = all.filter((v) => v.season > 0);
   return (regular.length ? regular : all)
-    .map((v) => ({ vid: /^kitsu:/.test(id) ? `${id}:${v.episode}` : `${id}:${v.season}:${v.episode}`, season: v.season, episode: v.episode, title: v.name || v.title || `Episode ${v.episode}`, watched: !!meta.watched[/^kitsu:/.test(id) ? `series:${id}:${v.episode}` : `series:${id}:${v.season}:${v.episode}`] }))
+    .map((v) => ({ vid: /^kitsu:/.test(id) ? `${id}:${v.episode}` : `${id}:${v.season}:${v.episode}`, season: v.season, episode: v.episode, title: v.name || v.title || `Episode ${v.episode}`,
+      thumbnail: v.thumbnail || '', overview: v.overview || v.description || '', released: v.released || v.firstAired || '', watched: !!meta.watched[/^kitsu:/.test(id) ? `series:${id}:${v.episode}` : `series:${id}:${v.season}:${v.episode}`] }))
     .sort((a, b) => a.season - b.season || a.episode - b.episode);
 }
 
@@ -540,7 +541,7 @@ async function loadCollection(box, id) {
 }
 
 /** The cast as cards: photo and character when TMDB knows them (with a key), initials otherwise. Each opens the person's page. */
-function castCards(meta, id) {
+function castCards(meta, id, { grid = false } = {}) {
   const names = (meta.cast || []).filter((n) => typeof n === 'string' && n.trim()).slice(0, 15);
   if (!names.length) return null;
   const hue = (n) => [...n].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 7);
@@ -549,7 +550,8 @@ function castCards(meta, id) {
   const cardFor = (c) => h('a', { class: 'cast-card', href: '#/person/' + encodeURIComponent(c.name) + '/' + from, title: `More from ${c.name}` },
     c.photo ? h('img', { src: c.photo, alt: '', loading: 'lazy' }) : h('span', { class: 'cast-ph', style: `--h:${hue(c.name)}` }, initials(c.name)),
     h('b', {}, c.name), c.character && h('small', {}, c.character));
-  const row = h('div', { class: 'scroller cast-row' }, names.map((n) => cardFor({ name: n })));   // a row like the others: same scrollbar, wheel scrolls it
+  // a row like the others (same scrollbar, wheel scrolls it), or a wrapping grid when it sits in a column
+  const row = h('div', { class: grid ? 'cast-grid' : 'scroller cast-row' }, names.map((n) => cardFor({ name: n })));
   if (/^tt\d+$/.test(from)) api('/cast?id=' + from).then((list) => { if (list.length) row.replaceChildren(...list.slice(0, 15).map(cardFor)); }).catch(() => {});
   return h('section', { class: 'cast' }, h('h2', { class: 'sec' }, 'Cast'), row);
 }
@@ -575,6 +577,8 @@ async function detail(type, id) {
   const seasonsBox = h('div');   // anime: the other seasons and related films, filled in when the franchise is known
   if (/^kitsu:/.test(id)) api('/anime/franchise?id=' + id).then((fr) => Anime.renderSeasons(seasonsBox, fr)).catch(() => {});
   const playBtn = h('button', { class: 'btn', disabled: true }, 'Finding streams…');
+  const playBtns = [playBtn];   // series add the episode card's button: both play the selected episode
+  const setPlay = (text, onclick) => { for (const b of playBtns) { b.textContent = text; b.disabled = !onclick; b.onclick = onclick || null; } };
   const libBtn = h('button', { class: 'btn ghost' }, meta.inLibrary ? '✓ In library' : '+ Library');
   libBtn.onclick = async () => { const r = await api('/library', base); r.inLibrary ? libraryIds.add(id) : libraryIds.delete(id); libBtn.textContent = r.inLibrary ? '✓ In library' : '+ Library'; };
   let inContinue = !!meta.inContinue;
@@ -590,7 +594,7 @@ async function detail(type, id) {
   const backIcon = h('span', { style: 'display:inline-flex' });
   setIcon(backIcon, 'back');
   const backBtn = h('button', { class: 'btn ghost sm back', onclick: goBack }, backIcon, 'Back');
-  const hero = h('div', { class: 'dhero', style: meta.background ? `background-image:url("${encodeURI(meta.background)}")` : '' },
+  const hero = h('div', { class: 'dhero', style: meta.background ? `--hero-img:url("${encodeURI(meta.background)}")` : '' },
     h('div', { class: 'backbar' }, backBtn),
     h('div', { class: 'dwrap' },
       meta.poster && h('img', { class: 'poster', src: meta.poster, alt: '' }),
@@ -609,10 +613,10 @@ async function detail(type, id) {
       const here = location.hash, pickRef = (ctx.picks.find((p) => p.resolution === res) || ctx.picks[0]).stream.ref;
       setTimeout(() => { if (location.hash === here && ctx === lastCtx) api('/prepare', { ref: pickRef }).catch(() => {}); }, 1500);
       lastCtx = ctx;
-      playBtn.disabled = false; playBtn.textContent = `▶ Play ${resLabel(res)}`; playBtn.onclick = () => Player.open(ctx, res);
-    } else { playBtn.disabled = true; playBtn.textContent = 'No streams'; }
+      setPlay(`▶ Play ${resLabel(res)}`, () => Player.open(ctx, res));
+    } else setPlay('No streams');
   }
-  const fail = (e) => { streamsBox.replaceChildren(showErr(e)); playBtn.textContent = 'Unavailable'; };
+  const fail = (e) => { streamsBox.replaceChildren(showErr(e)); setPlay('Unavailable'); };
 
   if (type === 'movie') {
     const collBox = h('div');
@@ -623,7 +627,7 @@ async function detail(type, id) {
     return;
   }
 
-  // Series: episode list on the left, streams for the selected episode on the right.
+  // Series: episode list on the left; on the right the selected episode, its stream and the cast.
   const episodes = buildEpisodes(meta, id);
   const seasons = [...new Set(episodes.map((e) => e.season))];
   // Reopen where the user left off: the episode in progress, or the one after the last one they finished.
@@ -632,9 +636,30 @@ async function detail(type, id) {
   const epBox = h('div', { class: 'eps' });
   const sSel = h('select', { class: 'pill', onchange: () => drawEps() }, seasons.map((s) => h('option', { value: s }, s === 0 ? 'Specials' : `Season ${s}`)));
   let selected = start;
+  const epPlay = h('button', { class: 'btn' });
+  playBtns.push(epPlay);
+  const epCard = h('div', { class: 'panel ep-card' });
+  function drawCard(e) {
+    const i = episodes.indexOf(e), prev = episodes[i - 1], next = episodes[i + 1];
+    const aired = e.released ? new Date(e.released) : null, ok = aired && !Number.isNaN(aired.getTime());
+    const when = ok && `${aired > Date.now() ? 'Airs' : 'Aired'} ${aired.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`;
+    const ph = h('div', { class: 'ep-thumb ph' }, h('span', {}, `E${e.episode}`));
+    const thumb = e.thumbnail ? h('img', { class: 'ep-thumb', src: e.thumbnail, alt: '', onerror: () => thumb.replaceWith(ph) }) : ph;
+    epCard.replaceChildren(thumb, h('div', { class: 'ep-info' },
+      h('div', { class: 'ep-label' }, e.season === 0 ? `Special ${e.episode}` : `Season ${e.season} · Episode ${e.episode}`),
+      h('h2', {}, e.title),
+      h('div', { class: 'meta' }, [when, e.watched && '✓ Watched'].filter(Boolean).map((c) => h('span', { class: 'dot' }, c))),
+      e.overview && h('p', { class: 'ep-desc' }, e.overview),
+      h('div', { class: 'row' }, ...[epPlay,
+        prev && h('button', { class: 'btn ghost sm', title: `${prev.season ? `S${prev.season} ` : ''}E${prev.episode} · ${prev.title}`, onclick: () => pickEpisode(prev) }, '‹ Previous'),
+        next && h('button', { class: 'btn ghost sm', title: `${next.season ? `S${next.season} ` : ''}E${next.episode} · ${next.title}`, onclick: () => pickEpisode(next) }, 'Next ›')].filter(Boolean))));
+  }
   function pickEpisode(e) {
-    selected = e; drawEps();
-    playBtn.disabled = true; playBtn.textContent = 'Finding streams…';
+    selected = e;
+    if (Number(sSel.value) !== e.season) sSel.value = e.season;   // Previous/Next can cross into another season
+    drawEps(); drawCard(e);
+    epBox.querySelector('.on')?.scrollIntoView({ block: 'nearest' });
+    setPlay('Finding streams…');
     streamsBox.replaceChildren(h('div', { class: 'panel' }, h('div', { class: 'skel', style: 'aspect-ratio:auto;height:90px;flex:none' })));
     buildContext(base, e.vid, e, episodes).then((ctx) => { if (selected === e) ready(ctx); }, fail);
   }
@@ -647,7 +672,8 @@ async function detail(type, id) {
   sSel.value = start.season;
   if (/^kitsu:/.test(id) && seasons.length < 2) sSel.hidden = true;   // an anime entry is a single season; the others are on the Seasons row above
   view.replaceChildren(...[hero, seasonsBox, h('div', { class: 'dlayout' },
-    h('div', { class: 'panel' }, h('h3', {}, 'Episodes', sSel), epBox), streamsBox), castCards(meta, id)].filter(Boolean));
+    h('div', { class: 'panel' }, h('h3', {}, 'Episodes', sSel), epBox),
+    h('div', { class: 'dside' }, ...[epCard, streamsBox, castCards(meta, id, { grid: true })].filter(Boolean)))].filter(Boolean));
   pickEpisode(start);
   epBox.querySelector('.on')?.scrollIntoView({ block: 'center' });
 }

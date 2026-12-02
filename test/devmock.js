@@ -15,7 +15,8 @@ const art = (kind, n) => (process.env.MOCK_ART ? `${self}/art/${kind}/${encodeUR
 const posters = (n) => ({ poster: art('poster', n), background: art('bg', n), description: `Mock description for ${n}. A longer line of text so the banner has something to show across two or three lines, like a real synopsis would.`, imdbRating: '8.1', releaseInfo: '2024', genres: ['Drama'] });
 const movie = { id: 'tt0000001', imdb_id: 'tt0000001', type: 'movie', name: 'Mock Movie', cast: ['Jane Actor', 'Sam Support'], director: ['Dan Director'], writer: ['Wes Writer'], ...posters('movie'), genres: ['Action', 'Drama'], runtime: '30 s' };
 const videos = [];
-for (const [s, n] of [[1, 3], [2, 2]]) for (let e = 1; e <= n; e++) videos.push({ season: s, episode: e, name: `Episode ${s}.${e}`, released: new Date(Date.now() + ((s - 1) * 3 + e - 2) * 86400000).toISOString() });
+for (const [s, n] of [[1, 3], [2, 2]]) for (let e = 1; e <= n; e++) videos.push({ season: s, episode: e, name: `Episode ${s}.${e}`, released: new Date(Date.now() + ((s - 1) * 3 + e - 2) * 86400000).toISOString(),
+  thumbnail: s === 1 && e === 3 ? '' : art('bg', `Episode ${s}.${e}`), overview: `What happens in episode ${e} of season ${s}: a few sentences like a real episode summary, long enough to wrap onto a second or third line in the card.` });
 const series = { id: 'tt0000002', imdb_id: 'tt0000002', type: 'series', name: 'Mock Series', cast: ['Jane Actor', 'Other Person'], director: [], ...posters('series'), genres: ['Comedy'], videos };
 
 const stream = (res, label, file, extra = '') => ({
