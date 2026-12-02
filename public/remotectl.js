@@ -1,0 +1,47 @@
+'use strict';
+/* The app window's half of the phone remote (server: src/lib/remote.js). Commands from a paired phone arrive over an event stream and
+   are carried out with the app's own functions, exactly as if clicked here; what's playing is reported back every second so the
+   phone can show it. Uses resumeWatching()/toast()/api() from app.js, Player.remote, Live.remote and Live.watchChannel. */
+const RemoteCtl = (() => {
+  let es = null, lastSent = '', lastAt = 0;
+
+  function status() {
+    if (typeof Player !== 'undefined' && Player.remote.active()) return Player.remote.status();
+    if (typeof Live !== 'undefined' && Live.remote && Live.remote.active()) return Live.remote.status();
+    return { kind: 'idle' };
+  }
+  /** Report what's playing: at once when it changed, otherwise every few seconds (the phone treats silence as "nothing"). */
+  function report(force) {
+    const s = status(), key = JSON.stringify({ ...s, pos: undefined });
+    if (!force && key === lastSent && Date.now() - lastAt < (s.kind === 'idle' ? 8000 : 1000)) return;
+    lastSent = key; lastAt = Date.now();
+    fetch('/api/remote/state', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(s) }).catch(() => {});
+  }
+
+  async function run(c) {
+    try {
+      if (c.type === 'play') { toast(`From your phone: ${c.item.name || 'playing'}`); await resumeWatching(c.item); }
+      else if (c.type === 'channel') await Live.watchChannel(c.ch);
+      else if (c.type === 'game') {
+        const r = await api(`/nba/game?id=${encodeURIComponent(c.id)}&start=${c.start}`);
+        const ok = (r.streams || []).filter((s) => !s.failed);
+        if (!ok.length) return toast('No channel found for that game');
+        const pick = (s) => ({ id: s.id, num: s.num, name: s.name, logo: s.logo });
+        await Live.watchChannel(pick(ok[0]), ok.slice(1).map(pick));
+      } else if (c.type === 'ctl') {
+        if (Player.remote.active()) Player.remote.ctl(c.action, c.value);
+        else if (Live.remote.active()) Live.remote.ctl(c.action, c.value);
+      }
+    } catch (e) { toast(e.message || 'The phone’s request didn’t work'); }
+    setTimeout(() => report(true), 300);
+  }
+
+  function connect() {
+    if (es || typeof EventSource === 'undefined') return;
+    es = new EventSource('/api/remote/events');   // reconnects by itself if the app's server restarts
+    es.onmessage = (e) => { let c; try { c = JSON.parse(e.data); } catch { return; } run(c); };
+  }
+  connect();
+  setInterval(() => report(false), 1000);
+  return { report };
+})();

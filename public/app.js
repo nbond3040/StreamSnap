@@ -542,6 +542,40 @@ function diagCard(check) {
     where);
 }
 
+/** Settings > Phone remote: switch it on, scan the code with the phone's camera, and see (or forget) the paired phones. */
+function remoteCard() {
+  const body = h('div', {});
+  let timer = null;
+  const qrSvg = (text) => { try { const q = qrcode(0, 'M'); q.addData(text); q.make(); const box = h('div', { class: 'rm-qr' }); box.innerHTML = q.createSvgTag({ cellSize: 5, margin: 3, scalable: true }); return box; } catch { return null; } };
+  const ago = (t) => { const m = Math.round((Date.now() - t) / 60000); return !t ? '' : m < 2 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 * 2 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`; };
+  async function draw(r) {
+    clearTimeout(timer);
+    if (!document.body.contains(body) && r) return;   // left Settings
+    const toggle = async (on) => { try { draw(await api('/remote/enable', { on })); } catch (e) { toast(e.message); } };
+    if (!r.enabled) {
+      body.replaceChildren(h('p', { class: 'subtle', style: 'margin:0 0 10px' }, 'Control StreamSnap from your phone: see what’s playing, pause, skip, change the volume or channel, and start movies, shows, channels and games. Your phone needs to be on the same Wi-Fi.'),
+        h('button', { type: 'button', class: 'btn', onclick: () => toggle(true) }, 'Turn on phone remote'));
+    } else {
+      const devices = r.devices.length ? h('div', { class: 'rm-devs' }, h('b', {}, 'Paired phones'),
+        r.devices.map((d) => h('div', { class: 'rm-dev' }, h('span', {}, d.name, h('small', { class: 'subtle' }, ` · used ${ago(d.seen)}`)),
+          h('button', { type: 'button', class: 'btn ghost sm', onclick: async () => draw(await api('/remote/forget', { id: d.id })) }, 'Forget')))) : null;
+      body.replaceChildren(...[
+        r.pairUrl ? h('div', { class: 'rm-pair' }, qrSvg(r.pairUrl),
+          h('div', {}, h('b', {}, 'Scan with your phone’s camera'),
+            h('p', { class: 'subtle' }, 'Or open ', h('code', {}, r.urls[0]), ' in the phone’s browser and enter the code:'),
+            h('div', { class: 'rm-pin' }, r.pin.replace(/(\d{3})(\d{3})/, '$1 $2')),
+            h('small', { class: 'subtle' }, 'The code works once and changes every 15 minutes. Add the page to your phone’s home screen to open it like an app.'),
+            r.urls.length > 1 && h('small', { class: 'subtle', style: 'display:block;margin-top:6px' }, 'Other addresses for this computer: ' + r.urls.slice(1).join(', '))))
+          : h('p', { class: 'notice warn' }, 'This computer doesn’t seem to be on a home network (no local address found).'),
+        devices,
+        h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { type: 'button', class: 'btn ghost sm', onclick: () => toggle(false) }, 'Turn off phone remote'))].filter(Boolean));
+      timer = setTimeout(async () => { if (document.body.contains(body)) draw(await api('/remote/info').catch(() => r)); }, 20000);   // new code, newly paired phones
+    }
+  }
+  api('/remote/info').then(draw).catch((e) => body.replaceChildren(h('p', { class: 'subtle' }, e.message)));
+  return h('div', { class: 'card2' }, h('h2', {}, 'Phone remote'), body);
+}
+
 /** What the Video conversion setting says about this computer's graphics card. */
 function encoderNote(e) {
   if (!e) return '';
@@ -635,6 +669,7 @@ async function settings() {
       field('Anime audio', select('animeAudio', { sub: 'Subbed: Japanese audio with subtitles', dub: 'Dubbed: audio in my language' }), 'What Play starts with for anime. You can switch while watching.'),
       check('autoplayNext', 'Autoplay next episode', 'When an episode ends, the next one starts after a short countdown. You can cancel it.'),
       check('subtitles', 'Fetch captions in my language', 'Captions are always off until you turn them on in the player.')),
+    remoteCard(),
     diagCard(check),
     h('div', { class: 'card2' }, h('h2', {}, 'Playback'),
       field('Player', select('player', { browser: 'Built-in player (quality switching, captions, next episode)', auto: 'External: mpv → VLC', mpv: 'External: mpv', vlc: 'External: VLC' }),

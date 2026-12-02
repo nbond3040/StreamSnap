@@ -38,6 +38,8 @@ const DEFAULTS = {
   animeAudio: 'sub',           // anime: sub (Japanese audio + subtitles) | dub (dubbed audio)
   diagnostics: true,           // keep a diagnostics log (stalls, provider speed, background work) to send when something misbehaves
   autoplayNext: true,          // start the next episode automatically when one ends
+  remoteEnabled: false,        // the phone remote's server on the home network (Settings > Phone remote)
+  remotePort: 7879,
   liveFormat: 'auto',          // auto (HLS segments when the provider offers them, else the continuous .ts stream) | ts
   liveDelay: 'balanced',       // low (4 s behind live) | balanced (8 s) | stable (20 s)
   videoEncoder: 'auto',        // auto (NVIDIA graphics card when it works, else processor) | cpu

@@ -673,5 +673,21 @@ const Live = (() => {
     play(ch, list);
   }
 
-  return { view, toggleFav, watchChannel };
+  // what the phone remote (remotectl.js) sees and can do while a channel plays
+  const remote = {
+    active: () => !$('#livePlayer').hidden && !!current,
+    status: () => ({ kind: 'live', title: current ? disp(current) : '', sub: $('#lpNow').textContent || '', poster: (current && current.logo) || '',
+      paused: video.paused, volume: Math.round(video.volume * 100) / 100, muted: video.muted, fullscreen: !!document.fullscreenElement }),
+    ctl(action, v) {
+      if (action === 'toggle') video.paused ? video.play().catch(() => {}) : video.pause();
+      else if (action === 'channel') zap(v > 0 ? 1 : -1);
+      else if (action === 'volume') setVol(v);
+      else if (action === 'mute') $('#lpMute').click();
+      else if (action === 'fullscreen') fullscreen();
+      else if (action === 'stop') close();
+      wake(true);
+    },
+  };
+
+  return { view, toggleFav, watchChannel, remote };
 })();

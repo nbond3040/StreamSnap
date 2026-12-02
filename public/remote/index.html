@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#0f0d17">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="StreamSnap">
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icon.svg">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<title>StreamSnap Remote</title>
+<link rel="stylesheet" href="/remote.css">
+</head>
+<body>
+<header id="top"><img src="/icon.svg" alt=""><b>Stream<span>Snap</span></b><small id="conn"></small></header>
+<main id="view"></main>
+<nav id="tabs">
+  <button data-tab="now"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg><span>Playing</span></button>
+  <button data-tab="browse"><svg viewBox="0 0 24 24"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg><span>Browse</span></button>
+  <button data-tab="live"><svg viewBox="0 0 24 24"><path d="M3 7h18v12H3zM8 3l4 4 4-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg><span>Live TV</span></button>
+  <button data-tab="nba"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M3 12h18M12 3v18M5.6 5.6c3.6 3.6 3.6 9.2 0 12.8M18.4 5.6c-3.6 3.6-3.6 9.2 0 12.8" fill="none" stroke="currentColor" stroke-width="1.6"/></svg><span>NBA</span></button>
+</nav>
+<div id="sheet" hidden><div class="sheet-back"></div><div class="sheet-card"></div></div>
+<div id="toast" hidden></div>
+<script src="/remote.js"></script>
+</body>
+</html>

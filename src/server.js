@@ -33,6 +33,7 @@ const franchise = require('./lib/franchise');
 const diag = require('./lib/diag');
 const gpuenc = require('./lib/gpu');
 const chanquality = require('./lib/chanquality');
+const remote = require('./lib/remote');
 
 // ---- the best feed for a game: channels ranked by what they really send (see lib/chanquality.js) ----
 const rankByQuality = (cands) => nba.rankByQuality(cands, chanquality);
@@ -558,6 +559,7 @@ function createServer(port) {
   // A failure in one request (a dead link, a dropped connection) must never take the whole app down.
   if (!guarded) { guarded = true; process.on('unhandledRejection', (e) => console.error('unhandled:', e && e.message ? e.message : e)); }
   gpuenc.detect();   // in the background: the first conversion waits for it only if it hasn't finished yet
+  if (config.loadConfig().remoteEnabled) remote.start(() => selfPort || port).catch((e) => diag.log('remote.fail', { error: String(e.message).slice(0, 120) }));
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   const routes = {
     async 'GET /api/config'() { return redacted(config.loadConfig()); },
@@ -926,6 +928,18 @@ function createServer(port) {
       }
       catch (e) { throw new HttpError(e.status || 400, e.message); }
     },
+    // ---- Phone remote (lib/remote.js) ----
+    async 'GET /api/remote/info'() { return remote.info(); },
+    async 'POST /api/remote/enable'(req) {
+      const on = !!(await readBody(req)).on;
+      config.saveConfig({ remoteEnabled: on });
+      if (on) { try { await remote.start(() => selfPort || port); } catch (e) { throw new HttpError(500, `Couldn’t start the phone remote: ${e.message}`); } }
+      else remote.stop();
+      return remote.info();
+    },
+    async 'POST /api/remote/forget'(req) { remote.forget(String((await readBody(req)).id || '')); return remote.info(); },
+    // the app window reports what's playing (the phone shows it)
+    async 'POST /api/remote/state'(req) { remote.setState(await readBody(req)); return { ok: true }; },
     async 'GET /api/dvr/active'() { return { recording: [...offline.active.values()].filter((a) => a.kind === 'rec').length }; },
     async 'POST /api/dvr/stop'(req) { offline.stopRecording(String((await readBody(req)).id)); return { ok: true }; },
     async 'GET /api/library'() {
@@ -1000,6 +1014,7 @@ function createServer(port) {
       }
       let m;
       if ((m = /^\/api\/stream\/([0-9a-f]{20})$/.exec(url.pathname)) && req.method === 'GET') return await proxyStream(req, res, m[1]);
+      if (url.pathname === '/api/remote/events' && req.method === 'GET') return remote.attachApp(req, res);   // commands from the phone, to the app window
       // for ffmpeg / ffprobe on this computer only (they read the file from here, see lib/source.js)
       if ((m = /^\/api\/src\/([0-9a-f]{20})$/.exec(url.pathname)) && req.method === 'GET') {
         if (!streamsByRef.has(m[1])) throw new HttpError(404, 'Not found');

@@ -575,5 +575,23 @@ const Player = (() => {
   });
   addEventListener('beforeunload', () => { if (!root.hidden) markProgress(); });
 
-  return { open, close };
+  // what the phone remote (remotectl.js) sees and can do while a movie or episode plays
+  const remote = {
+    active: () => !root.hidden && !!ctx,
+    status: () => ({ kind: 'vod', title: ctx.title, sub: ctx.subtitleLine || '', poster: (ctx.meta && ctx.meta.poster) || '', pos: Math.round(cur()), dur: Math.round(total()),
+      paused: video.paused, volume: Math.round(video.volume * 100) / 100, muted: video.muted, captions: allSubs().length > 0, fullscreen: !!document.fullscreenElement }),
+    ctl(action, v) {
+      if (action === 'toggle') toggle();
+      else if (action === 'skip') seekTo(Math.max(0, cur() + (v || 0)));
+      else if (action === 'seek') seekTo(Math.max(0, Math.min(Math.max(0, total() - 2), v || 0)));
+      else if (action === 'volume') { video.volume = Math.max(0, Math.min(1, v)); video.muted = video.volume === 0; }
+      else if (action === 'mute') video.muted = !video.muted;
+      else if (action === 'fullscreen') fullscreen();
+      else if (action === 'captions') cycleCaptions();
+      else if (action === 'stop') close();
+      wake();
+    },
+  };
+
+  return { open, close, remote };
 })();
