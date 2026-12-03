@@ -396,7 +396,9 @@ select option { background:var(--s2); color:var(--fg); }
 /* Live TV guide grid */
 .lv-mode { margin-left:auto; font-size:.85em; }
 .lv-tools { display:flex; flex-direction:column; gap:.5em; align-items:flex-start; }
-.live-bar.lv-top { position:sticky; top:68px; z-index:5; margin:-.4em 0 .5em; padding:.6em 0; background:hsl(var(--bg-c) / .9); backdrop-filter:blur(12px); }
+.live-bar.lv-top { position:sticky; top:68px; z-index:5; margin:-.4em 0 .5em; padding:.6em 0; transition:background .15s; }
+.live.live-col:has(> .lv-top) { row-gap:0; }
+.live-bar.lv-top.stuck { background:hsl(var(--bg-c) / .82); backdrop-filter:blur(14px); }   /* only once the list scrolls under it */
 .lv-top input[type=search] { max-width:none; }
 .lv-top .lv-mode { margin-left:auto; }
 .lv-top .lv-every { white-space:nowrap; }

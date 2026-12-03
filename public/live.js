@@ -171,6 +171,9 @@ const Live = (() => {
   }
 
   // --- layout 2: dropdowns above the list ---
+  // the pinned bar is see-through until the list scrolls under it
+  const stuck = () => { const bar = document.querySelector('.lv-top'); if (bar) bar.classList.toggle('stuck', window.scrollY > 8); };
+  window.addEventListener('scroll', stuck, { passive: true });
   function toolbar(search, manage) {
     const rs = regions(), s = state.sel;
     const regionOf = s.type === 'region' ? s.id : s.type === 'cat' ? catById.get(s.id)?.region : null;
@@ -183,7 +186,7 @@ const Live = (() => {
       h('option', { value: '*' }, `All ${regionOf}`), ...(rs.find((r) => r.name === regionOf)?.cats || []).map((c) => h('option', { value: c.id }, `${c.label} (${n(c.count)})`))) : null;
     if (catSel) catSel.value = s.type === 'cat' ? s.id : '*';
     const bar = h('div', { class: 'live-bar lv-top' }, mode !== 'events' && regSel, mode !== 'events' && catSel, search, manage, modeSwitch());
-    requestAnimationFrame(() => { const top = $('#top'); bar.style.top = (top ? top.offsetHeight : 0) + 'px'; });   // stays under the app's header
+    requestAnimationFrame(() => { const top = $('#top'); bar.style.top = (top ? top.offsetHeight : 0) + 'px'; stuck(); });   // stays under the app's header
     return bar;
   }
 
