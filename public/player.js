@@ -162,7 +162,7 @@ const Player = (() => {
   video.addEventListener('error', async () => {
     if (!stream || !video.getAttribute('src')) return;
     if (mode === 'compat' && info.video === 'hevc' && info.copyVideo && !forceTx.has(stream.ref)) {   // passed-through HEVC didn't decode here
-      Diag.log('hevc.fallback', { key: `vod:${stream.ref}`, code: video.error ? video.error.code : null });
+      Diag.log('hevc.fallback', { key: `vod:${stream.ref}`, code: video.error ? video.error.code : null }); hevcFailed();
       forceTx.add(stream.ref); info.copyVideo = false; const t = cur(); stopFeed(); return setSource(t, true);
     }
     if (feed) {                                            // fed through MSE and the browser choked on it: play it the plain way
@@ -246,7 +246,7 @@ const Player = (() => {
     // passed-through HEVC that this window can't actually decode plays sound with no picture and raises no error: convert it instead
     if (!root.hidden && !video.paused && mode === 'compat' && info.video === 'hevc' && info.copyVideo && !forceTx.has(stream.ref) && video.currentTime > 3
       && (!video.videoWidth || (video.getVideoPlaybackQuality && video.getVideoPlaybackQuality().totalVideoFrames === 0))) {
-      Diag.log('hevc.fallback', { key: `vod:${stream.ref}`, reason: 'no picture' });
+      Diag.log('hevc.fallback', { key: `vod:${stream.ref}`, reason: 'no picture' }); hevcFailed();
       forceTx.add(stream.ref); info.copyVideo = false; const t = cur(); stopFeed(); setSource(t, true); return;
     }
     if (root.hidden || video.paused || video.muted || video.currentTime < 3 || mode === 'compat' || fellBack) return;

@@ -17,7 +17,8 @@ app.commandLine.appendSwitch('class', 'streamsnap'); // lets the desktop match t
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 // Hardware video decoding on Linux; software decoding of big 1080p/4K files is what makes video lag behind audio.
 // HEVC: decoded on the graphics chip where it can be (most of today's releases are HEVC; otherwise they're re-encoded on the CPU)
-app.commandLine.appendSwitch('enable-features', 'VaapiVideoDecoder,VaapiVideoDecodeLinuxGL,VaapiIgnoreDriverChecks,PlatformHEVCDecoderSupport');
+// (Chromium has renamed the Linux decode switch over time: both names are given, an unknown one is ignored.)
+app.commandLine.appendSwitch('enable-features', 'VaapiVideoDecoder,VaapiVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxGL,VaapiIgnoreDriverChecks,PlatformHEVCDecoderSupport');
 app.commandLine.appendSwitch('ignore-gpu-blocklist');
 
 if (!SMOKE && !app.requestSingleInstanceLock()) app.quit();

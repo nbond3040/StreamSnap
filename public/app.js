@@ -997,8 +997,23 @@ view.addEventListener('wheel', (e) => {
     const t = `video/mp4; codecs="${c}"`;
     try { return document.createElement('video').canPlayType(t) !== '' || !!(window.MediaSource && MediaSource.isTypeSupported(t)); } catch { return false; }
   };
-  api('/caps', { hevc: ok('hvc1.1.6.L153.90'), hevc10: ok('hvc1.2.4.L153.90'), mse: !!window.MediaSource }).catch(() => {});
+  // HEVC that claimed support but failed to decode (see hevcFailed in player.js) is left to the converter for a week, or until this
+  // window's browser version changes (a driver or app update may fix it): otherwise every HEVC title pays a failed attempt first.
+  let broken = null; try { broken = JSON.parse(localStorage.getItem('ss.hevcBroken')); } catch { /* none */ }
+  const skip = broken && broken.ua === navigator.userAgent && Date.now() - broken.at < 7 * 86400000;
+  // for the diagnostics: whether each codec would decode on the graphics chip ("hardware") or the processor ("software")
+  const hwOf = async (c) => {
+    try { const r = await navigator.mediaCapabilities.decodingInfo({ type: 'media-source', video: { contentType: `video/mp4; codecs="${c}"`, width: 1920, height: 1080, bitrate: 8e6, framerate: 30 } });
+      return !r.supported ? 'no' : r.powerEfficient ? 'hardware' : 'software'; } catch { return 'unknown'; }
+  };
+  Promise.all([hwOf('avc1.640028'), hwOf('hvc1.1.6.L153.90')]).then(([h264, hevc]) => api('/caps', {
+    hevc: !skip && ok('hvc1.1.6.L153.90'), hevc10: !skip && ok('hvc1.2.4.L153.90'), mse: !!window.MediaSource, hw: { h264, hevc, ...(skip ? { hevcSkipped: 'failed before' } : {}) } })).catch(() => {});
 })();
+/** Passed-through HEVC didn't decode in this window after all: stop offering it (see above), so the next title is converted straight away. */
+function hevcFailed() {
+  try { localStorage.setItem('ss.hevcBroken', JSON.stringify({ ua: navigator.userAgent, at: Date.now() })); } catch { /* optional */ }
+  api('/caps', { hevc: false, hevc10: false, mse: !!window.MediaSource, reason: 'failed' }).catch(() => {});
+}
 Promise.allSettled([api('/info'), api('/library'), api('/config')]).then(([info, lib, cfg]) => {
   if (info.status === 'fulfilled') APPINFO = info.value;
   if (lib.status === 'fulfilled') lib.value.library.forEach((m) => libraryIds.add(m.id));

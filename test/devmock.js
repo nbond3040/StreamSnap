@@ -237,7 +237,7 @@ http.createServer((req, res) => {
       flaky.hlsStart = flaky.hlsStart || {}; flaky.hlsStart[m[1]] = flaky.hlsStart[m[1]] || Date.now();
       const SEG = Number(process.env.MOCK_HLS_SEG || 2);   // the length the segments were cut to (real providers: often ~10 s)
       const now = Math.floor((Date.now() - flaky.hlsStart[m[1]]) / (SEG * 1000)) + Math.ceil(12 / SEG);   // the newest segment; ~12 s of backlog
-      const first = Math.max(0, now - Math.ceil(16 / SEG));
+      const first = Math.max(0, now - Math.ceil(Number(process.env.MOCK_HLS_BACK ?? 16) / SEG));   // MOCK_HLS_BACK=0: a playlist listing only the newest segment
       const segs = []; for (let q = first; q <= now && q < files.length; q++) segs.push(`#EXTINF:${SEG}.0101,\nseg/${q}.ts`);   // fractional, like real providers
       res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' });
       return res.end(`#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:${SEG + 1}\n#EXT-X-MEDIA-SEQUENCE:${first}\n${segs.join('\n')}\n${now >= files.length - 1 ? '#EXT-X-ENDLIST\n' : ''}`);

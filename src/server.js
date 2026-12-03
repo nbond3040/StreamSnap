@@ -535,7 +535,16 @@ async function gpuReport() {
     const { app } = require('electron');
     const status = app.getGPUFeatureStatus();
     const info = await app.getGPUInfo('complete').catch(() => null);
-    const dec = ((info && info.videoDecoding) || []).map((d) => `${d.profile || d.codec || '?'} ${d.maxResolution ? `${d.maxResolution.width}x${d.maxResolution.height}` : ''}`.trim());
+    // Electron's names for the decoder list vary between versions: report whatever decode-related entries it has
+    const dec = [];
+    const walk = (o, at, depth) => {
+      if (!o || typeof o !== 'object' || depth > 4 || dec.length >= 40) return;
+      for (const [k, v] of Object.entries(o)) {
+        if (/decod/i.test(k) && !/jpeg/i.test(k)) dec.push(`${at}${k}: ${JSON.stringify(v).slice(0, 240)}`);
+        else walk(v, `${at}${k}.`, depth + 1);
+      }
+    };
+    walk(info, '', 0);
     const dev = ((info && info.gpuDevice) || []).map((g) => `${g.vendorString || g.vendorId} ${g.deviceString || g.deviceId}${g.active ? ' (active)' : ''}`);
     return { videoDecode: status.video_decode, gpuCompositing: status.gpu_compositing, devices: dev, hardwareDecodes: dec.slice(0, 40) };
   } catch (e) { return { error: String(e.message).slice(0, 120) }; }
@@ -879,7 +888,8 @@ function createServer(port) {
     async 'POST /api/caps'(req) {
       const b = await readBody(req);
       clientCaps.hevc = b.hevc === true; clientCaps.hevc10 = b.hevc10 === true;
-      diag.log('caps', { hevc: clientCaps.hevc, hevc10: clientCaps.hevc10, mse: b.mse === true });
+      const hw = b.hw && typeof b.hw === 'object' ? Object.fromEntries(Object.entries(b.hw).filter(([k, v]) => /^\w{1,12}$/.test(k) && typeof v === 'string').slice(0, 6).map(([k, v]) => [k, v.slice(0, 40)])) : undefined;
+      diag.log('caps', { hevc: clientCaps.hevc, hevc10: clientCaps.hevc10, mse: b.mse === true, ...(b.reason === 'failed' ? { reason: 'HEVC failed to decode here' } : {}), ...(hw ? { hw } : {}) });
       return clientCaps;
     },
     async 'GET /api/diagnostics'() {
