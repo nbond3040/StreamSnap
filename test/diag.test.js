@@ -84,3 +84,16 @@ test('the report includes the environment and the period\'s events', async () =>
   assert.ok(r.events.some((e) => e.type === 'busy.start'));
   assert.ok(Array.isArray(r.summary.findings));
 });
+
+test('diag: caption findings', () => {
+  const { summarize } = require('../src/lib/diag');
+  const now = Date.now();
+  const s = summarize([
+    { t: now - 5000, type: 'subs.list', key: 'vod:a', found: 3, forFile: 1, hashed: true },
+    { t: now - 4000, type: 'subs.list', key: 'vod:b', found: 2, forFile: 0, hashed: false },
+    { t: now - 3000, type: 'subs.delay', key: 'vod:b', delay: 1, source: 'download', forFile: false },
+    { t: now - 2000, type: 'subs.delay', key: 'vod:b', delay: 2.5, source: 'download', forFile: false },
+  ], now - 60000);
+  assert.ok(s.findings.some((f) => /looked up for 2 video\(s\); 1 had a track made for that exact file \(1 couldn’t be fingerprinted\)/.test(f)), s.findings.join('\n'));
+  assert.ok(s.findings.some((f) => /adjusted by hand for 1 video\(s\): \+2.5 s \(download\)/.test(f)), s.findings.join('\n'));
+});

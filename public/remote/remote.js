@@ -114,7 +114,10 @@ function buildVod() {
     h('div', { class: 'row2' },
       h('button', { onclick: () => cmd({ type: 'ctl', action: 'captions' }) }, icon('cc'), 'Captions'),
       h('button', { onclick: () => cmd({ type: 'ctl', action: 'fullscreen' }) }, icon('full'), 'Fullscreen'),
-      h('button', { class: 'danger', onclick: () => cmd({ type: 'ctl', action: 'stop' }, 'Stopped') }, icon('stop'), 'Stop')));
+      h('button', { class: 'danger', onclick: () => cmd({ type: 'ctl', action: 'stop' }, 'Stopped') }, icon('stop'), 'Stop')),
+    h('div', { class: 'row2' },
+      h('button', { onclick: () => cmd({ type: 'ctl', action: 'subdelay', value: -0.5 }, 'Captions earlier') }, 'Captions −0.5 s'),
+      h('button', { onclick: () => cmd({ type: 'ctl', action: 'subdelay', value: 0.5 }, 'Captions later') }, 'Captions +0.5 s')));
   return e;
 }
 function buildLive() {

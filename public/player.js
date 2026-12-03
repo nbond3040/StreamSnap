@@ -27,7 +27,7 @@ const Player = (() => {
     $('#pSub').textContent = ctx.subtitleLine || '';
     if (inPip) { inPip = false; document.exitPictureInPicture().catch(() => {}); }   // something new chosen while one played in the small window
     root.hidden = false; document.body.style.overflow = 'hidden';
-    embedded = []; buildSubs(); buildMenus();
+    embedded = []; subDelay = delayFor(); buildSubs(); buildMenus();
     $('#pAudio').hidden = !ctx.anime; updateAudioBtn();
     $('#pEps').hidden = !ctx.series;
     $('#pExt').hidden = !(window.APPINFO && (APPINFO.players.mpv || APPINFO.players.vlc));
@@ -45,6 +45,7 @@ const Player = (() => {
     info = await api('/probe?ref=' + s.ref + alParam()).catch(() => ({ mode: 'direct' }));
     if (my !== token) return;
     adoptEmbeddedSubs(s);
+    refreshSubs(s, my);
     Diag.log('play', { key: `vod:${s.ref}`, title: String(ctx.title || '').slice(0, 80), episode: ctx.subtitleLine ? String(ctx.subtitleLine).slice(0, 60) : undefined, res: s.resolution, mode: info.mode === 'compat' || (audioDelay !== 0 && info.ffmpeg) ? 'compat' : 'direct', video: info.video || '', audio: info.audio || '', copy: !!info.copyVideo, sizeMB: s.size ? Math.round(s.size / 1e6) : null, mins: info.duration ? Math.round(info.duration / 60) : null, at: Math.round(at || 0), anime: ctx.anime ? ctx.anime.kind : undefined });
     duration = info.duration || 0;
     mode = info.mode === 'compat' || (audioDelay !== 0 && info.ffmpeg) ? 'compat' : 'direct';
@@ -412,7 +413,26 @@ const Player = (() => {
     }
     return cues;
   }
-  const allSubs = () => [...ctx.subs, ...embedded];
+  // the file's own subtitles in your language come first (timed to this very file), then downloaded ones (those made for this file first)
+  const allSubs = () => {
+    const own = embedded.filter((e) => e.native && !e.forced);
+    return [...own, ...ctx.subs, ...embedded.filter((e) => !own.includes(e))];
+  };
+  const subKey = (x) => (x && (x.ref || x.url)) || '';
+  /** Once the release is known, ask again for subtitles by that file's fingerprint and name (the first list was by title only). */
+  async function refreshSubs(s, my) {
+    if (!ctx.type || !ctx.vid) return;
+    const list = await api(`/subtitles?type=${ctx.type}&id=${encodeURIComponent(ctx.vid)}&ref=${s.ref}`).catch(() => null);
+    if (!list || my !== token || stream !== s) return;
+    const on = activeSub >= 0 ? allSubs()[activeSub] : null;
+    if (on && !embedded.includes(on) && !list.some((x) => subKey(x) === subKey(on))) list.push(on);   // keep the one being read
+    const had = new Map(subTracks.filter((t) => t.cues && t.cues.length).map((t) => [subKey(t.sub), t.cues]));
+    ctx.subs = list;
+    buildSubs();
+    for (const t of subTracks) { const c = had.get(subKey(t.sub)); if (c) t.cues = c; }
+    shiftCues();
+    if (on) setSub(allSubs().findIndex((x) => subKey(x) === subKey(on)), true);
+  }
   /** Subtitles inside the file (anime). Sub-mode anime turns on the full-dialogue track in the viewer's language by itself, since the audio isn't. */
   function adoptEmbeddedSubs(s) {
     const keep = activeSub >= 0 && subTracks[activeSub] ? subTracks[activeSub].sub.label : null;
@@ -423,7 +443,7 @@ const Player = (() => {
     if (ctx.anime && ctx.anime.kind === 'sub' && embedded.length) {
       const own = embedded.map((e, i) => ({ e, i })).filter((x) => x.e.native);
       const best = own.find((x) => x.e.def && !x.e.forced && !/sign|song/i.test(x.e.title)) || own.find((x) => !x.e.forced && !/sign|song/i.test(x.e.title)) || own[0];
-      if (best) setSub(ctx.subs.length + best.i);
+      if (best) setSub(allSubs().indexOf(best.e));
     }
   }
   const alParam = () => (ctx && ctx.anime && ctx.anime.audioLang[ctx.anime.kind] ? `&al=${ctx.anime.audioLang[ctx.anime.kind]}` : '');
@@ -464,16 +484,23 @@ const Player = (() => {
       h('button', { class: 'on', 'data-i': -1, onclick: () => setSub(-1) }, 'Off'),
       ...allSubs().map((s, i) => h('button', { 'data-i': i, onclick: () => setSub(i) }, s.label)));
     if (!allSubs().length) m.append(h('div', { class: 'mh' }, 'No captions found'));
+    else m.append(h('div', { class: 'mh' }, 'Caption timing'),
+      h('div', { class: 'sync' }, h('span', {}, 'Delay'), h('span', { class: 'st' },
+        h('button', { class: 'pbtn', title: 'Captions earlier (G)', onclick: () => nudgeSubs(-0.25) }, '−'), h('output', { id: 'pSubDelay' }, delayText()),
+        h('button', { class: 'pbtn', title: 'Captions later (H)', onclick: () => nudgeSubs(0.25) }, '+'))),
+      h('button', { class: 'resync', onclick: () => nudgeSubs(-subDelay) }, h('span', {}, 'Reset timing'), h('small', {}, 'G / H')));
     $('#pCC').classList.remove('on');
   }
-  async function setSub(i) {
+  async function setSub(i, quiet) {
     $('#pCCMenu').hidden = true;
     activeSub = i;
+    const chosen = allSubs()[i];
+    if (chosen && !quiet) Diag.log('subs.on', { key: stream ? `vod:${stream.ref}` : '', source: embedded.includes(chosen) ? 'in-file' : 'download', forFile: chosen.match === 'file', delay: subDelay || undefined });
     subTracks.forEach((t, j) => { t.track.mode = j === i ? 'showing' : 'disabled'; });
     $('#pCCMenu').querySelectorAll('button').forEach((b) => b.classList.toggle('on', +b.dataset.i === i));
     $('#pCC').classList.toggle('on', i >= 0);
     const t = subTracks[i];
-    if (t && !t.cues) {
+    if (t && (!t.cues || !t.cues.length)) {   // not loaded yet, or an earlier try came back empty: try again
       if (t.sub.url) toast('Reading the subtitles from the file…');
       await loadCues(t);
     }
@@ -493,7 +520,7 @@ const Player = (() => {
     for (const t of subTracks) {
       if (!t.cues) continue;
       for (const c of [...(t.track.cues || [])]) t.track.removeCue(c);
-      for (const c of t.cues) if (c.end - offset > 0) t.track.addCue(new VTTCue(Math.max(0, c.start - offset), c.end - offset, c.text));
+      for (const c of t.cues) { const a = c.start + subDelay - offset, b = c.end + subDelay - offset; if (b > 0) t.track.addCue(new VTTCue(Math.max(0, a), b, c.text)); }
     }
   }
   $('#pCC').onclick = () => toggleMenu('#pCCMenu');
@@ -502,6 +529,22 @@ const Player = (() => {
     const m = $(sel), show = m.hidden;
     document.querySelectorAll('.menu').forEach((x) => (x.hidden = true));
     m.hidden = !show;
+  }
+  // ---------- caption timing: a delay you set by hand, remembered for the show or movie (G earlier, H later) ----------
+  let subDelay = 0, delayLog;
+  const delayKey = () => (ctx && ctx.meta && ctx.meta.id) || (ctx && ctx.key) || '';
+  const delays = () => { try { return JSON.parse(localStorage.getItem('ss.subDelay')) || {}; } catch { return {}; } };
+  const delayFor = () => Number(delays()[delayKey()]) || 0;
+  const delayText = () => (subDelay === 0 ? '0 s' : `${subDelay > 0 ? '+' : '−'}${Math.abs(subDelay)} s`);
+  function nudgeSubs(d) {
+    subDelay = Math.round(Math.max(-60, Math.min(60, subDelay + d)) * 100) / 100;
+    const all = delays(); if (subDelay) all[delayKey()] = subDelay; else delete all[delayKey()];
+    try { localStorage.setItem('ss.subDelay', JSON.stringify(all)); } catch { /* storage off */ }
+    shiftCues();
+    const out = $('#pSubDelay'); if (out) out.textContent = delayText();
+    toast(subDelay === 0 ? 'Caption timing reset' : `Captions ${Math.abs(subDelay)} s ${subDelay > 0 ? 'later' : 'earlier'}`);
+    clearTimeout(delayLog);
+    delayLog = setTimeout(() => { const t = subTracks[activeSub]; Diag.log('subs.delay', { key: stream ? `vod:${stream.ref}` : '', delay: subDelay, source: t ? (embedded.includes(t.sub) ? 'in-file' : 'download') : 'none', forFile: !!(t && t.sub.match === 'file') }); }, 2500);
   }
   function cycleCaptions() { if (allSubs().length) setSub(activeSub >= 0 ? -1 : 0); else toast('No captions found'); }
 
@@ -596,6 +639,8 @@ const Player = (() => {
     else if (k === 'p') pip();
     else if (k === 'm') video.muted = !video.muted;
     else if (k === 'c') cycleCaptions();
+    else if (k === 'g') nudgeSubs(e.shiftKey ? -1 : -0.25);
+    else if (k === 'h') nudgeSubs(e.shiftKey ? 1 : 0.25);
     else if (k === 'a' && ctx.anime) switchAudio();
     else if (k === 'y') { toast('Re-syncing picture and sound…'); load(stream, cur(), !video.paused); }
     else if (k === 'e' && ctx.series) $('#pSide').hidden ? openSide() : closeSide();
@@ -616,6 +661,7 @@ const Player = (() => {
       else if (action === 'mute') video.muted = !video.muted;
       else if (action === 'fullscreen') fullscreen();
       else if (action === 'captions') cycleCaptions();
+      else if (action === 'subdelay') nudgeSubs(Number(v) || 0);
       else if (action === 'stop') close();
       wake();
     },

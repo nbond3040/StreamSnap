@@ -95,7 +95,7 @@ const COMMANDS = {
   play: (b) => b.item && /^(tt\d+|kitsu:\d+)$/.test(b.item.id) && /^(movie|series)$/.test(b.item.type) && (!b.item.videoId || /^[\w:.-]{1,40}$/.test(b.item.videoId)),
   channel: (b) => b.ch && Number.isInteger(Number(b.ch.id)),
   game: (b) => /^\d{1,12}$/.test(String(b.id)) && Number.isFinite(Number(b.start)),
-  ctl: (b) => ['toggle', 'skip', 'seek', 'volume', 'mute', 'fullscreen', 'stop', 'channel', 'captions'].includes(b.action) && (b.value === undefined || Number.isFinite(Number(b.value))),
+  ctl: (b) => ['toggle', 'skip', 'seek', 'volume', 'mute', 'fullscreen', 'stop', 'channel', 'captions', 'subdelay'].includes(b.action) && (b.value === undefined || Number.isFinite(Number(b.value))),
 };
 function cleanCommand(b) {
   if (!b || typeof b !== 'object' || !COMMANDS[b.type] || !COMMANDS[b.type](b)) return null;

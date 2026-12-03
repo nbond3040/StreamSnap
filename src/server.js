@@ -78,6 +78,7 @@ const langName = (tag) => { const k = String(tag || '').toLowerCase(); return (O
 const metaFor = (type, id) => (anime.isKitsuId(id) ? kitsu.meta(id) : cinemeta.meta(type, id));
 const personCache = new Map();   // name -> { at, out }
 const resolved = new Map();     // ref -> { url, at }
+const fileHashes = new Map();   // release -> { hash, size }: OpenSubtitles' fingerprint of the file, for subtitles timed to it
 /** Keep a map from growing without end: newest entries last, oldest dropped past `max` (these used to grow for as long as the app ran). */
 function remember(map, key, value, max) {
   map.delete(key); map.set(key, value);
@@ -749,10 +750,27 @@ function createServer(port) {
         picks: verified.map((p) => ({ resolution: p.resolution, stream: publicStream(p.stream), alternatives: p.alternatives.map(publicStream) })),
       };
     },
+    // Subtitles for a title; with `ref` (the release that's playing) they're asked for by that file's fingerprint and name, so ones timed
+    // for this exact release come first
     async 'GET /api/subtitles'(req, q) {
       const cfg = config.loadConfig();
       if (!cfg.subtitles) return [];
-      try { return await subtitles.listSubtitles(q.get('type'), q.get('id'), cfg.nativeLanguage); } catch { return []; }
+      const type = q.get('type'), id = q.get('id'), ref = q.get('ref') || '';
+      let file = null, hashed = false;
+      const st = /^[0-9a-f]{20}$/.test(ref) ? streamsByRef.get(ref) : null;
+      const t0 = Date.now();
+      if (st) {
+        file = { filename: st.filename || '', size: st.size || 0 };
+        const k = releaseKey(st) || ref;
+        let fp = fileHashes.get(k);
+        if (!fp) { try { fp = await subtitles.fileHash(await checkedUrl(ref)); remember(fileHashes, k, fp, 500); } catch (e) { diag.log('subs.hash.fail', { reason: String(e.message).slice(0, 100) }); } }
+        if (fp) { file.size = fp.size; file.hash = fp.hash; hashed = true; }
+      }
+      try {
+        const list = await subtitles.listSubtitles(type, id, cfg.nativeLanguage, file);
+        if (st) diag.log('subs.list', { key: `vod:${ref}`, found: list.length, forFile: list.filter((x) => x.match === 'file').length, hashed, ms: Date.now() - t0 });
+        return list;
+      } catch (e) { diag.log('subs.list.fail', { reason: String(e.message).slice(0, 100) }); return []; }
     },
     async 'GET /api/resume'(req, q) {
       const p = config.loadData().progress[q.get('key')];

@@ -142,6 +142,12 @@ function summarize(events, sinceMs) {
     const tally = {}; crashes.forEach((c) => { const k = `${c.proc === 'window' ? 'the window' : c.proc} (${c.reason})`; tally[k] = (tally[k] || 0) + 1; });
     findings.push(`Something crashed ${crashes.length} time(s): ${Object.entries(tally).map(([k, n]) => `${k} ×${n}`).join(', ')}.`);
   }
+  // captions: how often a file-matched track was found, and how often timing had to be fixed by hand (the last delay set per video)
+  const lists = ev.filter((e) => e.type === 'subs.list');
+  if (lists.length) findings.push(`Captions were looked up for ${lists.length} video(s); ${lists.filter((e) => e.forFile > 0).length} had a track made for that exact file${lists.some((e) => !e.hashed) ? ` (${lists.filter((e) => !e.hashed).length} couldn’t be fingerprinted)` : ''}.`);
+  const delays = new Map(); ev.filter((e) => e.type === 'subs.delay').forEach((e) => delays.set(e.key, e));
+  const fixed = [...delays.values()].filter((e) => e.delay);
+  if (fixed.length) findings.push(`Caption timing was adjusted by hand for ${fixed.length} video(s): ${fixed.slice(0, 6).map((e) => `${e.delay > 0 ? '+' : ''}${e.delay} s (${e.source}${e.forFile ? ', made for the file' : ''})`).join(', ')}.`);
   if (counts('app.hang')) findings.push(`The window froze ${counts('app.hang')} time(s).`);
   if (counts('app.unclean')) findings.push(`The app ended without being closed ${counts('app.unclean')} time(s) (crashed, was killed, or the computer went down).`);
   if (!real.length) findings.push('No stalls recorded in this period.');
