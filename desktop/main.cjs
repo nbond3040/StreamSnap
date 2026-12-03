@@ -4,7 +4,8 @@
  * app icon. Used automatically by `streamsnap` when Electron is installed (`npm install`).
  *   --smoke-test   load the UI, print SMOKE OK and exit
  */
-const { app, BrowserWindow, Menu, shell } = require('electron');
+const { app, BrowserWindow, Menu, shell, crashReporter } = require('electron');
+const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
 
@@ -22,6 +23,9 @@ app.commandLine.appendSwitch('enable-features', 'VaapiVideoDecoder,VaapiVideoDec
 app.commandLine.appendSwitch('ignore-gpu-blocklist');
 
 if (!SMOKE && !app.requestSingleInstanceLock()) app.quit();
+// Crash reports stay on this computer (nothing is uploaded): the diagnostics only count new ones, so a crash that takes the
+// whole app down still shows up in the next report.
+try { crashReporter.start({ uploadToServer: false }); } catch { /* not available */ }
 
 function freePort(preferred) {
   return new Promise((resolve) => {
@@ -47,12 +51,75 @@ async function start() {
   win.webContents.setWindowOpenHandler(({ url: u }) => { if (/^https?:/.test(u)) shell.openExternal(u); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e, u) => { if (!u.startsWith(url)) { e.preventDefault(); shell.openExternal(u); } });
   win.on('page-title-updated', (e) => e.preventDefault());
+  watchForCrashes(url);
   await win.loadURL(url);
   if (SMOKE) {
     const ok = await win.webContents.executeJavaScript("!!document.querySelector('#top') && typeof Player === 'object' && !!document.querySelector('#view')");
     console.log(ok ? 'SMOKE OK' : 'SMOKE FAIL');
     app.exit(ok ? 0 : 1);
   }
+}
+
+/**
+ * A crashed or frozen window used to leave a blank or stuck StreamSnap with nothing in the diagnostics. Now every crash of the
+ * window or of Chromium's helper processes (graphics, video decoding, network) is logged, a crashed window is reloaded by itself
+ * (it then offers to carry on with whatever was playing), and a window that stays frozen is restarted the same way.
+ */
+function watchForCrashes(url) {
+  const diag = require('../src/lib/diag');
+  const reloads = [];
+  const reload = (why) => {
+    const now = Date.now();
+    if (reloads.length && now - reloads[reloads.length - 1] < 3000) return;   // one crash can be reported twice
+    while (reloads.length && now - reloads[0] > 120000) reloads.shift();
+    if (reloads.length >= 2) return diag.log('app.recover', { why, done: false, reason: 'crashing over and over' });
+    reloads.push(now);
+    diag.log('app.recover', { why, done: true });
+    // not from inside the crash event itself: a load started there is dropped
+    setTimeout(() => { if (!win.isDestroyed()) win.loadURL(url + '?recovered=1').catch(() => {}); }, 500);
+  };
+  let lastGone = 0;
+  win.webContents.on('render-process-gone', (_e, d) => {
+    if (Date.now() - lastGone < 3000) return;
+    lastGone = Date.now();
+    diag.log('app.crash', { proc: 'window', reason: d.reason, exitCode: d.exitCode });
+    if (d.reason !== 'clean-exit' && !win.isDestroyed()) reload('crash');
+  });
+  let hung = 0, hungTimer = null;
+  win.webContents.on('unresponsive', () => {
+    hung = Date.now(); diag.log('app.hang', {});
+    clearTimeout(hungTimer);
+    hungTimer = setTimeout(() => { if (hung && !win.isDestroyed()) { hung = 0; win.webContents.forcefullyCrashRenderer(); } }, 20000);
+  });
+  win.webContents.on('responsive', () => { if (hung) diag.log('app.hang.end', { ms: Date.now() - hung }); hung = 0; clearTimeout(hungTimer); });
+  app.on('child-process-gone', (_e, d) => {
+    if (d.reason !== 'clean-exit') diag.log('app.crash', { proc: d.type, name: d.name || d.serviceName || '', reason: d.reason, exitCode: d.exitCode });
+  });
+
+  // The last run ended without quitting (the whole app crashed, was killed, or the computer went down)?
+  if (SMOKE) return;
+  const marker = path.join(require('../src/lib/config').dir, 'run.json');
+  try {
+    const last = JSON.parse(fs.readFileSync(marker, 'utf8'));
+    if (last && !last.clean) diag.log('app.unclean', { lastStart: last.start, dumps: dumpsSince(last.start) });
+  } catch { /* first run */ }
+  const started = Date.now();
+  const write = (clean) => { try { fs.writeFileSync(marker, JSON.stringify({ pid: process.pid, start: started, clean })); } catch { /* read-only */ } };
+  write(false);
+  app.on('will-quit', () => write(true));
+}
+function dumpsSince(t) {
+  let n = 0;
+  const walk = (d, depth) => {
+    let list = []; try { list = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+    for (const e of list) {
+      const f = path.join(d, e.name);
+      if (e.isDirectory() && depth < 3) walk(f, depth + 1);
+      else if (e.name.endsWith('.dmp')) { try { if (fs.statSync(f).mtimeMs >= t) n++; } catch { /* gone */ } }
+    }
+  };
+  try { walk(app.getPath('crashDumps'), 0); } catch { /* no folder */ }
+  return n;
 }
 
 app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });

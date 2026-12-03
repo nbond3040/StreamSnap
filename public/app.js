@@ -1018,4 +1018,24 @@ Promise.allSettled([api('/info'), api('/library'), api('/config')]).then(([info,
   if (info.status === 'fulfilled') APPINFO = info.value;
   if (lib.status === 'fulfilled') lib.value.library.forEach((m) => libraryIds.add(m.id));
   if (cfg.status === 'fulfilled') applyAppearance({ color: cfg.value.themeColor, mode: cfg.value.themeMode, black: cfg.value.pureBlack });
-}).finally(route);
+}).finally(() => { route(); offerRecovery(); });
+
+/**
+ * The app stopped while something was playing (a crash: closing the window on purpose clears this). After the window reloads
+ * itself (?recovered=1, see desktop/main.cjs) playback carries straight on; after a fresh start the offer waits for a click.
+ */
+function offerRecovery() {
+  const auto = /[?&]recovered=1/.test(location.search);
+  if (auto) history.replaceState(null, '', location.pathname + location.hash);
+  let p = null; try { p = JSON.parse(localStorage.getItem('ss.playing')); localStorage.removeItem('ss.playing'); } catch { /* none */ }
+  if (!p || !p.meta || !p.meta.id || !/^(movie|series):/.test(p.key || '') || Date.now() - p.at > 30 * 60000) return;   // not downloads/recordings
+  const m = p.meta, item = { id: m.id, type: m.type, name: m.name || p.title, poster: m.poster, videoId: m.videoId, stream: m.stream };
+  if (auto) { Diag.log('recover.resume', { auto: true }); return resumeWatching(item); }
+  const mm = Math.floor((p.pos || 0) / 60), ss = String(Math.floor((p.pos || 0) % 60)).padStart(2, '0');
+  const box = h('div', { class: 'recover', role: 'status' },
+    h('span', {}, 'StreamSnap closed unexpectedly. ', h('b', {}, [p.title, p.sub && p.sub.split(' · ')[0]].filter(Boolean).join(' · ')), ` was at ${mm}:${ss}.`),
+    h('button', { class: 'btn sm', onclick: () => { box.remove(); Diag.log('recover.resume', { auto: false }); resumeWatching(item); } }, 'Resume'),
+    h('button', { class: 'btn sm ghost', onclick: () => box.remove() }, 'Dismiss'));
+  document.body.append(box);
+  setTimeout(() => box.remove(), 60000);
+}

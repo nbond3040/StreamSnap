@@ -44,6 +44,9 @@ test('the summary turns events into findings', () => {
     { t, type: 'slow', name: 'save anime-franchise', ms: 44 },
     // a first strike restarts; the strikes after it only show the warning
     { t, type: 'restart', reason: 'dropped', strike: 1 }, { t, type: 'restart', reason: 'dropped', strike: 2 }, { t, type: 'restart', reason: 'dropped', strike: 3 },
+    // crashes and freezes reported by the desktop shell
+    { t, type: 'app.crash', proc: 'window', reason: 'crashed' }, { t, type: 'app.crash', proc: 'GPU', reason: 'crashed' }, { t, type: 'app.crash', proc: 'GPU', reason: 'crashed' },
+    { t, type: 'app.hang' }, { t, type: 'app.unclean', dumps: 1 },
   ];
   const s = diag.summarize(ev, t - 1000);
   assert.deepEqual(s.stalls, { count: 2, seconds: 10, byCause: { provider: 2 }, afterSkips: 1, atStart: 1 });
@@ -57,6 +60,9 @@ test('the summary turns events into findings', () => {
   assert.match(text, /dropped the connection 1/);
   assert.match(text, /restarted automatically 1 time/);
   assert.match(text, /warning was shown 2 time/);
+  assert.match(text, /crashed 3 time\(s\): the window \(crashed\) ×1, GPU \(crashed\) ×2/);
+  assert.match(text, /window froze 1 time/);
+  assert.match(text, /ended without being closed 1 time/);
   assert.deepEqual(s.slowWork, [{ name: 'save anime-franchise', worstMs: 44 }]);
 });
 

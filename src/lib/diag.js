@@ -137,6 +137,13 @@ function summarize(events, sinceMs) {
   if (warned > 0) findings.push(`The "keeps dropping frames / stalling" warning was shown ${warned} time(s).`);
   if (counts('live.reconnect')) findings.push(`The live provider dropped the connection ${counts('live.reconnect')} time(s) (reconnected).`);
   if (counts('gpu.fallback')) findings.push(`A conversion failed on the graphics card and was redone on the processor ${counts('gpu.fallback')} time(s).`);
+  const crashes = ev.filter((e) => e.type === 'app.crash');
+  if (crashes.length) {
+    const tally = {}; crashes.forEach((c) => { const k = `${c.proc === 'window' ? 'the window' : c.proc} (${c.reason})`; tally[k] = (tally[k] || 0) + 1; });
+    findings.push(`Something crashed ${crashes.length} time(s): ${Object.entries(tally).map(([k, n]) => `${k} ×${n}`).join(', ')}.`);
+  }
+  if (counts('app.hang')) findings.push(`The window froze ${counts('app.hang')} time(s).`);
+  if (counts('app.unclean')) findings.push(`The app ended without being closed ${counts('app.unclean')} time(s) (crashed, was killed, or the computer went down).`);
   if (!real.length) findings.push('No stalls recorded in this period.');
   return {
     period: { from: new Date(sinceMs).toISOString(), to: new Date().toISOString() },

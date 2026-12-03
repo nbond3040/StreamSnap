@@ -344,6 +344,11 @@ const Player = (() => {
     // Remember which stream this was so Continue watching can reopen the same one.
     const meta = { ...ctx.meta, stream: { filename: stream.filename, resolution: pick.resolution } };
     api('/progress', { key: ctx.key, pos, dur: d, meta }).catch(() => {});
+    nowPlaying(ended ? null : { key: ctx.key, meta, title: ctx.title, sub: ctx.subtitleLine || '', pos: Math.round(pos) });
+  }
+  // What's playing, kept in the window's own storage: if the app crashes, the next start offers to carry on (see offerRecovery)
+  function nowPlaying(v) {
+    try { if (v) localStorage.setItem('ss.playing', JSON.stringify({ ...v, at: Date.now() })); else localStorage.removeItem('ss.playing'); } catch { /* storage off */ }
   }
 
   // ---------- quality ----------
@@ -569,7 +574,7 @@ const Player = (() => {
   function close() {
     if (inPip) { inPip = false; document.exitPictureInPicture().catch(() => {}); root.hidden = false; }
     if (root.hidden) return;
-    markProgress(); token++; cancelAutoplay();
+    markProgress(); nowPlaying(null); token++; cancelAutoplay();
     stopFeed(); video.pause(); video.removeAttribute('src'); video.load();
     for (const t of subTracks) t.track.mode = 'disabled';
     root.hidden = true; $('#pWarn').hidden = true; document.body.style.overflow = '';
@@ -596,7 +601,7 @@ const Player = (() => {
     else if (k === 'e' && ctx.series) $('#pSide').hidden ? openSide() : closeSide();
     else if (k === 'escape') { if (!document.fullscreenElement) close(); }
   });
-  addEventListener('beforeunload', () => { if (!root.hidden) markProgress(); });
+  addEventListener('beforeunload', () => { if (!root.hidden) { markProgress(); nowPlaying(null); } });   // closed on purpose: Continue watching has it
 
   // what the phone remote (remotectl.js) sees and can do while a movie or episode plays
   const remote = {

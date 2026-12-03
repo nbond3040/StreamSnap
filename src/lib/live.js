@@ -64,11 +64,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Which channels' HLS works: a channel whose playlist failed is fetched as .ts for a while, and after five channels fail with none
 // working this session, the provider is taken not to offer HLS at all (no point trying a playlist first every time).
 const hlsState = { bad: new Map(), worked: false, failedChannels: 0, short: new Map() };
-// HLS that plays but keeps dropping out (a playlist that half-answers): two connections in three minutes that each ended within
-// 90 s, and the channel's next connection uses the continuous stream instead. Flipping back and forth between channels can trip
-// this too; that only means the channel plays over .ts, which works just as well.
+// HLS that plays but keeps dropping out (a playlist that half-answers): two connections in three minutes that each lasted 5-90 s,
+// and the channel's next connection uses the continuous stream instead. Shorter ones don't count: those are the player turning
+// down a picture it can't decode (.ts carries the same picture, so it would only cost the channel its HLS for nothing) or
+// someone flipping past the channel. (Real drop-outs seen so far lasted about 11 s.)
 function noteHlsEnd(key, ms) {
-  if (ms >= 90000) return;
+  if (ms < 5000 || ms >= 90000) return;
   const k = String(key), now = Date.now(), ends = (hlsState.short.get(k) || []).filter((t) => now - t < 180000);
   ends.push(now);
   if (ends.length >= 2) { hlsState.short.delete(k); hlsState.bad.set(k, now); diag.log('hls.fellback', { key, reason: 'kept dropping out' }); }
@@ -244,4 +245,4 @@ async function streamLive(res, url, key, delayMs = 0, maxH = 1080, { clientJoins
 
 const why = (key) => (failures.get(String(key)) || {}).reason || null;
 
-module.exports = { streamLive, ffmpegArgs, why, _hlsState: hlsState };
+module.exports = { streamLive, ffmpegArgs, why, _hlsState: hlsState, _noteHlsEnd: noteHlsEnd };
