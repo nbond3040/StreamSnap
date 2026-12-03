@@ -24,7 +24,7 @@ const Live = (() => {
   }
 
   // ---------- data helpers ----------
-  let cfg = { liveLayout: 'grouped', liveTextSize: 'large', liveTidyNames: true };
+  let cfg = { liveLayout: 'dropdowns', liveTextSize: 'large', liveTidyNames: true };
   let cats = [], catById = new Map(), hidden = new Set();
   // The standard lineup (one row per network, the provider's copies behind it) and which categories are plain US TV: unless
   // "Show every channel" is on, local stations, 24/7 loops, event slots and other countries stay out of the list and search.
@@ -106,6 +106,10 @@ const Live = (() => {
         h('p', { class: 'subtle' }, 'Add your Xtream server, username and password in Settings to watch live channels.'), h('a', { class: 'btn', href: '#/settings' }, 'Open Settings')));
     }
     document.documentElement.dataset.livesize = cfg.liveTextSize || 'large';
+    if (!recall('ss.topBarSeen', false)) {   // once: the top bar is the new default, leaving the whole width to the list and guide
+      store('ss.topBarSeen', true);
+      if (cfg.liveLayout === 'grouped') { cfg.liveLayout = 'dropdowns'; api('/config', { liveLayout: 'dropdowns' }).catch(() => {}); }
+    }
     fav = new Set(data.favorites);
     prepare();
     let saved = recall('ss.liveSel', null);
@@ -178,7 +182,9 @@ const Live = (() => {
     const catSel = regionOf ? h('select', { onchange: () => choose(catSel.value === '*' ? { type: 'region', id: regionOf } : { type: 'cat', id: catSel.value }) },
       h('option', { value: '*' }, `All ${regionOf}`), ...(rs.find((r) => r.name === regionOf)?.cats || []).map((c) => h('option', { value: c.id }, `${c.label} (${n(c.count)})`))) : null;
     if (catSel) catSel.value = s.type === 'cat' ? s.id : '*';
-    return h('div', { class: 'live-bar' }, regSel, catSel, search, manage);
+    const bar = h('div', { class: 'live-bar lv-top' }, mode !== 'events' && regSel, mode !== 'events' && catSel, search, manage, modeSwitch());
+    requestAnimationFrame(() => { const top = $('#top'); bar.style.top = (top ? top.offsetHeight : 0) + 'px'; });   // stays under the app's header
+    return bar;
   }
 
   // --- layout 3: drill down through big tiles ---
@@ -203,8 +209,10 @@ const Live = (() => {
 
   // --- the channel list (shared) ---
   let mode = recall('ss.liveView', 'list');   // 'list' (channel by channel), 'guide' (a timeline grid) or 'events' (games and shows on now)
+  const inBar = () => cfg.liveLayout === 'dropdowns';   // the top bar carries the List / Guide / Events switch itself
+  const headSwitch = () => (inBar() ? null : modeSwitch());
   const modeSwitch = () => h('div', { class: 'seg lv-mode' }, [['list', 'List'], ['guide', 'Guide'], ['events', 'Events']].map(([v, label]) =>
-    h('button', { class: mode === v ? 'on' : '', onclick: () => { if (mode !== v) { const was = mode; mode = v; store('ss.liveView', v); if ((was === 'events') !== (v === 'events')) { state.q = ''; draw(); } else fillList(); } } }, label)));
+    h('button', { class: mode === v ? 'on' : '', onclick: () => { if (mode !== v) { const was = mode; mode = v; store('ss.liveView', v); if ((was === 'events') !== (v === 'events')) { state.q = ''; draw(); } else if (inBar()) draw(); else fillList(); } } }, label)));
   /** "Show every channel": local stations, 24/7 loops, event slots and other countries back in the list (and every event source). */
   function everySwitch() {
     const box = h('input', { type: 'checkbox', checked: every, onchange: () => { every = box.checked; store('ss.liveEvery', every); evCache = null; draw(); } });
@@ -218,7 +226,7 @@ const Live = (() => {
     const rows = pool();
     if (mode === 'guide') return guideGrid(rows);
     const body = h('div', { class: 'rows' });
-    listBox.replaceChildren(h('div', { class: 'live-head' }, h('h2', {}, title()), h('span', { class: 'count' }, n(rows.filter((c) => !isSep(c.name)).length)), modeSwitch()),
+    listBox.replaceChildren(h('div', { class: 'live-head' }, h('h2', {}, title()), h('span', { class: 'count' }, n(rows.filter((c) => !isSep(c.name)).length)), headSwitch()),
       h('div', { class: 'live-cols' }, h('span', { class: 'c-ch' }, 'Channel'), h('span', { class: 'c-now' }, 'On now'), h('span', { class: 'c-next' }, 'Up next')), body);
     if (!rows.length) { body.append(h('div', { class: 'empty' }, state.q.trim() ? 'No channels match your search.' : s.type === 'fav' ? 'No favorites yet. Tap ☆ on a channel to add it.' : 'No channels here.')); return; }
     const playable = rows.filter((c) => !isSep(c.name));
@@ -250,7 +258,7 @@ const Live = (() => {
   const evScope = () => recall('ss.evScope', 'major'), evSport = () => recall('ss.evSport', '');
   async function eventsView() {
     clearInterval(evTimer);
-    const head = h('div', { class: 'live-head' }, h('h2', {}, 'Events'), h('span', { class: 'count' }), modeSwitch());
+    const head = h('div', { class: 'live-head' }, h('h2', {}, 'Events'), h('span', { class: 'count' }), headSwitch());
     const box = h('div', { class: 'ev' });
     listBox.replaceChildren(head, box);
     if (!evCache || evCache.all !== every || Date.now() - evCache.at > 60000) {
@@ -307,6 +315,8 @@ const Live = (() => {
 
   // --- the guide grid: channels down the side, time across the top, each programme a block as long as it runs ---
   const SLOT = 30 * 60000, HOURS = 6;
+  let fitGuide = null;
+  window.addEventListener('resize', () => fitGuide && fitGuide());
   function guideGrid(rows) {
     const playable = rows.filter((c) => !isSep(c.name));
     const ppm = 5.2 * (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--ls')) || 1);   // pixels per minute
@@ -322,12 +332,13 @@ const Live = (() => {
     const page = () => Math.max(200, scroller.clientWidth - scroller.querySelector('.lg2-corner').offsetWidth - 40);
     listBox.replaceChildren(h('div', { class: 'live-head' }, h('h2', {}, title()), h('span', { class: 'count' }, n(playable.length)),
       h('div', { class: 'lg2-nav' }, h('button', { class: 'btn ghost sm', title: 'Earlier', onclick: () => jump(-page()) }, '‹'), h('button', { class: 'btn ghost sm', onclick: () => scroller.scrollTo({ left: 0, behavior: 'smooth' }) }, 'Now'), h('button', { class: 'btn ghost sm', title: 'Later', onclick: () => jump(page()) }, '›')),
-      modeSwitch()), scroller);
+      headSwitch()), scroller);
     if (!playable.length) { body.append(h('div', { class: 'empty' }, state.q.trim() ? 'No channels match your search.' : state.sel.type === 'fav' ? 'No favorites yet. Tap ☆ on a channel to add it.' : 'No channels here.')); return; }
 
     function placeNow() {
       if (!scroller.isConnected) return clearInterval(tick);
       const at = x(Date.now()); nowLine.style.left = nowTag.style.left = `${at}px`; nowTag.textContent = clock(Date.now());
+      nowTag.style.transform = at < nowTag.offsetWidth / 2 ? 'translateX(0)' : '';   // near the start: don't let half of it hide behind the channel column
       body.querySelectorAll('.lg2-row').forEach((r) => paintTrack(r));
     }
     const tick = setInterval(placeNow, 60000);
@@ -378,6 +389,8 @@ const Live = (() => {
     }
     more(); placeNow();
     scroller.style.setProperty('--stick', scroller.querySelector('.lg2-corner').offsetWidth + 'px');   // in pixels: an em inside a smaller label would be smaller
+    fitGuide = () => { if (!scroller.isConnected) return; scroller.style.maxHeight = `calc(100vh - ${Math.round(scroller.getBoundingClientRect().top + window.scrollY)}px - 16px)`; };
+    fitGuide();   // the grid fills the rest of the window below the bar and header
   }
 
   function row(ch, playable) {

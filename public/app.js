@@ -773,13 +773,13 @@ async function settings() {
   const modeSeg = h('div', { class: 'seg' });
   const swatches = h('div', { class: 'themes' });
   // Live TV display options apply immediately and are saved as you click
-  const liveOpts = { size: cfg.liveTextSize || 'large', layout: cfg.liveLayout || 'grouped' };
+  const liveOpts = { size: cfg.liveTextSize || 'large', layout: cfg.liveLayout || 'dropdowns' };
   const sizeSeg = h('div', { class: 'seg' }), layoutSeg = h('div', { class: 'seg' });
   function drawLiveOpts() {
     const seg = (el, pairs, key, field, after) => el.replaceChildren(...pairs.map(([v, label]) =>
       h('button', { type: 'button', class: liveOpts[key] === v ? 'on' : '', onclick: () => { liveOpts[key] = v; api('/config', { [field]: v }).catch((e) => toast(e.message)); after && after(v); drawLiveOpts(); } }, label)));
     seg(sizeSeg, [['standard', 'Standard'], ['large', 'Large'], ['xlarge', 'Extra large']], 'size', 'liveTextSize', (v) => { document.documentElement.dataset.livesize = v; });
-    seg(layoutSeg, [['grouped', 'Grouped'], ['dropdowns', 'Dropdowns'], ['drilldown', 'Drill-down']], 'layout', 'liveLayout');
+    seg(layoutSeg, [['dropdowns', 'Top bar'], ['grouped', 'Sidebar'], ['drilldown', 'Drill-down']], 'layout', 'liveLayout');
   }
   drawLiveOpts();
   const blackBox = h('input', { type: 'checkbox', checked: appearance.black, onchange: () => { applyAppearance({ black: blackBox.checked }); save({ pureBlack: blackBox.checked }); drawAppearance(); } });

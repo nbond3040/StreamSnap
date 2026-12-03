@@ -396,6 +396,11 @@ select option { background:var(--s2); color:var(--fg); }
 /* Live TV guide grid */
 .lv-mode { margin-left:auto; font-size:.85em; }
 .lv-tools { display:flex; flex-direction:column; gap:.5em; align-items:flex-start; }
+.live-bar.lv-top { position:sticky; top:68px; z-index:5; margin:-.4em 0 .5em; padding:.6em 0; background:hsl(var(--bg-c) / .9); backdrop-filter:blur(12px); }
+.lv-top input[type=search] { max-width:none; }
+.lv-top .lv-mode { margin-left:auto; }
+.lv-top .lv-every { white-space:nowrap; }
+.live-col .live-head { min-height:2.2em; }
 .live-bar .lv-tools, .live-col .lv-tools { flex-direction:row; align-items:center; }
 .lv-every { display:flex; align-items:center; gap:.45em; font-size:.85em; color:var(--dim); cursor:pointer; padding:.2em .3em; }
 .lv-every input { accent-color:var(--accent); width:15px; height:15px; margin:0; }
