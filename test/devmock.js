@@ -10,6 +10,29 @@ const dir = process.env.MOCK_VIDEO_DIR || __dirname;
 const self = `http://127.0.0.1:${port}`;
 const flaky = {};
 const BIG = Number(process.env.MOCK_CHANNELS || 0), BIGCATS = Number(process.env.MOCK_CATS || 400);
+// MOCK_LINEUP=1: a provider list shaped like the big ones (made-up names): plain US channels with copies, local stations,
+// 24/7 loops, another country, and event slots in the styles providers write them, timed around now (Eastern clock)
+const LINEUP = !!process.env.MOCK_LINEUP;
+const LINEUP_CATS = [['1', 'US| ENTERTAINMENT'], ['2', 'US| SPORTS'], ['3', 'UK| SPORTS'], ['4', 'US| NBC NETWORK'], ['5', 'US| 24/7 CLASSICS'],
+  ['6', 'US| NBA PACKAGE'], ['7', 'US| PEACOCK PPV'], ['8', 'US| NHL PACKAGE']].map(([category_id, category_name]) => ({ category_id, category_name }));
+const mockStart = (h) => Math.round((Date.now() + h * 3600000) / 900000) * 900000;
+const etParts = (ms) => Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(ms).map((p) => [p.type, p.value]));
+const etParen = (ms) => { const p = etParts(ms); return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:00`; };
+const etClock = (ms) => { const p = etParts(ms); const h = +p.hour; return `${h % 12 || 12}:${p.minute}${h < 12 ? 'am' : 'pm'}`; };
+function lineupStreams() {
+  const nbaToday = (() => { const d = new Date(); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) + 23.5 * 3600000; })();   // the mock NBA scoreboard's first game
+  const rows = [
+    ['1', 'US| CNN ᴴᴰ'], ['1', 'US| CNN SD'], ['1', 'US| HGTV HD'], ['1', 'US| FOOD NETWORK'], ['1', 'US| COMEDY CENTRAL HD'], ['1', 'US| CBS PHILADELPHIA'],
+    ['2', 'US| ESPN ᴴᴰ', 116], ['2', 'US| ESPN (BACKUP)'], ['2', 'US| ESPN 2 FHD'], ['2', 'US| FS1 HD'], ['2', 'US| NBA TV'],
+    ['3', 'UK| SKY SPORTS MAIN EVENT'], ['3', 'UK| ESPN'], ['4', 'US| NBC 4 NEW YORK'], ['5', '24/7 SITCOM CLASSICS'],
+    ['6', `US (NBA 01) | Lakers vs Celtics (${etParen(nbaToday)})`], ['6', 'Celtics vs. Lakers | all | 8K EXCLUSIVE'],
+    ['6', `US (NBA 02) | Bulls vs Pacers (${etParen(mockStart(1))})`], ['6', 'NO EVENT 03'],
+    ['7', `US (Peacock 007) | Fairfield vs. Lehigh (${etParen(mockStart(-0.5))})`], ['7', `US (Peacock 008) | Weekly Football Preview Show (${etParen(mockStart(1))})`],
+    ['7', `US (Peacock 009) | UFC Fight Night: Alpha vs. Beta (${etParen(mockStart(26))})`],
+    ['8', `NHL | 06 - ${etClock(mockStart(0.5))} Islanders @ Flyers`], ['8', 'NHL | 07 -'],
+  ];
+  return rows.map(([cat, name, id], i) => ({ num: i + 1, name, stream_id: id || 300 + i, stream_icon: '', category_id: cat }));
+}
 // MOCK_ART: generated artwork (a gradient with the title) so pages can be looked at; without it, no images, as before
 const art = (kind, n) => (process.env.MOCK_ART ? `${self}/art/${kind}/${encodeURIComponent(n)}.svg` : '');
 // MOCK_EPG=rich: a varied, made-up schedule per channel (shows of different lengths on half-hour boundaries), so a guide grid looks real
@@ -53,7 +76,7 @@ http.createServer = (handler) => realCreate((req, res) => (LAT && /\/stream\/|\/
 http.createServer((req, res) => {
   const json = (o) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
   const u = new URL(req.url, self);
-  let m, m0;
+  let m, m0, m2;
   if ((m0 = /^\/art\/(poster|bg)\/(.+)\.svg$/.exec(u.pathname))) {
     const name = decodeURIComponent(m0[2]), hue = [...name].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 11), wide = m0[1] === 'bg';
     res.writeHead(200, { 'content-type': 'image/svg+xml' });
@@ -127,6 +150,8 @@ http.createServer((req, res) => {
     if (!act) return json({ user_info: { auth: 1, status: 'Active', exp_date: String(Math.floor(Date.now() / 1000) + 86400 * 30), max_connections: '2' } });
     if (BIG && act === 'get_live_categories') return json(Array.from({ length: BIGCATS }, (_, i) => ({ category_id: String(i + 1), category_name: `${['US', 'UK', 'CA', 'DE', 'FR', 'ES'][i % 6]}| CATEGORY NUMBER ${i + 1}` })));
     if (BIG && act === 'get_live_streams') return json(Array.from({ length: BIG }, (_, i) => ({ num: i + 1, name: `${['US', 'UK', 'CA', 'DE', 'FR', 'ES'][i % 6]}| CHANNEL NAME ${i + 1} HD`, stream_id: 100000 + i, stream_icon: `http://logos.example.com/images/channels/logo_${i + 1}.png`, category_id: String((i % BIGCATS) + 1) })));
+    if (LINEUP && act === 'get_live_categories') return json(LINEUP_CATS);
+    if (LINEUP && act === 'get_live_streams') return json(lineupStreams());
     if (act === 'get_live_categories') return json([{ category_id: '1', category_name: 'US| NEWS NETWORK' }, { category_id: '2', category_name: 'US| SPORTS NETWORK' }, { category_id: '3', category_name: 'UK| MOVIES' }, { category_id: '4', category_name: 'WORLD LIVE SPORTS' }]);
     if (act === 'get_live_streams') {
       const names = ['News One', 'World News', 'Sports HD', 'Arena Sports', 'Movie Max', 'Cinema Classics', 'News Today', 'Sports Extra', 'Film Four', 'Kids Zone', 'Nature TV', 'Music Hits'];
@@ -192,6 +217,11 @@ http.createServer((req, res) => {
       return json({ header: { competitions: [{ date: new Date().toISOString(), status: { type: { state: 'post', shortDetail: 'Final' } }, competitors: [side(me, 'home', 112, true), side(opp, 'away', 104, false)] }] },
         boxscore: { players: [me, opp].map((t) => ({ team: teamObj(t), statistics: [{ labels, athletes: roster(t), totals: ['240', '42-88', '12-33', '16-20', '9', '35', '44', '26', '8', '5', '13', '19', '', '112'] }] })) } });
     }
+  }
+  if ((m2 = /^\/espn\/(\w+)\/(\w+)\/scoreboard$/.exec(u.pathname))) {   // other leagues for the Events view: one NHL game tonight
+    if (m2[2] !== 'nhl') return json({ events: [] });
+    const start = mockStart(0.5), team = (ha, nm, nick, ab) => ({ homeAway: ha, team: { id: ab, abbreviation: ab, displayName: nm, shortDisplayName: nick } });
+    return json({ events: [{ id: '9001', date: new Date(start).toISOString(), status: { type: { state: 'pre', shortDetail: '' } }, competitions: [{ competitors: [team('home', 'Philadelphia Flyers', 'Flyers', 'PHI'), team('away', 'New York Islanders', 'Islanders', 'NYI')] }] }] });
   }
   if (u.pathname === '/nba/scoreboard') { // ESPN-shaped scoreboard: two games a day; today's are one live and one upcoming
     const [a, b] = (u.searchParams.get('dates') || '').split('-');

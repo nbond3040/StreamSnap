@@ -33,6 +33,9 @@ const franchise = require('./lib/franchise');
 const diag = require('./lib/diag');
 const gpuenc = require('./lib/gpu');
 const chanquality = require('./lib/chanquality');
+const lineup = require('./lib/lineup');
+const liveEvents = require('./lib/events');
+const schedules = require('./lib/schedules');
 const remote = require('./lib/remote');
 const prepared = new Map();   // ref -> promise of its preparation (POST /api/prepare)
 
@@ -85,6 +88,13 @@ class HttpError extends Error { constructor(status, msg) { super(msg); this.stat
 
 // Releases Real-Debrid has said it can't provide (no download link, an archive, not cached yet): left out of the picks for a day, so the
 // app stops choosing them (your log showed 27 of these, two of them the release that Play picked).
+// The standard lineup is worked out once per channel list (the provider's list is cached for ten minutes)
+const lineupMemo = new WeakMap();
+function lineupOf(categories, channels) {
+  let v = lineupMemo.get(channels);
+  if (!v) { v = lineup.build(categories, channels); lineupMemo.set(channels, v); }
+  return v;
+}
 const unavailableStore = require('./lib/jsonstore').createStore('unavailable-releases', { max: 3000, ttl: 24 * 3600 * 1000 });
 const releaseKey = (s) => (s && s.filename && s.size ? `${s.filename}|${s.size}` : null);
 function markUnavailable(s) { const k = releaseKey(s); if (k && !unavailableStore.get(k)) { unavailableStore.set(k, true); diag.log('release.unavailable', { file: String(s.filename).slice(0, 120) }); } }
@@ -641,7 +651,14 @@ function createServer(port) {
         const x = xtream.clientFor(cfg);
         const [categories, channels] = await Promise.all([x.categories(), x.channels()]);
         const d = config.loadData();
-        return { configured: true, categories, channels, favorites: d.liveFavorites || [], hidden: d.liveHiddenCats || [] };
+        const { lineup: rows, kinds, localIds } = lineupOf(categories, channels);
+        // event slots carry a different game every day: a favorite on one is gone (the Events view covers them)
+        const slotIds = new Set(channels.filter((c) => kinds[c.cat] === 'events').map((c) => c.id));
+        if ((d.liveFavorites || []).some((id) => slotIds.has(id))) {
+          const keep = d.liveFavorites.filter((id) => !slotIds.has(id) || rows.some((r) => r.ids.includes(id)));
+          if (keep.length !== d.liveFavorites.length) { diag.log('live.favorites.slots', { removed: d.liveFavorites.length - keep.length }); d.liveFavorites = keep; config.saveData(d); }
+        }
+        return { configured: true, categories, channels, favorites: d.liveFavorites || [], hidden: d.liveHiddenCats || [], lineup: rows, kinds, localIds };
       } catch (e) { throw new HttpError(502, e.message); }
     },
     // What's on now/next for a batch of channels (the page asks for the ones on screen).
@@ -657,6 +674,28 @@ function createServer(port) {
         while (next < ids.length) { const id = ids[next++]; try { out[id] = await x.epg(id, limit); } catch { out[id] = []; } }
       }));
       return out;
+    },
+    // Live events from the provider's event slots, merged across slots, with start times checked against ESPN's schedules
+    async 'GET /api/live/events'(req, q) {
+      const cfg = config.loadConfig();
+      if (!cfg.xtreamUrl || !cfg.xtreamUser || !cfg.xtreamPass) return { configured: false, events: [] };
+      const x = xtream.clientFor(cfg);
+      let categories, channels;
+      try { [categories, channels] = await Promise.all([x.categories(), x.channels()]); } catch (e) { throw new HttpError(502, e.message); }
+      const now = Date.now();
+      const sched = await Promise.race([schedules.all(now), new Promise((r) => setTimeout(() => r({}), 8000))]);   // ESPN slow: go without it
+      const d = config.loadData();
+      const stored = d.liveEventOffsets || {};
+      const fresh = liveEvents.calibrate(categories, channels, sched, now);
+      let changed = false;
+      for (const [cat, v] of Object.entries(fresh)) {
+        if (!stored[cat] || stored[cat].min !== v.min) { changed = true; diag.log('events.clock', { cat: (categories.find((c) => c.id === cat) || {}).name || cat, offsetMin: v.min, games: v.n }); }
+        stored[cat] = { min: v.min, n: v.n, at: now };
+      }
+      if (changed) { d.liveEventOffsets = stored; config.saveData(d); }
+      const offsets = Object.fromEntries(Object.entries(stored).map(([k, v]) => [k, v.min]));
+      const events = liveEvents.collect(categories, channels, { hidden: d.liveHiddenCats || [], all: q.get('all') === '1', offsets, schedules: sched, now });
+      return { configured: true, now, events, checked: Object.keys(sched).filter((k) => sched[k]) };
     },
     // Hide (or show again) categories the user doesn't want to see; with hundreds of them this is the main tidy-up.
     async 'POST /api/live/hide'(req) {

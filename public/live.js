@@ -26,6 +26,9 @@ const Live = (() => {
   // ---------- data helpers ----------
   let cfg = { liveLayout: 'grouped', liveTextSize: 'large', liveTidyNames: true };
   let cats = [], catById = new Map(), hidden = new Set();
+  // The standard lineup (one row per network, the provider's copies behind it) and which categories are plain US TV: unless
+  // "Show every channel" is on, local stations, 24/7 loops, event slots and other countries stay out of the list and search.
+  let lineupRows = [], copyIds = new Set(), localIds = new Set(), chById = new Map(), every = false;
   const state = { sel: { type: 'fav' }, q: '', catQ: '' };
   const store = (k, v) => { try { v === undefined ? JSON.parse(localStorage.getItem(k)) : localStorage.setItem(k, JSON.stringify(v)); } catch { /* optional */ } };
   const recall = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
@@ -37,7 +40,18 @@ const Live = (() => {
   const disp = (ch) => (cfg.liveTidyNames ? cleanLabel(ch.name.replace(/^\s*[A-Za-z0-9+]{1,5}\s*\|\s*/, '')) : cleanLabel(ch.name)) || ch.name;
 
   function prepare() {
+    every = recall('ss.liveEvery', false);
     hidden = new Set(data.hidden || []);
+    chById = new Map(data.channels.map((c) => [c.id, c]));
+    lineupRows = []; copyIds = new Set(); localIds = new Set(data.localIds || []);
+    let num = 0, group = null;
+    for (const r of data.lineup || []) {
+      const copies = r.ids.map((id) => chById.get(id)).filter(Boolean);
+      if (!copies.length) continue;
+      if (r.group !== group) { group = r.group; lineupRows.push({ id: -lineupRows.length - 1, name: `## ${group} ##` }); }
+      copies.forEach((c) => copyIds.add(c.id));
+      lineupRows.push({ id: copies[0].id, num: ++num, name: r.name, logo: (copies.find((c) => c.logo) || {}).logo || '', cat: copies[0].cat, copies });
+    }
     const counts = new Map();
     for (const c of data.channels) counts.set(c.cat, (counts.get(c.cat) || 0) + 1);
     cats = data.categories.map((c) => {
@@ -46,7 +60,9 @@ const Live = (() => {
     }).filter((c) => c.count > 0);
     catById = new Map(cats.map((c) => [c.id, c]));
   }
-  const shownCats = () => cats.filter((c) => !hidden.has(c.id));
+  const kindOf = (catId) => (data.kinds || {})[catId] || 'standard';
+  const shownCats = () => cats.filter((c) => !hidden.has(c.id) && (every || kindOf(c.id) === 'standard'));
+  const lineupCount = () => lineupRows.filter((r) => !isSep(r.name)).length;
   function regions() {
     const map = new Map();
     for (const c of shownCats()) { if (!map.has(c.region)) map.set(c.region, { name: c.region, cats: [], count: 0 }); const r = map.get(c.region); r.cats.push(c); r.count += c.count; }
@@ -57,7 +73,12 @@ const Live = (() => {
   function pool(s = state.sel, query = state.q) {
     const q = query.trim().toLowerCase();
     const shown = new Set(shownCats().map((c) => c.id));
+    if (q && !every) {   // the lineup's own rows first, then other plain TV channels (not their copies, not local stations)
+      const rows = lineupRows.filter((r) => !isSep(r.name) && r.name.toLowerCase().includes(q));
+      return [...rows, ...data.channels.filter((c) => shown.has(c.cat) && !copyIds.has(c.id) && !localIds.has(c.id) && !isSep(c.name) && (c.name.toLowerCase().includes(q) || String(c.num) === q))];
+    }
     if (q) return data.channels.filter((c) => shown.has(c.cat) && !isSep(c.name) && (c.name.toLowerCase().includes(q) || String(c.num) === q));
+    if (s.type === 'lineup') return lineupRows;
     if (s.type === 'fav') return data.channels.filter((c) => fav.has(c.id));
     if (s.type === 'cat') return data.channels.filter((c) => c.cat === s.id);
     if (s.type === 'region') return data.channels.filter((c) => shown.has(c.cat) && catById.get(c.cat).region === s.id);
@@ -67,11 +88,12 @@ const Live = (() => {
     const s = state.sel;
     if (state.q.trim()) return `Results for “${state.q.trim()}”`;
     if (s.type === 'fav') return 'Favorites';
+    if (s.type === 'lineup') return 'Lineup';
     if (s.type === 'region') return s.id;
     if (s.type === 'cat') { const c = catById.get(s.id); return c ? `${c.region === 'Other' ? '' : c.region + ' · '}${c.label}` : 'Channels'; }
-    return 'All channels';
+    return every ? 'All channels' : 'All TV channels';
   }
-  function choose(sel) { state.sel = sel; state.q = ''; store('ss.liveSel', sel); draw(); }
+  function choose(sel) { if (mode === 'events') { mode = 'list'; store('ss.liveView', mode); } state.sel = sel; state.q = ''; store('ss.liveSel', sel); draw(); }
 
   // ---------- the page ----------
   async function view() {
@@ -86,9 +108,10 @@ const Live = (() => {
     document.documentElement.dataset.livesize = cfg.liveTextSize || 'large';
     fav = new Set(data.favorites);
     prepare();
-    const saved = recall('ss.liveSel', null);
-    const valid = saved && (saved.type === 'all' || saved.type === 'fav' || saved.type === 'home' || (saved.type === 'cat' && catById.has(saved.id) && !hidden.has(saved.id)) || (saved.type === 'region' && regions().some((r) => r.name === saved.id)));
-    state.sel = valid ? saved : fav.size ? { type: 'fav' } : { type: 'home' };
+    let saved = recall('ss.liveSel', null);
+    if (!recall('ss.lineupSeen', false)) { store('ss.lineupSeen', true); saved = { type: 'lineup' }; store('ss.liveSel', saved); }   // first visit since the lineup came
+    const valid = saved && (saved.type === 'all' || saved.type === 'fav' || saved.type === 'home' || saved.type === 'lineup' || (saved.type === 'cat' && catById.has(saved.id) && !hidden.has(saved.id)) || (saved.type === 'region' && regions().some((r) => r.name === saved.id)));
+    state.sel = valid ? saved : { type: 'lineup' };
     state.q = ''; state.catQ = '';
     draw();
   }
@@ -96,11 +119,12 @@ const Live = (() => {
   let listBox, rowsObs;
   function draw() {
     const root = $('#view'), layout = cfg.liveLayout;
-    if (layout !== 'drilldown' && state.sel.type === 'home') state.sel = fav.size ? { type: 'fav' } : { type: 'all' };
+    if (layout !== 'drilldown' && state.sel.type === 'home') state.sel = { type: 'lineup' };
+    if ((state.sel.type === 'cat' && !shownCats().some((c) => c.id === state.sel.id)) || (state.sel.type === 'region' && !regions().some((r) => r.name === state.sel.id))) state.sel = { type: 'lineup' };   // it left the list
     listBox = h('div', { class: 'live-list' });
-    const search = h('input', { type: 'search', placeholder: 'Search all channels', value: state.q, autocomplete: 'off' });
+    const search = h('input', { type: 'search', placeholder: mode === 'events' ? 'Search events' : 'Search channels', value: state.q, autocomplete: 'off' });
     let t; search.oninput = () => { state.q = search.value; clearTimeout(t); t = setTimeout(() => { drawBreadcrumb(); fillList(); }, 160); };
-    const manage = h('button', { class: 'btn ghost sm', onclick: manageCategories }, 'Manage categories');
+    const manage = h('div', { class: 'lv-tools' }, h('button', { class: 'btn ghost sm', onclick: manageCategories }, 'Manage categories'), everySwitch());
     const crumb = h('div', { class: 'crumb' });
     function drawBreadcrumb() { if (layout === 'drilldown') drawCrumb(crumb); }
 
@@ -125,8 +149,9 @@ const Live = (() => {
       }).filter((g) => g.hit.length);
       el.replaceChildren(h('div', { class: 'live-search' }, search), h('div', { class: 'live-search' }, catSearch),
         h('div', { class: 'cats' },
-          item('All channels', total, s.type === 'all' && !state.q, () => choose({ type: 'all' })),
+          item('Lineup', lineupCount(), s.type === 'lineup' && !state.q, () => choose({ type: 'lineup' })),
           item('★ Favorites', fav.size, s.type === 'fav' && !state.q, () => choose({ type: 'fav' })),
+          item(every ? 'All channels' : 'All TV channels', total, s.type === 'all' && !state.q, () => choose({ type: 'all' })),
           ...groups.flatMap(({ r, hit }) => {
             const isOpen = open.has(r.name) || !!q || (s.type === 'cat' && catById.get(s.id)?.region === r.name) || (s.type === 'region' && s.id === r.name);
             const head = h('button', { class: 'region' + (isOpen ? ' open' : ''), onclick: () => { open.has(r.name) ? open.delete(r.name) : open.add(r.name); store('ss.liveOpen', [...open]); paint(); } },
@@ -146,10 +171,10 @@ const Live = (() => {
     const rs = regions(), s = state.sel;
     const regionOf = s.type === 'region' ? s.id : s.type === 'cat' ? catById.get(s.id)?.region : null;
     const total = shownCats().reduce((a, c) => a + c.count, 0);
-    const regSel = h('select', { onchange: () => { const v = regSel.value; choose(v === 'fav' ? { type: 'fav' } : v === 'all' ? { type: 'all' } : { type: 'region', id: v }); } },
-      h('option', { value: 'fav' }, `★ Favorites (${n(fav.size)})`), h('option', { value: 'all' }, `All channels (${n(total)})`),
+    const regSel = h('select', { onchange: () => { const v = regSel.value; choose(v === 'fav' ? { type: 'fav' } : v === 'all' ? { type: 'all' } : v === 'lineup' ? { type: 'lineup' } : { type: 'region', id: v }); } },
+      h('option', { value: 'lineup' }, `Lineup (${n(lineupCount())})`), h('option', { value: 'fav' }, `★ Favorites (${n(fav.size)})`), h('option', { value: 'all' }, `${every ? 'All channels' : 'All TV channels'} (${n(total)})`),
       ...rs.map((r) => h('option', { value: r.name }, `${r.name} (${n(r.count)})`)));
-    regSel.value = s.type === 'fav' ? 'fav' : s.type === 'all' ? 'all' : regionOf || 'all';
+    regSel.value = s.type === 'fav' ? 'fav' : s.type === 'all' ? 'all' : s.type === 'lineup' ? 'lineup' : regionOf || 'all';
     const catSel = regionOf ? h('select', { onchange: () => choose(catSel.value === '*' ? { type: 'region', id: regionOf } : { type: 'cat', id: catSel.value }) },
       h('option', { value: '*' }, `All ${regionOf}`), ...(rs.find((r) => r.name === regionOf)?.cats || []).map((c) => h('option', { value: c.id }, `${c.label} (${n(c.count)})`))) : null;
     if (catSel) catSel.value = s.type === 'cat' ? s.id : '*';
@@ -160,6 +185,7 @@ const Live = (() => {
   function drawCrumb(el) {
     const s = state.sel, parts = [h('button', { onclick: () => choose({ type: 'home' }) }, 'Live TV')];
     if (s.type === 'fav') parts.push(h('span', {}, 'Favorites'));
+    else if (s.type === 'lineup') parts.push(h('span', {}, 'Lineup'));
     else if (s.type === 'all') parts.push(h('span', {}, 'All channels'));
     else if (s.type === 'region') parts.push(s.list ? h('span', {}, s.id) : h('span', {}, s.id));
     else if (s.type === 'cat') { const c = catById.get(s.id); if (c && c.region !== 'Other') parts.push(h('button', { onclick: () => choose({ type: 'region', id: c.region }) }, c.region)); parts.push(h('span', {}, c ? c.label : '')); }
@@ -169,24 +195,30 @@ const Live = (() => {
     const s = state.sel, tile = (label, count, click, cls = '') => h('button', { class: 'tile ' + cls, onclick: click }, h('b', {}, label), h('small', {}, `${n(count)} channels`));
     if (s.type === 'home') {
       const total = shownCats().reduce((a, c) => a + c.count, 0);
-      return h('div', { class: 'tiles' }, tile('★ Favorites', fav.size, () => choose({ type: 'fav' }), 'accent'), tile('All channels', total, () => choose({ type: 'all' })), ...regions().map((r) => tile(r.name, r.count, () => choose({ type: 'region', id: r.name }))));
+      return h('div', { class: 'tiles' }, tile('Lineup', lineupCount(), () => choose({ type: 'lineup' }), 'accent'), tile('★ Favorites', fav.size, () => choose({ type: 'fav' })), tile(every ? 'All channels' : 'All TV channels', total, () => choose({ type: 'all' })), ...regions().map((r) => tile(r.name, r.count, () => choose({ type: 'region', id: r.name }))));
     }
     const r = regions().find((x) => x.name === s.id);
     return h('div', { class: 'tiles' }, tile(`All ${s.id}`, r ? r.count : 0, () => choose({ type: 'region', id: s.id, list: true }), 'accent'), ...(r ? r.cats : []).map((c) => tile(c.label, c.count, () => choose({ type: 'cat', id: c.id }))));
   }
 
   // --- the channel list (shared) ---
-  let mode = recall('ss.liveView', 'list');   // 'list' (channel by channel) or 'guide' (a timeline grid)
-  const modeSwitch = () => h('div', { class: 'seg lv-mode' }, [['list', 'List'], ['guide', 'Guide']].map(([v, label]) =>
-    h('button', { class: mode === v ? 'on' : '', onclick: () => { if (mode !== v) { mode = v; store('ss.liveView', v); fillList(); } } }, label)));
+  let mode = recall('ss.liveView', 'list');   // 'list' (channel by channel), 'guide' (a timeline grid) or 'events' (games and shows on now)
+  const modeSwitch = () => h('div', { class: 'seg lv-mode' }, [['list', 'List'], ['guide', 'Guide'], ['events', 'Events']].map(([v, label]) =>
+    h('button', { class: mode === v ? 'on' : '', onclick: () => { if (mode !== v) { const was = mode; mode = v; store('ss.liveView', v); if ((was === 'events') !== (v === 'events')) { state.q = ''; draw(); } else fillList(); } } }, label)));
+  /** "Show every channel": local stations, 24/7 loops, event slots and other countries back in the list (and every event source). */
+  function everySwitch() {
+    const box = h('input', { type: 'checkbox', checked: every, onchange: () => { every = box.checked; store('ss.liveEvery', every); evCache = null; draw(); } });
+    return h('label', { class: 'lv-every', title: 'Also list local stations, 24/7 channels, event slots and other countries' }, box, h('span', {}, 'Show every channel'));
+  }
   function fillList() {
     rowsObs && rowsObs.disconnect();
+    if (mode === 'events') return eventsView();
     const s = state.sel;
     if (cfg.liveLayout === 'drilldown' && !state.q.trim() && (s.type === 'home' || (s.type === 'region' && !s.list))) { listBox.replaceChildren(tiles()); return; }
     const rows = pool();
     if (mode === 'guide') return guideGrid(rows);
     const body = h('div', { class: 'rows' });
-    listBox.replaceChildren(h('div', { class: 'live-head' }, h('h2', {}, title()), h('span', { class: 'count' }, n(rows.length)), modeSwitch()),
+    listBox.replaceChildren(h('div', { class: 'live-head' }, h('h2', {}, title()), h('span', { class: 'count' }, n(rows.filter((c) => !isSep(c.name)).length)), modeSwitch()),
       h('div', { class: 'live-cols' }, h('span', { class: 'c-ch' }, 'Channel'), h('span', { class: 'c-now' }, 'On now'), h('span', { class: 'c-next' }, 'Up next')), body);
     if (!rows.length) { body.append(h('div', { class: 'empty' }, state.q.trim() ? 'No channels match your search.' : s.type === 'fav' ? 'No favorites yet. Tap ☆ on a channel to add it.' : 'No channels here.')); return; }
     const playable = rows.filter((c) => !isSep(c.name));
@@ -213,6 +245,66 @@ const Live = (() => {
     more();
   }
 
+  // --- events: games and shows the provider puts on its event slots, one card per event however many slots carry it ---
+  let evCache = null, evTimer = null;   // { at, all, body }
+  const evScope = () => recall('ss.evScope', 'major'), evSport = () => recall('ss.evSport', '');
+  async function eventsView() {
+    clearInterval(evTimer);
+    const head = h('div', { class: 'live-head' }, h('h2', {}, 'Events'), h('span', { class: 'count' }), modeSwitch());
+    const box = h('div', { class: 'ev' });
+    listBox.replaceChildren(head, box);
+    if (!evCache || evCache.all !== every || Date.now() - evCache.at > 60000) {
+      box.replaceChildren(h('div', { class: 'empty' }, 'Finding today’s events…'));
+      try { evCache = { at: Date.now(), all: every, body: await api('/live/events' + (every ? '?all=1' : '')) }; }
+      catch (e) { if (mode === 'events' && box.isConnected) box.replaceChildren(h('div', { class: 'empty' }, `Couldn’t load events: ${e.message}`)); return; }
+      if (mode !== 'events' || !box.isConnected) return;
+    }
+    paintEvents(head, box);
+    evTimer = setInterval(() => { if (!box.isConnected || mode !== 'events') return clearInterval(evTimer); if (Date.now() - evCache.at > 5 * 60000) eventsView(); else paintEvents(head, box); }, 60000);
+  }
+  function paintEvents(head, box) {
+    const all = evCache.body.events || [], now = Date.now(), q = state.q.trim().toLowerCase();
+    const scope = evScope(), sport = evSport();
+    const inScope = all.filter((e) => (scope === 'all' || e.major) && e.end > now);
+    const sports = [...new Map(inScope.map((e) => [e.sport, e.sportLabel])).entries()].sort((a, b) => inScope.filter((e) => e.sport === b[0]).length - inScope.filter((e) => e.sport === a[0]).length);
+    const list = inScope.filter((e) => (!sport || e.sport === sport) && (!q || `${e.title} ${e.sportLabel}`.toLowerCase().includes(q)));
+    head.querySelector('.count').textContent = n(list.length);
+    const chip = (label, on, click) => h('button', { class: 'chip' + (on ? ' on' : ''), onclick: click }, label);
+    const bar = h('div', { class: 'ev-bar' },
+      h('div', { class: 'seg' }, ...[['major', 'Major'], ['all', 'Everything']].map(([v, label]) => h('button', { class: scope === v ? 'on' : '', onclick: () => { store('ss.evScope', v); paintEvents(head, box); } }, label))),
+      h('div', { class: 'chips' }, chip('All sports', !sport, () => { store('ss.evSport', ''); paintEvents(head, box); }),
+        ...sports.map(([k, label]) => chip(label, sport === k, () => { store('ss.evSport', k); paintEvents(head, box); }))));
+    // sections by when: on now (and slots that give no time), within the hour, later today, tomorrow and on
+    const day = (ms) => new Date(ms).toDateString(), today = day(now), tomorrow = day(now + 86400000);
+    const groups = [['Live now', []], ['Starting soon', []], ['Later today', []], ['Tomorrow', []], ['Later', []]];
+    for (const e of list) {
+      const g = !e.timeKnown || e.start <= now ? 0 : e.start - now < 3600000 ? 1 : day(e.start) === today ? 2 : day(e.start) === tomorrow ? 3 : 4;
+      groups[g][1].push(e);
+    }
+    const body = groups.filter(([, items]) => items.length).flatMap(([label, items]) => [h('div', { class: 'chsep' }, label), h('div', { class: 'ev-grid' }, ...items.map((e) => card(e, now)))]);
+    if (!body.length) body.push(h('div', { class: 'empty' }, q ? 'No events match your search.' : scope === 'major' && all.length ? 'No major events right now. Try Everything.' : 'No events right now.'));
+    const checked = evCache.body.checked || [];
+    const note = h('p', { class: 'subtle ev-note' }, checked.length ? `Game times checked against ${checked.map((k) => k.toUpperCase()).join(', ')} schedules.` : 'Times as the provider lists them (the league schedules couldn’t be reached).');
+    box.replaceChildren(bar, ...body, note);
+  }
+  function card(e, now) {
+    const live = e.timeKnown && e.start <= now;
+    const when = !e.timeKnown ? 'Time not listed' : live ? `Started ${clock(e.start)}` : day2(e.start, now) + clock(e.start);
+    const feeds = e.feeds.map((id) => chById.get(id)).filter(Boolean);
+    const watch = () => {
+      if (!feeds.length) return toast('That event’s channels are gone. Try again in a minute.');
+      const list = feeds.map((c, i) => ({ ...c, name: feeds.length > 1 ? `${e.title} · feed ${i + 1}` : e.title }));
+      Diag.log('events.watch', { sport: e.sport, feeds: list.length, major: !!e.major });
+      gameList = list.length > 1 ? list : null; gameTried = new Set();
+      play(list[0], list);
+    };
+    return h('div', { class: 'ev-card' + (live ? ' on-now' : ''), tabindex: 0, title: e.cats.join(' · '), onclick: watch, onkeydown: (k) => { if (k.key === 'Enter') watch(); } },
+      h('div', { class: 'ev-top' }, h('span', { class: 'ev-sport' }, e.sportLabel), live && h('span', { class: 'ev-live' }, 'LIVE')),
+      h('b', { class: 'ev-title' }, e.title),
+      h('div', { class: 'ev-meta' }, h('span', {}, when), h('span', {}, `${feeds.length} feed${feeds.length === 1 ? '' : 's'}`)));
+  }
+  const day2 = (ms, now) => { const d = new Date(ms); return d.toDateString() === new Date(now).toDateString() ? '' : d.toLocaleDateString([], { weekday: 'short' }) + ' '; };
+
   // --- the guide grid: channels down the side, time across the top, each programme a block as long as it runs ---
   const SLOT = 30 * 60000, HOURS = 6;
   function guideGrid(rows) {
@@ -228,7 +320,7 @@ const Live = (() => {
     const scroller = h('div', { class: 'lg2' }, h('div', { class: 'lg2-head' }, h('div', { class: 'lg2-corner' }, h('span', {}, 'Today')), h('div', { class: 'lg2-tl', style: `width:${width}px` }, times, nowTag)), body);
     const jump = (dx) => scroller.scrollBy({ left: dx, behavior: 'smooth' });
     const page = () => Math.max(200, scroller.clientWidth - scroller.querySelector('.lg2-corner').offsetWidth - 40);
-    listBox.replaceChildren(h('div', { class: 'live-head' }, h('h2', {}, title()), h('span', { class: 'count' }, n(rows.length)),
+    listBox.replaceChildren(h('div', { class: 'live-head' }, h('h2', {}, title()), h('span', { class: 'count' }, n(playable.length)),
       h('div', { class: 'lg2-nav' }, h('button', { class: 'btn ghost sm', title: 'Earlier', onclick: () => jump(-page()) }, '‹'), h('button', { class: 'btn ghost sm', onclick: () => scroller.scrollTo({ left: 0, behavior: 'smooth' }) }, 'Now'), h('button', { class: 'btn ghost sm', title: 'Later', onclick: () => jump(page()) }, '›')),
       modeSwitch()), scroller);
     if (!playable.length) { body.append(h('div', { class: 'empty' }, state.q.trim() ? 'No channels match your search.' : state.sel.type === 'fav' ? 'No favorites yet. Tap ☆ on a channel to add it.' : 'No channels here.')); return; }
@@ -383,12 +475,18 @@ const Live = (() => {
     });
   }
 
+  /** A lineup row plays its best copy; the others stand behind it in case that one is dead. */
+  function expand(row) {
+    gameList = row.copies.map((c, i) => ({ ...c, num: row.num, logo: c.logo || row.logo, name: i ? `${row.name} · copy ${i + 1}` : row.name }));
+    gameTried = new Set();
+    return gameList[0];
+  }
   function play(ch, list) {
     if (!gameList || !gameList.some((c) => c.id === ch.id)) gameList = null;   // picked from the channel list: no game to fall back within
     if (!(window.APPINFO || {}).players?.ffmpeg) return toast('Live TV needs ffmpeg installed (sudo dnf install ffmpeg, or apt install ffmpeg).');
     playlist = list.length ? list : [ch];
     idx = Math.max(0, playlist.findIndex((c) => c.id === ch.id));
-    gFilter = state.q.trim() || state.sel.type === 'home' ? { type: 'all' } : { ...state.sel }; // the guide starts from the list you came from
+    gFilter = state.q.trim() || state.sel.type === 'home' ? { type: every ? 'all' : 'lineup' } : { ...state.sel }; // the guide starts from the list you came from
     if (lpPip) { lpPip = false; document.exitPictureInPicture().catch(() => {}); }
     $('#livePlayer').hidden = false; document.body.style.overflow = 'hidden';
     tune();
@@ -411,7 +509,9 @@ const Live = (() => {
   // connection is still counted against the plan) before the error shows. Picking a channel, or Try again, starts the count afresh.
   let autoRetries = 0, retryFor = null, gameList = null, gameTried = new Set();
   function tune(keep, ch) {
-    const next = ch || playlist[idx];
+    let next = ch || playlist[idx];
+    if (next && next.copies) next = expand(next);
+    else if (!ch && gameList && !gameList.some((c) => c.id === (next && next.id))) gameList = null;   // stepped to another channel
     if (!retryFor || !next || retryFor !== next.id) { autoRetries = 0; retryFor = next && next.id; }
     current = next;
     if (!current) return;
@@ -465,9 +565,9 @@ const Live = (() => {
     const rs = regions(), f = gFilter;
     const regionOf = f.type === 'region' ? f.id : f.type === 'cat' ? (catById.get(f.id) || {}).region : null;
     const total = shownCats().reduce((a, c) => a + c.count, 0);
-    const regSel = h('select', { onchange: () => { const v = regSel.value; setGuideList(v === 'fav' ? { type: 'fav' } : v === 'all' ? { type: 'all' } : { type: 'region', id: v }); } },
-      h('option', { value: 'fav' }, `★ Favorites (${n(fav.size)})`), h('option', { value: 'all' }, `All channels (${n(total)})`), ...rs.map((r) => h('option', { value: r.name }, `${r.name} (${n(r.count)})`)));
-    regSel.value = f.type === 'fav' ? 'fav' : f.type === 'all' ? 'all' : regionOf || 'all';
+    const regSel = h('select', { onchange: () => { const v = regSel.value; setGuideList(v === 'fav' || v === 'all' || v === 'lineup' ? { type: v } : { type: 'region', id: v }); } },
+      h('option', { value: 'lineup' }, `Lineup (${n(lineupCount())})`), h('option', { value: 'fav' }, `★ Favorites (${n(fav.size)})`), h('option', { value: 'all' }, `${every ? 'All channels' : 'All TV channels'} (${n(total)})`), ...rs.map((r) => h('option', { value: r.name }, `${r.name} (${n(r.count)})`)));
+    regSel.value = f.type === 'fav' || f.type === 'lineup' || f.type === 'all' ? f.type : regionOf || 'all';
     const catSel = regionOf ? h('select', { onchange: () => setGuideList(catSel.value === '*' ? { type: 'region', id: regionOf } : { type: 'cat', id: catSel.value }) },
       h('option', { value: '*' }, `All ${regionOf}`), ...((rs.find((r) => r.name === regionOf) || {}).cats || []).map((c) => h('option', { value: c.id }, `${c.label} (${n(c.count)})`))) : null;
     if (catSel) catSel.value = f.type === 'cat' ? f.id : '*';
@@ -628,7 +728,8 @@ const Live = (() => {
       if (i >= 0) {
         toast(`${disp(current)} didn’t play. Trying ${disp(gameList[i])}…`);
         Diag.log('live.fallthrough', { from: `live:${current.id}`, to: `live:${gameList[i].id}` });
-        idx = playlist.findIndex((c) => c.id === gameList[i].id);
+        const j = playlist.findIndex((c) => c.id === gameList[i].id);
+        if (j >= 0) idx = j;   // a lineup copy isn't in the list itself: ↑/↓ carry on from its row
         return tune(false, gameList[i]);
       }
     }
