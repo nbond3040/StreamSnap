@@ -16,7 +16,7 @@ const config = require('./config');
 const diag = require('./diag');
 
 const PUBLIC = path.join(__dirname, '..', '..', 'public');
-const READ_OK = /^\/api\/(catalog|meta|library|live\/browse|live\/epg|nba\/today|nba\/teams|nba\/game|new-episodes)(\?|$)/;
+const READ_OK = /^\/api\/(catalog|meta|library|live\/browse|live\/epg|live\/events|nba\/today|nba\/teams|nba\/game|new-episodes)(\?|$)/;
 const PAIR_MS = 15 * 60 * 1000;
 
 const st = { server: null, port: 0, mainPort: () => 0, pin: '', pairKey: '', pairAt: 0, app: new Set(), latest: null, tries: new Map() };
@@ -95,6 +95,7 @@ const COMMANDS = {
   play: (b) => b.item && /^(tt\d+|kitsu:\d+)$/.test(b.item.id) && /^(movie|series)$/.test(b.item.type) && (!b.item.videoId || /^[\w:.-]{1,40}$/.test(b.item.videoId)),
   channel: (b) => b.ch && Number.isInteger(Number(b.ch.id)),
   game: (b) => /^\d{1,12}$/.test(String(b.id)) && Number.isFinite(Number(b.start)),
+  event: (b) => Array.isArray(b.feeds) && b.feeds.length > 0 && b.feeds.length <= 40 && b.feeds.every((x) => Number.isInteger(x) && x > 0),
   ctl: (b) => ['toggle', 'skip', 'seek', 'volume', 'mute', 'fullscreen', 'stop', 'channel', 'captions', 'subdelay'].includes(b.action) && (b.value === undefined || Number.isFinite(Number(b.value))),
 };
 function cleanCommand(b) {
@@ -103,6 +104,7 @@ function cleanCommand(b) {
   if (b.type === 'play') return { type: 'play', item: pick(b.item, ['id', 'type', 'name', 'poster', 'videoId']) };
   if (b.type === 'channel') return { type: 'channel', ch: { id: Number(b.ch.id), ...pick(b.ch, ['num', 'name', 'logo']) } };
   if (b.type === 'game') return { type: 'game', id: String(b.id), start: Number(b.start) };
+  if (b.type === 'event') return { type: 'event', title: String(b.title || '').slice(0, 120), feeds: b.feeds.slice() };
   return { type: 'ctl', action: b.action, ...(b.value !== undefined ? { value: Number(b.value) } : {}) };
 }
 

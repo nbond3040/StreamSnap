@@ -302,17 +302,19 @@ const Live = (() => {
     const live = e.timeKnown && e.start <= now;
     const when = !e.timeKnown ? 'Time not listed' : live ? `Started ${clock(e.start)}` : day2(e.start, now) + clock(e.start);
     const feeds = e.feeds.map((id) => chById.get(id)).filter(Boolean);
-    const watch = () => {
-      if (!feeds.length) return toast('That event’s channels are gone. Try again in a minute.');
-      const list = feeds.map((c, i) => ({ ...c, name: feeds.length > 1 ? `${e.title} · feed ${i + 1}` : e.title }));
-      Diag.log('events.watch', { sport: e.sport, feeds: list.length, major: !!e.major });
-      gameList = list.length > 1 ? list : null; gameTried = new Set();
-      play(list[0], list);
-    };
+    const watch = () => { Diag.log('events.watch', { sport: e.sport, feeds: feeds.length, major: !!e.major }); playFeeds(e.title, e.feeds); };
     return h('div', { class: 'ev-card' + (live ? ' on-now' : ''), tabindex: 0, title: e.cats.join(' · '), onclick: watch, onkeydown: (k) => { if (k.key === 'Enter') watch(); } },
       h('div', { class: 'ev-top' }, h('span', { class: 'ev-sport' }, e.sportLabel), live && h('span', { class: 'ev-live' }, 'LIVE')),
       h('b', { class: 'ev-title' }, e.title),
       h('div', { class: 'ev-meta' }, h('span', {}, when), h('span', {}, `${feeds.length} feed${feeds.length === 1 ? '' : 's'}`)));
+  }
+  /** An event's slots, best first, under the event's own name: a dead one falls through to the next. */
+  function playFeeds(title, ids) {
+    const feeds = ids.map((id) => chById.get(id)).filter(Boolean);
+    if (!feeds.length) return toast('That event’s channels are gone. Try again in a minute.');
+    const list = feeds.map((c, i) => ({ ...c, name: feeds.length > 1 ? `${title} · feed ${i + 1}` : title }));
+    gameList = list.length > 1 ? list : null; gameTried = new Set();
+    play(list[0], list);
   }
   const day2 = (ms, now) => { const d = new Date(ms); return d.toDateString() === new Date(now).toDateString() ? '' : d.toLocaleDateString([], { weekday: 'short' }) + ' '; };
 
@@ -881,12 +883,16 @@ const Live = (() => {
   /** Tune straight to a channel from elsewhere in the app (e.g. the NBA calendar). */
   /** Watch a channel from elsewhere (the NBA game card). `alternates`: the game's other channels, best first: ↑/↓ step through
    *  them, and if this one won't play the next is tried by itself. */
+  async function ensureData() {
+    if (data) return true;
+    try { [data, cfg] = await Promise.all([api('/live/browse'), api('/config')]); fav = new Set(data.favorites); prepare(); return true; }
+    catch (e) { toast(e.message); return false; }
+  }
   async function watchChannel(ch, alternates = []) {
     if (current && current.id === ch.id && !$('#livePlayer').hidden) return;   // already on: don't restart it
-    if (!data) {
-      try { [data, cfg] = await Promise.all([api('/live/browse'), api('/config')]); fav = new Set(data.favorites); prepare(); }
-      catch (e) { return toast(e.message); }
-    }
+    if (!(await ensureData())) return;
+    const row = !alternates.length && lineupRows.find((r) => r.copies && r.id === ch.id);
+    if (row) { state.sel = { type: 'lineup' }; state.q = ''; return play(row, lineupRows.filter((r) => !isSep(r.name))); }   // a lineup row: its copies behind it, ↑/↓ walk the lineup
     state.sel = { type: 'all' }; state.q = '';
     const list = [ch, ...alternates.filter((c) => c.id !== ch.id)];
     gameList = list.length > 1 ? list : null; gameTried = new Set();
@@ -909,5 +915,8 @@ const Live = (() => {
     },
   };
 
-  return { view, toggleFav, watchChannel, remote };
+  /** From the phone: an event, by its slots. */
+  async function watchEvent(title, ids) { if (await ensureData()) playFeeds(String(title || 'Event'), ids); }
+
+  return { view, toggleFav, watchChannel, watchEvent, remote };
 })();

@@ -84,6 +84,17 @@ input[type=range]::-moz-range-thumb { width: 24px; height: 24px; border-radius: 
 .chips { display: flex; gap: 8px; overflow-x: auto; margin: 10px -16px 12px; padding: 0 16px; scrollbar-width: none; }
 .chips button { flex: none; padding: 8px 14px; border-radius: 999px; background: var(--s1); border: 1px solid var(--line); font-size: 14px; color: var(--fg2); }
 .chips button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.sec { margin: 14px 2px 2px; font-size: 12px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: var(--accent2); }
+.list > .sec:first-child, .list > .scope + .sec { margin-top: 4px; }
+.item .now { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item.ev small { display: block; }
+.item.ev .sport { font-size: 11px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; display: flex; align-items: center; gap: 8px; }
+.item.ev b { white-space: normal; margin: 2px 0; }
+.livetag { color: #fff; background: var(--live); border-radius: 4px; padding: 1px 6px; letter-spacing: .08em; }
+.chips.scope { margin: 0 0 4px; padding: 0; }
+.every { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 22px 2px 0; color: var(--fg2); font-size: 14px; }
+.every input { width: 18px; height: 18px; accent-color: var(--accent); margin: 0; }
+.every small { flex-basis: 100%; padding-left: 28px; color: var(--dim); font-size: 12px; }
 
 /* ---- NBA ---- */
 .games { display: flex; flex-direction: column; gap: 14px; }

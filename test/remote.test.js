@@ -17,6 +17,10 @@ test('phone remote: only the local network, and only commands from the fixed lis
   assert.equal(remote.cleanCommand({ type: 'ctl', action: 'seek', value: 'NaN!' }), null);
   assert.deepEqual(remote.cleanCommand({ type: 'ctl', action: 'seek', value: '95' }), { type: 'ctl', action: 'seek', value: 95 });
   assert.deepEqual(remote.cleanCommand({ type: 'channel', ch: { id: '1955374', name: 'NBA 05' } }), { type: 'channel', ch: { id: 1955374, name: 'NBA 05' } });
+  assert.deepEqual(remote.cleanCommand({ type: 'event', title: 'Lakers vs Celtics', feeds: [315, 316], extra: 1 }), { type: 'event', title: 'Lakers vs Celtics', feeds: [315, 316] });
+  assert.equal(remote.cleanCommand({ type: 'event', title: 'x', feeds: ['315; rm'] }), null);
+  assert.equal(remote.cleanCommand({ type: 'event', title: 'x', feeds: [] }), null);
+  assert.deepEqual(remote.cleanCommand({ type: 'ctl', action: 'subdelay', value: -0.5 }), { type: 'ctl', action: 'subdelay', value: -0.5 });
   assert.equal(remote.cleanCommand({ type: 'eval', code: 'x' }), null);
 });
 

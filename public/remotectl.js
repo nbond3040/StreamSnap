@@ -22,6 +22,7 @@ const RemoteCtl = (() => {
     try {
       if (c.type === 'play') { toast(`From your phone: ${c.item.name || 'playing'}`); await resumeWatching(c.item); }
       else if (c.type === 'channel') await Live.watchChannel(c.ch);
+      else if (c.type === 'event') { toast(`From your phone: ${c.title}`); await Live.watchEvent(c.title, c.feeds); }
       else if (c.type === 'game') {
         const r = await api(`/nba/game?id=${encodeURIComponent(c.id)}&start=${c.start}`);
         const ok = (r.streams || []).filter((s) => !s.failed);

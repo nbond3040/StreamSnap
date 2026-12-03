@@ -207,32 +207,141 @@ async function openTitle(m, resume) {
 }
 
 // ---------- live TV ----------
-let liveData = null;
+// Same narrowing as the PC: a Lineup of US networks (the provider's copies behind each row), Events, and only plain US TV in the
+// lists and search unless "Show every channel" is on (local stations, 24/7 loops, event slots and other countries come back then).
+const remember = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+const keep = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* fine */ } };
+let liveData = null, liveAt = 0, L = null, evData = null, evAt = 0, evFor = null, epgObs = null;
+const epgNow = new Map();   // channel id -> { title, end }
+const liveSel = { mode: remember('rm.liveMode', 'lineup'), cat: '', q: '' };
+const isSep = (n) => /^[#=*~_\-\s]{2,}.*[#=*~_\-\s]{2,}$/.test(n) && /[A-Za-z0-9]/.test(n);
+const tidy = (n) => n.replace(/^\s*[A-Za-z0-9+]{1,5}\s*\|\s*/, '').replace(/^[#=*~_\-\s]+|[#=*~_\-\s]+$/g, '').trim() || n;
+const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+
+function prepareLive(d) {
+  const every = remember('rm.every', false), hidden = new Set((d.hidden || []).map(String)), kinds = d.kinds || {};
+  const byId = new Map(d.channels.map((c) => [c.id, c])), copyIds = new Set(), localIds = new Set(d.localIds || []);
+  const lineup = [];
+  let num = 0, group = null;
+  for (const r of d.lineup || []) {
+    const copies = r.ids.map((id) => byId.get(id)).filter(Boolean);
+    if (!copies.length) continue;
+    copies.forEach((c) => copyIds.add(c.id));
+    lineup.push({ id: copies[0].id, num: ++num, name: r.name, group: r.group, logo: (copies.find((c) => c.logo) || {}).logo || '', copies: copies.length, newGroup: r.group !== group });
+    group = r.group;
+  }
+  const shownCat = (id) => !hidden.has(String(id)) && (every || (kinds[id] || 'standard') === 'standard');
+  const counts = new Map(); for (const c of d.channels) counts.set(c.cat, (counts.get(c.cat) || 0) + 1);
+  const cats = (d.categories || []).filter((c) => shownCat(c.id) && counts.get(c.id));
+  const chans = d.channels.filter((c) => shownCat(c.cat) && !isSep(c.name));
+  return { every, byId, lineup, cats, chans, copyIds, localIds, fav: new Set(d.favorites || []) };
+}
+
 async function liveTab() {
-  view.replaceChildren(h('p', { class: 'subtle' }, 'Loading channels…'));
-  try { liveData = liveData || await api('/live/browse'); } catch (e) { view.replaceChildren(h('div', { class: 'empty' }, e.message)); return; }
+  if (!liveData || Date.now() - liveAt > 10 * 60000) {
+    view.replaceChildren(h('p', { class: 'subtle' }, 'Loading channels…'));
+    try { liveData = await api('/live/browse'); liveAt = Date.now(); L = null; } catch (e) { view.replaceChildren(h('div', { class: 'empty' }, e.message)); return; }
+  }
   if (!liveData.configured) { view.replaceChildren(h('div', { class: 'empty' }, h('b', {}, 'Live TV isn’t set up'), 'Add your provider in StreamSnap’s Settings on the PC.')); return; }
-  const fav = new Set(liveData.favorites || []), hidden = new Set(liveData.hidden || []);
-  const chans = liveData.channels.filter((c) => !hidden.has(String(c.cat || c.category_id || '')));
-  const cats = (liveData.categories || []).filter((c) => !hidden.has(String(c.id)));
-  let mode = fav.size ? 'fav' : 'all', catId = '';
-  const input = h('input', { type: 'search', placeholder: 'Search channels', autocomplete: 'off' });
+  L = L || prepareLive(liveData);
+  if (liveSel.mode === 'cat' && !L.cats.some((c) => String(c.id) === liveSel.cat)) liveSel.mode = 'lineup';
+  if (liveSel.mode === 'fav' && !L.fav.size) liveSel.mode = 'lineup';
+  const input = h('input', { type: 'search', placeholder: liveSel.mode === 'events' ? 'Search events' : 'Search channels', autocomplete: 'off', value: liveSel.q });
   const chips = h('div', { class: 'chips' });
   const list = h('div', { class: 'list' });
-  const row = (c) => h('button', { class: 'item', onclick: () => cmd({ type: 'channel', ch: { id: c.id, num: c.num, name: c.name, logo: c.logo || '' } }, `Tuning to ${c.name}…`) },
-    c.logo ? h('img', { src: c.logo, alt: '', loading: 'lazy' }) : h('span', { class: 'lg' }, c.num || 'TV'), h('div', {}, h('b', {}, c.name), h('small', {}, `Channel ${c.num}`)), fav.has(c.id) && h('span', { class: 'fav' }, '★'));
-  function draw() {
-    chips.replaceChildren(...[
-      fav.size > 0 && h('button', { class: mode === 'fav' ? 'on' : '', onclick: () => { mode = 'fav'; draw(); } }, '★ Favorites'),
-      h('button', { class: mode === 'all' && !catId ? 'on' : '', onclick: () => { mode = 'all'; catId = ''; draw(); } }, 'All'),
-      ...cats.slice(0, 60).map((c) => h('button', { class: catId === String(c.id) ? 'on' : '', onclick: () => { mode = 'all'; catId = String(c.id); draw(); } }, c.name))].filter(Boolean));
-    const q = input.value.trim().toLowerCase();
-    let shown = q ? chans.filter((c) => c.name.toLowerCase().includes(q)) : mode === 'fav' ? chans.filter((c) => fav.has(c.id)) : catId ? chans.filter((c) => String(c.cat || c.category_id) === catId) : chans;
-    list.replaceChildren(...[...shown.slice(0, 200).map(row), shown.length > 200 && h('p', { class: 'subtle' }, `${shown.length - 200} more: search to narrow it down`), !shown.length && h('div', { class: 'empty' }, 'No channels.')].filter(Boolean));
+  const pickMode = (mode, cat = '') => { liveSel.mode = mode; liveSel.cat = cat; liveSel.q = ''; if (mode !== 'cat') keep('rm.liveMode', mode); liveTab(); };
+  chips.replaceChildren(...[
+    h('button', { class: liveSel.mode === 'lineup' ? 'on' : '', onclick: () => pickMode('lineup') }, 'Lineup'),
+    h('button', { class: liveSel.mode === 'events' ? 'on' : '', onclick: () => pickMode('events') }, 'Events'),
+    L.fav.size > 0 && h('button', { class: liveSel.mode === 'fav' ? 'on' : '', onclick: () => pickMode('fav') }, '★ Favorites'),
+    h('button', { class: liveSel.mode === 'all' ? 'on' : '', onclick: () => pickMode('all') }, L.every ? 'All channels' : 'All TV'),
+    ...L.cats.slice(0, 80).map((c) => h('button', { class: liveSel.mode === 'cat' && liveSel.cat === String(c.id) ? 'on' : '', onclick: () => pickMode('cat', String(c.id)) }, L.every ? c.name : tidy(c.name)))].filter(Boolean));
+  const every = h('label', { class: 'every' }, h('input', { type: 'checkbox', checked: L.every || null, onchange: (e) => { keep('rm.every', e.target.checked); L = null; evData = null; liveTab(); } }),
+    h('span', {}, 'Show every channel'), h('small', {}, 'local stations, 24/7 channels, event slots, other countries'));
+  input.addEventListener('input', () => { liveSel.q = input.value; liveSel.mode === 'events' ? drawEvents(list) : drawChannels(list); });
+  view.replaceChildren(h('div', { class: 'search' }, icon('search'), input), chips, list, every);
+  liveSel.mode === 'events' ? drawEvents(list) : drawChannels(list);
+  const on = chips.querySelector('.on'); if (on) on.scrollIntoView({ inline: 'center', block: 'nearest' });
+}
+
+function channelRow(c) {
+  const lineupRow = c.copies != null;
+  const name = lineupRow ? c.name : tidy(c.name);
+  const now = h('small', { class: 'now' }, lineupRow && c.copies > 1 ? `${c.copies} copies` : `Channel ${c.num}`);
+  const el = h('button', { class: 'item', 'data-id': c.id, onclick: () => cmd({ type: 'channel', ch: { id: c.id, num: c.num, name, logo: c.logo || '' } }, `Tuning to ${name}…`) },
+    c.logo ? h('img', { src: c.logo, alt: '', loading: 'lazy', onerror: (e) => e.target.replaceWith(h('span', { class: 'lg' }, c.num || 'TV')) }) : h('span', { class: 'lg' }, c.num || 'TV'),
+    h('div', {}, h('b', {}, name), now), L.fav.has(c.id) && h('span', { class: 'fav' }, '★'));
+  paintNowRow(el, c.id);
+  return el;
+}
+function paintNowRow(el, id) {
+  const p = epgNow.get(id); if (!p || p.end < Date.now()) return;
+  el.querySelector('.now').textContent = `Now: ${p.title} · until ${clock(p.end)}`;
+}
+/** What's on, fetched for the rows as they scroll into view. */
+function watchEpg(list) {
+  epgObs && epgObs.disconnect();
+  const pending = new Set(); let t;
+  epgObs = new IntersectionObserver((entries) => {
+    for (const e of entries) if (e.isIntersecting) { pending.add(Number(e.target.dataset.id)); epgObs.unobserve(e.target); }
+    clearTimeout(t);
+    t = setTimeout(async () => {
+      const ids = [...pending].filter((id) => !epgNow.has(id)); pending.clear();
+      for (let i = 0; i < ids.length; i += 30) {
+        try {
+          const out = await api('/live/epg?limit=2&ids=' + ids.slice(i, i + 30).join(','));
+          for (const [id, progs] of Object.entries(out)) { const p = (progs || []).find((x) => x.start <= Date.now() && x.end > Date.now()); if (p) epgNow.set(Number(id), { title: p.title, end: p.end }); }
+        } catch { /* rows work without it */ }
+      }
+      ids.forEach((id) => list.querySelectorAll(`.item[data-id="${id}"]`).forEach((el) => paintNowRow(el, id)));
+    }, 200);
+  }, { rootMargin: '200px' });
+  list.querySelectorAll('.item[data-id]').forEach((el) => epgObs.observe(el));
+}
+
+function drawChannels(list) {
+  const q = liveSel.q.trim().toLowerCase(), m = liveSel.mode;
+  let rows;
+  if (q) {   // the lineup's own rows first, then other channels (not their copies; local stations only with every channel on)
+    const own = L.every ? [] : L.lineup.filter((r) => r.name.toLowerCase().includes(q));
+    rows = [...own, ...L.chans.filter((c) => (L.every || (!L.copyIds.has(c.id) && !L.localIds.has(c.id))) && (c.name.toLowerCase().includes(q) || String(c.num) === q))];
+  } else if (m === 'lineup') rows = L.lineup;
+  else if (m === 'fav') rows = liveData.channels.filter((c) => L.fav.has(c.id));
+  else if (m === 'cat') rows = L.chans.filter((c) => String(c.cat) === liveSel.cat);
+  else rows = L.chans;
+  const out = [];
+  for (const r of rows.slice(0, 200)) {
+    if (!q && m === 'lineup' && r.newGroup) out.push(h('div', { class: 'sec' }, r.group));
+    out.push(channelRow(r));
   }
-  input.addEventListener('input', draw);
-  view.replaceChildren(h('div', { class: 'search' }, icon('search'), input), chips, list);
-  draw();
+  if (rows.length > 200) out.push(h('p', { class: 'subtle' }, `${rows.length - 200} more: search to narrow it down`));
+  if (!rows.length) out.push(h('div', { class: 'empty' }, q ? 'No channels match.' : 'No channels here.'));
+  list.replaceChildren(...out);
+  watchEpg(list);
+}
+
+async function drawEvents(list) {
+  const all = L.every;
+  if (!evData || evFor !== all || Date.now() - evAt > 60000) {
+    list.replaceChildren(h('p', { class: 'subtle' }, 'Finding today’s events…'));
+    try { evData = await api('/live/events' + (all ? '?all=1' : '')); evAt = Date.now(); evFor = all; }
+    catch (e) { list.replaceChildren(h('div', { class: 'empty' }, `Couldn’t load events: ${e.message}`)); return; }
+    if (liveSel.mode !== 'events' || !list.isConnected) return;
+  }
+  const scope = remember('rm.evScope', 'major'), now = Date.now(), q = liveSel.q.trim().toLowerCase();
+  const evs = (evData.events || []).filter((e) => (scope === 'all' || e.major) && e.end > now && (!q || `${e.title} ${e.sportLabel}`.toLowerCase().includes(q)));
+  const day = (ms) => new Date(ms).toDateString(), today = day(now), tomorrow = day(now + 86400000);
+  const groups = [['Live now', []], ['Starting soon', []], ['Later today', []], ['Tomorrow', []], ['Later', []]];
+  for (const e of evs) groups[!e.timeKnown || e.start <= now ? 0 : e.start - now < 3600000 ? 1 : day(e.start) === today ? 2 : day(e.start) === tomorrow ? 3 : 4][1].push(e);
+  const card = (e) => {
+    const live = e.timeKnown && e.start <= now;
+    const when = !e.timeKnown ? 'Time not listed' : live ? `Started ${clock(e.start)}` : (day(e.start) === today ? '' : new Date(e.start).toLocaleDateString([], { weekday: 'short' }) + ' ') + clock(e.start);
+    return h('button', { class: 'item ev', onclick: () => cmd({ type: 'event', title: e.title, feeds: e.feeds }, `Starting ${e.title} on the PC…`) },
+      h('div', {}, h('small', { class: 'sport' }, e.sportLabel, live && h('span', { class: 'livetag' }, 'LIVE')), h('b', {}, e.title), h('small', {}, `${when} · ${e.feeds.length} feed${e.feeds.length === 1 ? '' : 's'}`)));
+  };
+  const seg = h('div', { class: 'chips scope' }, ...[['major', 'Major'], ['all', 'Everything']].map(([v, label]) => h('button', { class: scope === v ? 'on' : '', onclick: () => { keep('rm.evScope', v); drawEvents(list); } }, label)));
+  const body = groups.filter(([, items]) => items.length).flatMap(([label, items]) => [h('div', { class: 'sec' }, label), ...items.map(card)]);
+  list.replaceChildren(seg, ...(body.length ? body : [h('div', { class: 'empty' }, q ? 'No events match.' : scope === 'major' ? 'No major events right now. Try Everything.' : 'No events right now.')]));
 }
 
 // ---------- NBA ----------
