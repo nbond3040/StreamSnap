@@ -145,10 +145,14 @@ function qualityOf(name) {
 // each team's own regional network), then search the list for the one team, then the other ----
 
 // National networks as ESPN names them -> the words a provider puts in channel names
-const NETWORK_ALIASES = { 'amazon prime video': ['prime'], 'prime video': ['prime'], 'prime': ['prime'], 'nbc sports': ['nbc'], 'espn+': ['espn'], 'abc': ['abc'], 'nba tv': ['nba', 'tv'], 'peacock': ['peacock'], 'nbc': ['nbc'] };
+// ("prime" alone was in hundreds of channel names: Prime Ticket, Jio Prime, Novasport Prime. Prime Video's games are matched by
+// "prime video" / "amazon prime"; its game slots carry the match-up anyway.)
+const PRIME = [['prime', 'video'], ['amazon', 'prime']];
+const NETWORK_ALIASES = { 'amazon prime video': PRIME, 'prime video': PRIME, 'prime': PRIME, 'nbc sports': ['nbc'], 'espn+': ['espn'], 'abc': ['abc'], 'nba tv': ['nba', 'tv'], 'peacock': ['peacock'], 'nbc': ['nbc'] };
+/** The ways a network's name can appear in a channel name: [[words], …]. */
 function networkWords(b) {
-  const k = String(b).toLowerCase().trim();
-  return NETWORK_ALIASES[k] || words(b);
+  const k = String(b).toLowerCase().trim(), a = NETWORK_ALIASES[k];
+  return a ? (Array.isArray(a[0]) ? a : [a]) : [words(b)];
 }
 
 // Each team's regional sports network, by ESPN abbreviation: the names providers use for it, the current one first and earlier
@@ -217,7 +221,28 @@ function hasNetwork(w, n) {
  *    35  an NBA channel
  *    30  a team's regional network when ESPN lists only national TV (the game may be blacked out there)
  */
-function matchChannels(game, channels, limit = 12) {
+// Seen in real lists (two providers, ~57k channels each):
+//   - another sport's game between the same cities: "Detroit Red Wings vs. Boston Bruins", "NHL: DET vs. BOS", Viaplay's "Boston vs
+//     Detroit": the same score as the Pistons at the Celtics, before. Another league's teams, league or service in the name rules a
+//     channel out, and a game matched by city or abbreviation alone needs a sign it's basketball (the name or its category)
+//   - each team's own channel ("NBA: BOSTON CELTICS ᴴᴰ" in a team-pass category): counted like the team's regional network
+//   - separator rows ("##### AMAZON PRIME 4K #####") and other countries' copies ("GR| NOVASPORT PRIME", "BR: NBA PASS PPV")
+const lineup = { categoryKind: (c) => require('./lineup').categoryKind(c), regionOf: (c) => require('./lineup').regionOf(c) };   // (lib/lineup.js requires this file)
+const OTHER_SPORT = /\b(?:NHL|NFL|MLB|MILB|NCAA[FB]?|WNBA|MLS|EPL|UFC|NASCAR|F1|HOCKEY|FOOTBALL|BASEBALL|SOCCER|RUGBY|VIAPLAY|TELIAPLAY|SPORTSNET\+|SN\+|COLLEGE)\b/i;
+const FOREIGN = /^\s*(?:BR|PT|ES|FR|DE|IT|NL|PL|SE|DK|NO|FI|AR|MX|LAT|LATINO|TR|GR|RO|HU|CZ|SK|RU|UA|AL|BG|IL|CL|CO|PE|JP|KR|CN|IN|PK|VIX|EX-YU|ARAB|AFR)\s*(?:VIP)?\s*[|:]/i;
+/** A numbered basketball slot that doesn't say what's on ("NBA: LEAGUE PASS 3 ᴴᴰ", ":NBA 05", "NBA PPV 7"). */
+const isSlot = (name) => /LEAGUE PASS\s*\d+|^\s*:?\s*NBA\s*\d+\s*:?\s*$|^\s*NBA\s*(?:PASS|PPV)?\s*\d+\s*$/i.test(String(name).replace(/[ᴴᴰˢᴰᵁᴿᴬᵂ⁶⁰ᶠᵖˢ]/g, '').replace(/^\s*NBA\s*:\s*(?=LEAGUE)/i, '').trim());
+const nbaContext = (name, cat) => /\bNBA\b|BASKETBALL|LEAGUE PASS/i.test(name) || (/\bNBA\b/i.test(cat || '') && !/\bWNBA\b/i.test(cat || ''));
+/** A team's own channel: the name, past its prefixes and quality marks, is just the team ("NBA: NEW YORK KNICKS (NYK) ᴴᴰ"). */
+function teamChannel(name, S) {
+  const w = words(String(name).replace(/^(?:\s*[A-Z0-9&+]{1,8}\s*(?:VIP)?\s*[|:]\s*)+/i, '').replace(/\([A-Z]{2,4}\)/g, ''))
+    .filter((x) => !['nba', 'hd', 'fhd', 'sd', 'uhd', '4k', 'raw', 'team', 'pass', 'feed', 'home', 'away', 'backup', 'bk', '60fps', 'tv'].includes(x));
+  const full = [...words(S.t.name.replace(S.t.nick, '')), ...S.nick];
+  // the full name ("Boston Celtics") can only be the team; the nickname alone needs a basketball category
+  return !w.length ? false : w.join(' ') === full.join(' ') ? 'full' : w.join(' ') === S.nick.join(' ') ? 'nick' : false;
+}
+
+function matchChannels(game, channels, limit = 12, { catName = () => '' } = {}) {
   const side = (t) => {
     const city = words(t.name.replace(t.nick, ''));
     return { t, nick: words(t.nick), city: city.join(' ') === 'los angeles' || city.join(' ') === 'la' ? [] : city, abbrs: abbrsOf(t.abbr), rsn: rsnOf(t.abbr) };
@@ -225,41 +250,84 @@ function matchChannels(game, channels, limit = 12) {
   const H = side(game.home), A = side(game.away);
   const tv = game.tv || { national: game.broadcasts || [], home: [], away: [] };
   const listed = tv.national.length + tv.home.length + tv.away.length > 0;
-  const nets = tv.national.map((b) => ({ b, w: networkWords(b) })).filter((n) => n.w.length);
+  const nets = tv.national.flatMap((b) => networkWords(b).map((w) => ({ b, w }))).filter((n) => n.w.length);
   // ESPN's own short names for the regional networks ("YES", "MSG", "SCHN") match too, when they are a real word, not a code like "SN"
   const listedRegional = (k) => tv[k].map((b) => ({ b, w: words(b) })).filter((n) => n.w.join('').length >= 3);
   const rsnScore = (k) => (tv[k].length ? 100 : !listed ? 80 : 30);
   const rsnWhy = (S, k) => (tv[k].length ? `${S.t.nick}' network (${tv[k][0]})` : !listed ? `${S.t.nick}' regional network` : `${S.t.nick}' network (this game may be national TV only)`);
   const out = [];
+  const teamsOf = require('./events').teamsOf;   // (required here: lib/events.js requires this file)
   for (const ch of channels) {
     const w = words(ch.name);
-    if (w.length === 0 || /\b(vod|movie|series)\b/i.test(ch.name)) continue;
-    const named = (S) => containsRun(w, S.nick) || (S.city.length && containsRun(w, S.city));
+    if (w.length === 0 || /\b(vod|movie|series|replay|highlights)\b/i.test(ch.name) || /^\s*#|#{3,}/.test(ch.name) || isSlot(ch.name)) continue;   // (slots: see slotChannels)
+    const cat = catName(ch.cat), ctx = nbaContext(ch.name, cat);
+    // another country's category (Canada's networks carry the Raptors, so it counts as home): its copy of a game ranks lower, and
+    // its networks don't count as the American ones they're named like
+    const abroad = FOREIGN.test(ch.name) || (cat && lineup.categoryKind(cat) === 'foreign' && lineup.regionOf(cat) !== 'CA');
+    // another sport, or another NBA game ("Pistons vs. Thunder" on the 22nd, "Trail Blazers vs Grizzlies (Prime Video)" tonight):
+    // not this game, whatever network it names
+    const tg = teamsOf(ch.name, 'nba');
+    const mine = (t) => [H, A].some((S) => S.t.nick.toLowerCase() === String(t.nick).toLowerCase());
+    if (tg && tg.league === 'nba' && !tg.teams.every(mine)) continue;
+    // the same two teams on another day (last season's slot never renamed, next month's rematch): its own date says so
+    if (tg && tg.league === 'nba' && game.start) { const p = require('./events').parse(ch.name, game.start); if (p && p.start && Math.abs(p.start - game.start) > 18 * 3600000) continue; }
+    const other = OTHER_SPORT.test(ch.name) || !!(tg && tg.league !== 'nba');
+    const nick = (S) => containsRun(w, S.nick);
+    const named = (S) => nick(S) || (S.city.length && containsRun(w, S.city));
     const abbr = (S) => S.abbrs.some((a) => w.includes(a));
     let pts = 0, why = '';
     const up = (p, y) => { if (p > pts) { pts = p; why = y; } };
-    // both teams; by abbreviation only when the name reads like a match-up ("GSW @ HOU"), as three letters alone could be anything
-    if ((named(H) || abbr(H)) && (named(A) || abbr(A)) && (named(H) || named(A) || /@|\b(vs?|at)\b/i.test(ch.name))) up(140, 'Channel for this game');
-    for (const n of nets) if (hasNetwork(w, n.w)) up(100, `Carries ${n.b}`);
+    // both teams; by abbreviation only when the name reads like a match-up ("GSW @ HOU"), as three letters alone could be anything;
+    // by city or abbreviation alone only when something says it's basketball (Boston vs Detroit is also a hockey game)
+    if (!other && (named(H) || abbr(H)) && (named(A) || abbr(A)) && (named(H) || named(A) || /@|\b(vs?|at|x)\b/i.test(ch.name)) && ((nick(H) && nick(A)) || ctx)) up(140, 'Channel for this game');
+    // the team's own channel (a team pass): like its regional network
+    for (const [S, k] of [[H, 'home'], [A, 'away']]) { const tc = !other && teamChannel(ch.name, S); if (tc === 'full' || (tc && ctx)) up(tv[k].length ? 105 : !listed ? 85 : 50, `${S.t.nick}' own channel${listed && !tv[k].length ? ' (this game may be national TV only)' : ''}`); }
+    if (!abroad) for (const n of nets) if (hasNetwork(w, n.w)) up(100, `Carries ${n.b}`);
     for (const [S, k] of [[H, 'home'], [A, 'away']]) {
       if (S.rsn.some((r) => containsRun(w, r))) up(rsnScore(k), rsnWhy(S, k));
       for (const n of listedRegional(k)) if (containsRun(w, n.w)) up(100, `Carries ${n.b}`);
     }
-    if (named(H) || named(A)) up(45, `Mentions the ${(named(H) ? H : A).t.nick}`);
-    if (w.includes('nba')) up(35, 'NBA channel');
+    // a team named (by nickname; a city alone, like a local news station's, only on a basketball channel)
+    if (!other && (nick(H) || nick(A) || (ctx && (named(H) || named(A))))) up(45, `Mentions the ${(named(H) ? H : A).t.nick}`);
+    if (w.includes('nba') && !/\bWNBA\b/i.test(ch.name)) up(35, 'NBA channel');
     if (!pts) continue;
-    if (w.some((t) => ['es', 'esp', 'deportes', 'latino', 'fr', 'de', 'it', 'pt', 'br', 'ar', 'radio'].includes(t))) pts -= 40;   // other-language/audio-only feeds rank lower
+    if (w.some((t) => ['es', 'esp', 'deportes', 'latino', 'fr', 'de', 'it', 'pt', 'br', 'ar', 'radio'].includes(t)) || abroad) pts -= 40;   // other-language/audio-only feeds, and other countries' copies, rank lower
     const [qp, ql] = qualityOf(ch.name);
     out.push({ id: ch.id, num: ch.num, name: ch.name, logo: ch.logo || '', quality: ql, match: pts, score: pts + qp, why });
   }
   return out.sort((a, b) => b.score - a.score || a.num - b.num).slice(0, limit);
 }
 
+/**
+ * Basketball slots whose names never say what's on ("NBA: LEAGUE PASS 3", ":NBA 05", "NBA 07"): only their guide can tell. Returned
+ * as candidates marked `slot`, for confirmWithGuide to keep the ones whose guide names this game and drop the rest.
+ */
+function slotChannels(game, channels, { catName = () => '', taken = new Set(), max = 30 } = {}) {
+  const out = [];
+  for (const ch of channels) {
+    if (taken.has(ch.id) || /^\s*#/.test(ch.name) || FOREIGN.test(ch.name)) continue;
+    const cat = catName(ch.cat);
+    if (!/\bNBA\b/i.test(cat) || /\bWNBA\b/i.test(cat) || lineup.categoryKind(cat) === 'foreign') continue;
+    if (!isSlot(ch.name)) continue;
+    out.push({ id: ch.id, num: ch.num, name: ch.name, logo: ch.logo || '', quality: '', match: 20, score: 20, why: 'NBA slot', slot: true, p: ch.p || 0 });
+  }
+  // the same number from each provider in turn, so both providers' slots get looked at
+  const byP = [0, 1].map((p) => out.filter((c) => c.p === p));
+  const mixed = []; for (let i = 0; mixed.length < max && (i < byP[0].length || i < byP[1].length); i++) for (const l of byP) if (l[i] && mixed.length < max) mixed.push(l[i]);
+  return mixed;
+}
+
 /** Boost channels whose programme guide says this game is on right now / at tip-off. */
 async function confirmWithGuide(game, cands, epgFor, top = 10) {
   const from = game.start - 30 * 60 * 1000, to = game.start + GAME_MS;
   const nicks = [game.home.nick, game.away.nick].map((n) => n.toLowerCase());
-  await Promise.all(cands.slice(0, top).map(async (c) => {
+  const check = [...cands.slice(0, top), ...cands.slice(top).filter((c) => c.slot)];   // (slots are only worth anything by their guide)
+  let next = 0;
+  await Promise.all(Array.from({ length: 6 }, async () => { while (next < check.length) await one(check[next++]); }));
+  const kept = cands.filter((c) => !c.slot || c.guide);
+  cands.length = 0; cands.push(...kept);
+  return cands.sort((a, b) => b.score - a.score || a.num - b.num);
+  async function one(c) {
     try {
       const list = await epgFor(c.id);
       const now = (list || []).filter((p) => p.start < to && p.end > from);
@@ -268,10 +336,9 @@ async function confirmWithGuide(game, cands, epgFor, top = 10) {
       const named = now.find((p) => nicks.some((n) => p.title.toLowerCase().includes(n)));
       const generic = !named && now.find((p) => /\bnba\b|\bbasketball\b/i.test(p.title));
       if (named) { const lift = c.match < 140 ? 140 - c.match : 5; c.score += lift; c.match += lift; c.guide = named.title; c.why = 'Guide lists this game'; }   // +5 only where both agree
-      else if (generic) { const lift = c.match >= 100 ? 10 : 20; c.score += lift; c.match += lift; c.guide = `Live: ${generic.title}`; }
+      else if (generic && !c.slot) { const lift = c.match >= 100 ? 10 : 20; c.score += lift; c.match += lift; c.guide = `Live: ${generic.title}`; }
     } catch { /* no guide data: keep the name match */ }
-  }));
-  return cands.sort((a, b) => b.score - a.score || a.num - b.num);
+  }
 }
 
 /** Re-rank candidates with measured quality (lib/chanquality.js) where it's known, in place of the guess from the channel's name. */
@@ -412,4 +479,4 @@ async function boxScore(eventId) {
   return { id: String(eventId), start: Date.parse(comp.date) || null, state: st.state === 'in' ? 'live' : st.state === 'post' ? 'final' : 'scheduled', detail: st.shortDetail || st.detail || '', teams: teamsOut };
 }
 
-module.exports = { fetchRange, normalize, matchChannels, confirmWithGuide, rankByQuality, qualityOf, teams, teamSeason, boxScore, standings, DIVISIONS, _cache: cache, _reset() { cache.clear(); chunkCache.clear(); memo.clear(); mode = 'range'; }, GAME_MS };
+module.exports = { fetchRange, normalize, matchChannels, slotChannels, confirmWithGuide, rankByQuality, qualityOf, teams, teamSeason, boxScore, standings, DIVISIONS, _cache: cache, _reset() { cache.clear(); chunkCache.clear(); memo.clear(); mode = 'range'; }, GAME_MS };

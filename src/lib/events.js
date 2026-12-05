@@ -70,9 +70,35 @@ function parse(rawName, now = Date.now()) {
     if (!title.trim()) return null;
     return { title: title.trim(), start: zoned(+m[3], +m[4] - 1, +m[5], +m[6], +m[7]), tz: 'paren', status: '', tag, country };
   }
-  // 2) "Away vs Home @ Dec 2 7:00 PM :NBA 01"
-  if ((m = /^(.+?\bvs?\.?\s.+?)\s*@\s*([A-Za-z]{3})\w* (\d{1,2}) (\d{1,2}):(\d\d)\s*([AP]M)/i.exec(name)) && MONTHS[m[2].toLowerCase()] != null) {
-    return { title: m[1].trim(), start: nearestYear(MONTHS[m[2].toLowerCase()], +m[3], hour12(m[4], m[6]), +m[5], 'America/New_York', now), tz: 'at', status: '', tag: '', country: 'US' };
+  // 2) "Away vs Home @ Dec 2 7:00 PM :NBA 01", and the same shape from other services: "Gonzaga at Washington State @ Nov 19 9:00 PM
+  //    :Fubo US 11", "Basketball: Nebraska at Creighton @ Dec 5 12:30 PM :MAX US 01", "World Rugby: Cape Town Day 1 @ Dec 5 3:15 AM
+  //    :Paramount+ 01", 24-hour "@ Nov 19 05:00 :FOX ONE 01" (the last "@ <month> <day>" is the time; "News @ 10AM" in a title stays)
+  //    (and "… @ Dec 4 19:00 PM - Ischgl Trophy :Tennis 01": the competition after the time)
+  if ((m = /^(.+)\s@\s*([A-Za-z]{3})\w* (\d{1,2}) (\d{1,2}):(\d\d)\s*([AP]M)?\s*(?:-\s*([^:@]+?)\s*)?(:\s*[^:@]*)?$/i.exec(name)) && MONTHS[m[2].toLowerCase()] != null
+    && (m[8] || /\bvs?\.?\s|\sat\s/i.test(m[1]))) {
+    let title = m[1].trim() + (m[7] ? ` · ${m[7].trim()}` : ''), tag = '';
+    const t = /^([a-z][a-z ]{2,20}):\s+(.+)$/i.exec(title);
+    if (t && KNOWN_TAG.test(t[1].toLowerCase())) { tag = t[1].toLowerCase(); title = t[2]; }
+    const h = +m[4] > 12 || !m[6] ? +m[4] : hour12(m[4], m[6]);   // ("15:15 PM": a 24-hour clock with PM after it)
+    return { title, start: nearestYear(MONTHS[m[2].toLowerCase()], +m[3], h, +m[5], 'America/New_York', now), tz: 'at', status: '', tag, country: 'US' };
+  }
+  // 1b) "florugby: 2026 Ulster Rugby vs Bayonne (Ulster vs Bayonne) (2026-12-12 08:00:00)": format 1 without the slot in front
+  if ((m = /^([a-z][a-z ]{2,20}):\s+(.+?)\s*\((\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d)(?::\d\d)?\)\s*$/i.exec(name))) {
+    const title = m[2].replace(/\s*\([^()]*\)\s*$/, '').replace(/^(?:19|20)\d\d\s+/, '').trim();
+    if (title) return { title, start: zoned(+m[3], +m[4] - 1, +m[5], +m[6], +m[7]), tz: 'paren', status: '', tag: m[1].toLowerCase(), country: 'US' };
+  }
+  // 1c) "Flo (FLSP) 10: 2025 New Jersey Bears vs Pennsylvania Huntsmen - 22/10 11:30" (day/month, Eastern)
+  if ((m = /^(.{2,30}?)\s*\d{1,3}\s*:\s*(.+?)\s+-\s+(\d{1,2})\/(\d{1,2})\s+(\d{1,2}):(\d\d)\s*$/.exec(name))) {
+    const title = m[2].replace(/^(?:19|20)\d\d\s+/, '').trim();
+    if (/[a-z]{3}/i.test(title)) return { title, start: nearestYear(+m[4] - 1, +m[3], +m[5], +m[6], 'America/New_York', now), tz: 'daymonth', status: '', tag: '', country: 'US' };
+  }
+  // 2b) "MLB 01 | Brewers x Rays start:2026-10-28 00:00:00 stop:…", "NBA 02: Knicks (NYK) x Timberwolves (MIN) start:…",
+  //     "wnba: 1 name: A x B start:…" (UTC)
+  if ((m = /^(.*?)\s*\bstart:\s*(\d{4})-(\d\d)-(\d\d)[ T](\d\d):(\d\d)/i.exec(name))) {
+    const title = m[1].replace(/^\s*[A-Za-z][\w+ ]{0,15}?\s*\d*\s*[:|]\s*/, '').replace(/^\s*\d+\s*/, '').replace(/^name:\s*/i, '')
+      .replace(/\s*\((?:[A-Z]{2,4})\)/g, '').replace(/\s+x\s+/gi, ' vs ').trim();
+    if (!/[a-z]{3}/i.test(title)) return null;
+    return { title, start: Date.UTC(+m[2], +m[3] - 1, +m[4], +m[5], +m[6]), tz: 'start-utc', status: '', tag: '', country: 'US' };
   }
   // 3) "NHL | 06 - 7:30pm Islanders @ Flyers", "UEFA | 05 - Olympiakos vs AC Milan 17:45pm", "LIVE EVENT 02 - 11am Power Slap 28"
   if ((m = /^(?:([A-Z][A-Z0-9 +]{1,15}?)\s*\|\s*\d+|LIVE EVENT \d+)\s*-\s*(.*)$/i.exec(name))) {
@@ -86,19 +112,26 @@ function parse(rawName, now = Date.now()) {
     const [y, mo, d] = todayIn(tz, now);
     return { title: rest.trim(), start: h == null ? null : zoned(y, mo, d, h, mi, tz), tz: 'timeonly', status: '', tag: '', country: 'US' };
   }
+  // 3b) "NCAAF 21: 3:30PM Pittsburgh at Notre Dame", "Rugby 1: Bath vs Bristol 7:45pm", "Boxing 3 | Canelo vs Mbilli UK 2:00pm",
+  //     "PPV EVENT 03: UFC FN Adesanya vs. Kopylov (12.5 1:00 PM ET)", "FBL - 35 - A vs B 20:00pm", "NFL | 4k - SNF 8:20pm Texans at Steelers"
+  if ((m = /^([A-Z][A-Za-z+ ]{1,15}?)\s*(?:\d{1,3}|4k)\s*[:|]\s*(.+)$/i.exec(name)) || (m = /^([A-Z][A-Za-z+ ]{1,15}?)\s*[|-]\s*(?:\d{1,3}|4k)\s*-\s*(.+)$/i.exec(name))) {
+    const r = labelled(m[1], m[2], now);
+    if (r) return r;
+  }
   // 4) pipe-separated: [status |] title | [all |] (Thu 03 Dec 18:30 EST (US) | 03-12-2026 | 00:00 (GMT)) | …
   if (name.includes('|')) {
     const parts = name.split('|').map((p) => p.trim());
     if (/^[A-Z0-9+ ]{1,6}$/.test(parts[0]) && !/^(NEXT|LIVE|END|NOW)$/i.test(parts[0]) && parts.length === 2) return null;   // "US| ESPN HD": a channel
     let status = '';
     if (/^(NEXT|LIVE|END|NOW)$/i.test(parts[0])) status = parts.shift().toLowerCase() === 'end' ? 'end' : 'next';
-    const title = parts[0];
+    // ("BTN+ 1 HD (D): B1G+ | Field Hockey | Ball State at Michigan State | Tue 14 Oct 13:00": the match-up isn't the first part)
+    const title = /:\s/.test(parts[0]) && !MATCHUP.test(parts[0]) ? parts.find((x) => MATCHUP.test(x)) || parts[0] : parts[0];
     if (!title || EMPTY.test(title) || !/[a-z]{3}/i.test(title) || /^(?:all|8K EXCLUSIVE)$/i.test(title)) return null;
     let start = null, tz = 'none';
     for (let i = 1; i < parts.length; i++) {
       let d;
-      if ((d = /^\w{3} (\d\d?) (\w{3}) (\d\d?):(\d\d) ([A-Z]{2,4})\b/.exec(parts[i])) && MONTHS[d[2].toLowerCase()] != null) {
-        start = nearestYear(MONTHS[d[2].toLowerCase()], +d[1], +d[3], +d[4], ZONES[d[5]] || 'America/New_York', now); tz = `label-${d[5]}`; break;
+      if ((d = /^\w{3} (\d\d?) (\w{3}) (\d\d?):(\d\d)(?: ([A-Z]{2,4})\b|$)/.exec(parts[i])) && MONTHS[d[2].toLowerCase()] != null) {
+        start = nearestYear(MONTHS[d[2].toLowerCase()], +d[1], +d[3], +d[4], ZONES[d[5]] || 'America/New_York', now); tz = `label-${d[5] || 'ET'}`; break;
       }
       if ((d = /^(\d\d)-(\d\d)-(\d{4})$/.exec(parts[i])) && parts[i + 1]) {
         const tm = /^(\d\d):(\d\d)\s*\((\w+)\)/.exec(parts[i + 1]);
@@ -109,6 +142,26 @@ function parse(rawName, now = Date.now()) {
     return { title, start, tz, status, tag: '', country: 'US' };
   }
   return null;
+}
+
+const MATCHUP = /\bvs?\.?\s|\s@\s|\sat\s|\sx\s/i;
+/** "<label> <n>: <rest>" slots: the time can come first or last ("3:30PM …", "… 6pm", "… UK 2:00pm", "(12.5 1:00 PM ET)"). */
+function labelled(label, rest, now) {
+  rest = rest.trim();
+  if (!rest || EMPTY.test(rest)) return null;
+  let tz = /UK\b|UEFA|EPL|PREMIER|FBL|RUGBY|BOXING/i.test(`${label} ${rest}`) && /\bUK\b|FBL|UEFA|EPL|RUGBY/i.test(`${label} ${rest}`) ? 'Europe/London' : 'America/New_York';
+  let h = null, mi = 0, day = null, t;
+  if ((t = /\((\d{1,2})\.(\d{1,2})\s+(\d{1,2}):(\d\d)\s*([AP]M)\s*(ET|PT|CT|UK|GMT)?\)/i.exec(rest))) {   // "(12.5 1:00 PM ET)"
+    day = [+t[1] - 1, +t[2]]; h = hour12(t[3], t[5]); mi = +t[4]; if (t[6]) tz = ZONES[t[6].toUpperCase()] || tz; rest = rest.replace(t[0], ' ');
+  } else if ((t = /^(\d{1,2})(?::(\d\d))?\s*([ap]m)\b\s*(.*)$/i.exec(rest))) { h = hour12(t[1], +t[1] > 12 ? '' : t[3]); mi = +(t[2] || 0); rest = t[4]; }
+  else if ((t = /^(.*?)\s*\b(?:UK\s+)?(\d{1,2})(?::(\d\d))\s*([ap]m)?\s*(.*)$/i.exec(rest)) || (t = /^(.*?)\s*\b(?:UK\s+)?(\d{1,2})()\s*([ap]m)\b\s*(.*)$/i.exec(rest))) {
+    h = hour12(t[2], +t[2] > 12 ? '' : t[4]); mi = +(t[3] || 0); rest = `${t[1]} ${t[5]}`;
+  }
+  rest = rest.replace(/\b(?:TNF|SNF|MNF|UK|ET)\b/g, '').replace(/^\s*4k\s*-\s*/i, '').replace(/\s+x\s+/gi, ' vs ').replace(/\s+/g, ' ').replace(/[\s,-]+$/, '').trim();
+  if (!rest || !/[a-z]{3}/i.test(rest) || (h == null && !MATCHUP.test(rest))) return null;   // "NBA: LEAGUE PASS 1": a channel, not an event
+  let start = null;
+  if (h != null) { if (day) start = nearestYear(day[0], day[1], h, mi, tz, now); else { const [y, mo, d] = todayIn(tz, now); start = zoned(y, mo, d, h, mi, tz); } }
+  return { title: rest, start, tz: 'timeonly', status: '', tag: '', country: 'US' };
 }
 
 // ---------- what sport, which teams ----------
@@ -152,7 +205,7 @@ for (const [lg, list] of Object.entries(TEAMS)) {
 function runIn(w, run, from = 0) { for (let i = from; i + run.length <= w.length; i++) if (run.every((x, j) => w[i + j] === x)) return i; return -1; }
 // a nickname counts only as the pro team: not "Winnipeg Wild U17", "Smiths Falls Jr. Bears" or the G League's "Stockton Kings"
 const NOT_PRO = /\bU\d{2}\b|\bJR\b|JUNIOR|\bAAA?\b|HIGH SCHOOL|\bHS\b|G ?LEAGUE|\bWOMEN|ACADEMY|COLLEGE|UNIVERSITY|\bU SPORTS\b|\bACHA\b/i;
-const NEUTRAL = new Set(['vs', 'v', 'at', 'and', 'the', 'hockey', 'football', 'basketball', 'baseball', 'nba', 'nfl', 'nhl', 'mlb', 'wnba', 'network', 'live', 'game', 'tnf', 'snf', 'mnf', 'next', 'preseason', 'playoffs']);
+const NEUTRAL = new Set(['vs', 'v', 'x', 'at', 'and', 'the', 'hockey', 'football', 'basketball', 'baseball', 'nba', 'nfl', 'nhl', 'mlb', 'wnba', 'network', 'live', 'game', 'tnf', 'snf', 'mnf', 'next', 'preseason', 'playoffs']);
 function teamAt(w, t, team) {
   for (let at = runIn(w, t.nick); at >= 0; at = runIn(w, t.nick, at + 1)) {
     const prev = w[at - 1];
@@ -173,8 +226,21 @@ function teamsOf(title, hint) {
     for (const t of NICKS[lg]) { const at = teamAt(w, t, t); if (at >= 0 && !hits.has(t.abbr)) hits.set(t.abbr, { abbr: t.abbr, full: t.full, nick: t.primary, at }); }
     if (hits.size === 2) found.push({ league: lg, teams: [...hits.values()].sort((a, b) => a.at - b.at) });
   }
+  // By city when the league is known (its category, or "NHL" in the name) and nothing matched by nickname: "NHL Calgary - Washington",
+  // "NHL BOSTON - DETROIT". Only cities with one team in that league (not New York, Los Angeles, Chicago in baseball).
+  const lg = hint || (/\b(NBA|NFL|NHL|MLB)\b/i.exec(title) || [])[1]?.toLowerCase();
+  if (!found.length && lg && CITIES[lg]) {
+    const hits = new Map();
+    for (const [city, t] of CITIES[lg]) { const at = runIn(w, city); if (at >= 0 && !hits.has(t.abbr)) hits.set(t.abbr, { abbr: t.abbr, full: t.full, nick: t.primary, at }); }
+    if (hits.size === 2) found.push({ league: lg, teams: [...hits.values()].sort((a, b) => a.at - b.at), byCity: true });
+  }
   if (!found.length) return null;
   return found.find((f) => f.league === hint) || found[0];
+}
+const CITIES = {};   // league -> [[city words, team]] for cities with a single team in that league
+for (const [lg, list] of Object.entries(NICKS)) {
+  const count = new Map(); for (const t of list) count.set(t.city, (count.get(t.city) || new Set()).add(t.abbr));
+  CITIES[lg] = list.filter((t, i) => t.city && count.get(t.city).size === 1 && list.findIndex((x) => x.abbr === t.abbr) === i).map((t) => [words(t.city), t]);
 }
 
 /** The league a category is for, from its name. */
@@ -205,10 +271,14 @@ function sportOf(title, tag, catLeague) {
   if (/\bF1\b|FORMULA ?1|GRAND PRIX|\bNASCAR\b|INDYCAR|MOTO ?GP|SPEEDWAY|\bDERBY\b|SUPERCROSS|DIRT NATIONALS/.test(t)) return 'racing';
   if (/\bPGA\b|\bLPGA\b|\bGOLF\b|CHAMPIONS CUP/.test(t)) return 'golf';
   if (TAG_SPORT[tag]) return TAG_SPORT[tag];
+  // a sport written first beats the category's ("Ice Hockey (W): Syracuse at Penn State" in a college-football list)
+  const lead = /^(?:ice )?(hockey|basketball|soccer|volleyball|wrestling|baseball|softball|lacrosse|swimming|tennis|golf|rugby|cricket)\b/i.exec(String(title));
+  if (lead && TAG_SPORT[lead[1].toLowerCase()] && !MAJOR_PRO.has(catLeague)) return TAG_SPORT[lead[1].toLowerCase()];
   if (catLeague) return catLeague;
   if (/PREMIER LEAGUE|\bUEFA\b|CHAMPIONS LEAGUE|LALIGA|LA LIGA|BUNDESLIGA|SERIE A|\bMLS\b|LIGA MX|\bFC\b|\bCF\b|\bSC\b| V\. | V /.test(t)) return 'soccer';
   return 'other';
 }
+const MAJOR_PRO = new Set(['nba', 'nfl', 'nhl', 'mlb', 'wnba']);
 const MAJOR_SPORTS = new Set(['nba', 'nfl', 'nhl', 'mlb', 'wnba', 'epl', 'ncaaf', 'ncaab']);
 const SPORT_LABEL = { nba: 'NBA', nfl: 'NFL', nhl: 'NHL', mlb: 'MLB', wnba: 'WNBA', epl: 'Premier League', ncaaf: 'College football', ncaab: 'College basketball', soccer: 'Soccer',
   fights: 'Fights', racing: 'Racing', golf: 'Golf', tennis: 'Tennis', wrestling: 'Wrestling', basketball: 'Basketball', hockey: 'Hockey', football: 'Football', baseball: 'Baseball',

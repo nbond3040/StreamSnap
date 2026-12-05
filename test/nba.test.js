@@ -52,7 +52,16 @@ test('a per-game channel named after the teams beats a network channel', () => {
   const r = nba.matchChannels(game, [ch(1, 'US| ESPN 4K'), ch(2, 'NBA 03 | Lakers vs Celtics HD'), ch(3, 'NBA LEAGUE PASS 1 FHD')]);
   assert.equal(r[0].id, 2);
   assert.equal(r[0].why, 'Channel for this game');
-  assert.ok(r.some((c) => c.id === 3));
+  // an unnamed League Pass slot is no candidate by its name: it's checked by its guide (slotChannels + confirmWithGuide)
+  assert.ok(!r.some((c) => c.id === 3));
+  assert.deepEqual(nba.slotChannels(game, [ch(3, 'NBA LEAGUE PASS 1 FHD')], { catName: () => 'US| NBA PACKAGE' }).map((c) => c.id), [3]);
+});
+
+test('a slot stays only when its guide names the game', async () => {
+  const slots = nba.slotChannels(game, [ch(5, 'NBA: LEAGUE PASS 1 ᴴᴰ'), ch(6, 'NBA: LEAGUE PASS 2 ᴴᴰ')], { catName: () => 'US| NBA TEAM PPV' });
+  const out = await nba.confirmWithGuide(game, slots, async (id) => (id === 6 ? [{ title: 'Lakers at Celtics', start: game.start, end: game.start + 3 * 3600000 }] : []));
+  assert.deepEqual(out.map((c) => c.id), [6]);
+  assert.equal(out[0].why, 'Guide lists this game');
 });
 
 test('the programme guide confirms and promotes a channel', async () => {
@@ -151,4 +160,33 @@ test('the guide: a programme naming a team ranks with the game\'s own channel (q
   const failing = { ...cq, failedRecently: (id) => (id === 2 ? { at: Date.now() - 120000 } : null) };
   const r = nba.rankByQuality(nba.matchChannels(g, [ch(1, 'NBA TV HD'), ch(2, 'Houston Rockets vs Philadelphia 76ers')]), failing);
   assert.equal(r[r.length - 1].id, 2); assert.match(r[r.length - 1].why, /Didn’t play 2 min ago/);
+});
+
+test('match: two providers\' lists, other sports and other games kept out, team channels found', () => {
+  const T = (abbr, name, nick) => ({ abbr, name, nick, id: abbr });
+  const game = { home: T('BOS', 'Boston Celtics', 'Celtics'), away: T('DET', 'Detroit Pistons', 'Pistons'), tv: { national: ['Prime Video'], home: [], away: [] } };
+  const cats = { 1: 'US| NBA PACKAGE', 2: 'US| NBA TEAM PPV', 3: 'US| ESPN+ PPV', 4: 'SE| VIAPLAY', 5: 'GR| SPORTS', 6: 'US| ENTERTAINMENT', 7: 'BR| NBA PASS PPV' };
+  const ch = (id, cat, name) => ({ id, num: id, cat: String(cat), name });
+  const list = [
+    ch(1, 1, 'Detroit Pistons vs Boston Celtics (Prime Video) @ Dec 5 7:30 PM :NBA  01'),
+    ch(2, 1, 'Utah Jazz vs Denver Nuggets (Prime Video) @ Dec 5 10:00 PM :NBA  02'),      // tonight's other game
+    ch(3, 3, 'US (ESPN+ 040) | Detroit Red Wings vs. Boston Bruins (2026-12-05 13:00:00)'), // hockey
+    ch(4, 4, 'Boston vs Detroit @ Dec 5 7:05 PM :Viaplay SE  61'),                         // hockey, by city
+    ch(5, 3, 'US (ESPN+ 041) | NHL: DET vs. BOS (2026-12-05 13:00:00)'),
+    ch(6, 6, '##### AMAZON PRIME 4K #####'), ch(7, 5, 'GR| ALPHA PRIME UHD'), ch(8, 6, 'US| SPORTS PRIME TICKET HD'),
+    ch(9, 2, 'NBA: BOSTON CELTICS ᴴᴰ'), ch(10, 6, 'AT&T: DETROIT PISTONS ᴿᴬᵂ'),
+    ch(11, 7, 'NEXT | DET - PISTONS VS BOS - CELTICS | Sat 05 Dec 21:30 -02 (BR) | 8K EXCLUSIVE | BR: NBA PASS PPV 1'),
+    ch(12, 1, 'NBA: LEAGUE PASS 4 ᴴᴰ'),
+    ch(13, 1, 'NBA 02: Pistons (DET) x Celtics (BOS) start:2025-01-18 00:20:00 stop:2025-01-18 04:20:00'),   // a slot never renamed
+  ];
+  game.start = Date.UTC(2026, 11, 6, 0, 30);
+  const r = nba.matchChannels(game, list, 20, { catName: (id) => cats[id] });
+  const ids = r.map((c) => c.id);
+  assert.equal(ids[0], 1);
+  for (const x of [2, 3, 4, 5, 6, 7, 8, 13]) assert.ok(!ids.includes(x), `channel ${x} isn't this game`);
+  assert.match(r.find((c) => c.id === 9).why, /Celtics' own channel/);
+  assert.match(r.find((c) => c.id === 10).why, /Pistons' own channel/);
+  assert.ok(r.find((c) => c.id === 11).score < r.find((c) => c.id === 1).score - 30, 'another country\'s copy ranks lower');
+  const slots = nba.slotChannels(game, list, { catName: (id) => cats[id], taken: new Set(ids) });
+  assert.deepEqual(slots.map((c) => c.id), [12], 'the unnamed League Pass slot is left to its guide');
 });

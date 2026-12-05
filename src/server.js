@@ -947,8 +947,11 @@ function createServer(port) {
       if (providers.configured(cfg) && game.state !== 'final' && !game.postponed) {
         try {
           // channels from both providers, ranked together: the card's first pick can be either one's, the next ones stand by
-          const { channels } = await providers.catalog(cfg);
-          const cands = nba.matchChannels(game, channels, 16);
+          const { channels, categories } = await providers.catalog(cfg);
+          const catNames = new Map(categories.map((c) => [c.id, c.name])), catName = (cid) => catNames.get(cid) || '';
+          const cands = nba.matchChannels(game, channels, 16, { catName });
+          // plus the basketball slots whose names don't say what's on (League Pass 1-10…): kept only if their guide names this game
+          cands.push(...nba.slotChannels(game, channels, { catName, taken: new Set(cands.map((c) => c.id)), max: 24 }));
           streams = rankByQuality(await nba.confirmWithGuide(game, cands, (cid) => providers.epg(cfg, cid, 6), 14));
           measuring = checkCandidates(game, streams, (cid) => providers.liveUrl(cfg, cid));
           for (const s of streams) s.p = providers.providerOf(s.id);

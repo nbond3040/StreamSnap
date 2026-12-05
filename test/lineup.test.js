@@ -144,3 +144,29 @@ test('parse: a sport tag comes off the title, a show name stays', () => {
   assert.equal(events.parse('US (FLSP 3) | wrestling: Alpha vs Beta (2026-12-03 19:00:00)', NOW).title, 'Alpha vs Beta');
   assert.equal(events.parse('US (Peacock 9) | UFC Fight Night: Alpha vs. Beta (2026-12-03 19:00:00)', NOW).title, 'UFC Fight Night: Alpha vs. Beta');
 });
+
+test('parse: slot styles seen at a second provider', () => {
+  const at = (n) => events.parse(n, NOW);
+  let p = at('NBA 04: Hawks (ATL) x Magic (ORL) start:2026-12-04 00:30:00 stop:2026-12-04 03:30:00');
+  assert.equal(p.title, 'Hawks vs Magic'); assert.equal(p.start, Date.UTC(2026, 11, 4, 0, 30));
+  assert.deepEqual(events.teamsOf(p.title).teams.map((t) => t.abbr), ['ATL', 'ORL']);
+  assert.equal(at('wnba: 2 name: Alpha Team x Beta Team start:2026-12-03 23:00:00 stop:2026-12-04 02:00:00').title, 'Alpha Team vs Beta Team');
+  p = at('Riverside at Lakeview State @ Dec 3 9:00 PM :Fubo US  12'); assert.equal(p.title, 'Riverside at Lakeview State'); assert.equal(p.start, ET(21));
+  p = at('Basketball: North Tech at South Tech @ Dec 3 15:15 PM :MAX US 02'); assert.equal(p.title, 'North Tech at South Tech'); assert.equal(p.start, ET(15, 15));
+  assert.equal(at('Morning Show @ 9AM @ Dec 3 06:58 :Service USA  02').title, 'Morning Show @ 9AM');
+  p = at('NCAAF 22: 3:30PM North Tech at South Tech'); assert.equal(p.title, 'North Tech at South Tech'); assert.equal(p.start, ET(15, 30));
+  assert.equal(at('NCAAF 35: Hill College at Lake College 6pm').start, ET(18));
+  p = at('Boxing 3 | Alpha vs Beta     UK 2:00pm'); assert.equal(p.title, 'Alpha vs Beta'); assert.equal(p.start, Date.UTC(2026, 11, 3, 14, 0));
+  assert.equal(at('PPV EVENT 05: Fight Night Alpha vs. Beta (12.3 1:00 PM ET)').start, ET(13));
+  assert.equal(at('NFL   | 4k - SNF 8:20pm Jets at Bills').title, 'Jets at Bills');
+  p = at('Flo (FLSP) 12: 2026 North Bears vs South Hawks - 03/12 11:30'); assert.equal(p.title, 'North Bears vs South Hawks'); assert.equal(p.start, ET(11, 30));
+  assert.match(at('Player A vs Player B @ Dec 3 19:00 PM - Winter Trophy :Tennis  01').title, /Winter Trophy$/);
+  for (const ch of ['NBA: LEAGUE PASS 3 ᴴᴰ', 'NBA: ATLANTA HAWKS ᴴᴰ', 'US: WNBA ALPHA TEAM', 'NBA 06:', 'WNBA 04 :']) assert.equal(at(ch), null, ch);   // channels and empty slots
+});
+
+test('teams: by city when the league is known', () => {
+  assert.deepEqual(events.teamsOf('NHL Calgary - Washington').teams.map((t) => t.abbr), ['CGY', 'WSH']);
+  assert.equal(events.teamsOf('Boston vs Detroit', 'nhl').league, 'nhl');
+  assert.equal(events.teamsOf('Boston vs Detroit'), null);           // which sport? no telling
+  assert.equal(events.teamsOf('New York vs Boston', 'nhl'), null);   // New York has two NHL teams
+});

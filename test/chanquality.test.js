@@ -38,7 +38,7 @@ test('ranking points and labels: 1080p60 at 10 Mbit/s well ahead of 720p30 at 3.
 
 test('the game card ranks the same game\'s channels by what they really send', () => {
   const team = (name, nick, abbr) => ({ name, nick, abbr });
-  const game = { home: team('Brooklyn Nets', 'Nets', 'BKN'), away: team('Charlotte Hornets', 'Hornets', 'CHA'), broadcasts: [], start: Date.now() };
+  const game = { home: team('Brooklyn Nets', 'Nets', 'BKN'), away: team('Charlotte Hornets', 'Hornets', 'CHA'), broadcasts: [], start: Date.UTC(2026, 10, 28, 22, 0) };   // (the date the slots below are named for)
   const list = [{ id: 1955374, num: 1, name: 'CHA - HORNETS VS BKN - NETS | Sat 28 Nov 17:00 EST (US) | 8K EXCLUSIVE | US: NBA' },
     { id: 836372, num: 2, name: 'Charlotte Hornets vs Brooklyn Nets @ Nov 28 6:00 PM :NBA  02' }];
   const before = nba.matchChannels(game, list);
