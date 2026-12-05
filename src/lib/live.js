@@ -20,12 +20,17 @@ const probeBuffer = (buf) => chanquality.analyze(buf);
 /**
  * @param {number} delayMs  audio offset: positive plays the sound later, negative earlier (user's A/V sync setting)
  */
-function ffmpegArgs(url, info, delayMs = 0, maxH = 1080, encoder = 'cpu') {
+/** Whether the picture can go through untouched: a codec the browser plays, and no lower frame rate asked for. */
+const copiesVideo = (info, maxFps = 0) => COPYABLE.has(info.video) && !(maxFps && info.fps > maxFps + 1);
+
+function ffmpegArgs(url, info, delayMs = 0, maxH = 1080, encoder = 'cpu', maxFps = 0) {
   // Re-encoding is a live job, so it must run faster than real time or the picture falls behind the sound:
   // cap at 1080p and use the lightest preset for 4K/8K sources.
   const big = info.height > 1080 || maxH <= 480;
-  const filters = [...(info.interlaced || !info.video ? ['yadif=0:-1:1'] : []), ...(info.height > maxH || !info.height ? [`scale=-2:'min(${maxH},ih)'`] : [])];
-  const video = COPYABLE.has(info.video)
+  // maxFps: 50/60 frames a second halved, for a computer that drops frames showing them (an even 30 looks smoother than 60 with gaps)
+  const filters = [...(info.interlaced || !info.video ? ['yadif=0:-1:1'] : []), ...(info.height > maxH || !info.height ? [`scale=-2:'min(${maxH},ih)'`] : []),
+    ...(maxFps && info.fps > maxFps + 1 ? [`fps=${info.fps >= 55 ? maxFps : Math.round(info.fps / 2)}`] : [])];
+  const video = copiesVideo(info, maxFps)
     ? ['-c:v', 'copy']
     : encoder === 'nvenc' ? ['-vf', [...filters, 'format=yuv420p'].join(','), ...gpuenc.nvencArgs(maxH)]
     : ['-c:v', 'libx264', '-preset', big ? 'ultrafast' : 'veryfast', '-tune', 'zerolatency', '-crf', '23', '-pix_fmt', 'yuv420p', ...(filters.length ? ['-vf', filters.join(',')] : [])];
@@ -85,7 +90,7 @@ const hlsWorth = (key) => {
  * @param opts.hlsUrl     the channel's .m3u8 address: tried first (see lib/hls.js), .ts (`url`) when it doesn't work
  * @param opts.backlog    seconds of the provider's backlog to start with (HLS; the player's Live delay setting)
  */
-async function streamLive(res, url, key, delayMs = 0, maxH = 1080, { clientJoins = false, hlsUrl = '', backlog = 0 } = {}) {
+async function streamLive(res, url, key, delayMs = 0, maxH = 1080, { clientJoins = false, hlsUrl = '', backlog = 0, maxFps = 0 } = {}) {
   failures.delete(key);
   const ac = new AbortController();
   let ff = null, over = false, gotData = false, via = 'ts';
@@ -183,11 +188,12 @@ async function streamLive(res, url, key, delayMs = 0, maxH = 1080, { clientJoins
   if (over) return;
   if (!known && (info.video || info.audio)) { probes.set(key, { at: Date.now(), info }); chanquality.record(key, info, 'watched'); }
   await gpuenc.detect();
-  const encoder = !COPYABLE.has(info.video) && gpuenc.useGpu() ? 'nvenc' : 'cpu';
-  entry.mode = COPYABLE.has(info.video) ? 'copy' : encoder === 'nvenc' ? 'gpu' : 'transcode';
+  const copy = copiesVideo(info, maxFps);
+  const encoder = !copy && gpuenc.useGpu() ? 'nvenc' : 'cpu';
+  entry.mode = copy ? 'copy' : encoder === 'nvenc' ? 'gpu' : 'transcode';
 
   // 2) hand everything to ffmpeg, then keep feeding it as the provider delivers
-  ff = spawn('ffmpeg', ffmpegArgs('pipe:0', info, delayMs, maxH, encoder), { stdio: ['pipe', 'pipe', 'pipe'] });
+  ff = spawn('ffmpeg', ffmpegArgs('pipe:0', info, delayMs, maxH, encoder, maxFps), { stdio: ['pipe', 'pipe', 'pipe'] });
   health.watchFfmpeg(entry, ff);
   ff.stdin.on('error', () => {});
   const deadline = setTimeout(() => { if (!gotData) fail(504, "This channel's video couldn't be read. It may use a format StreamSnap can't convert."); }, 25000);
@@ -195,10 +201,11 @@ async function streamLive(res, url, key, delayMs = 0, maxH = 1080, { clientJoins
   ff.stdout.once('data', (first) => {
     if (encoder === 'nvenc') gpuenc.worked();
     if (via === 'hls') { hlsState.worked = true; hlsState.bad.delete(String(key)); }
-    diag.log('live.firstbyte', { key, ms: Date.now() - tf, sinceConnectMs: Date.now() - tc, mode: entry.mode, via, video: info.video || '', audio: info.audio || '' });
+    diag.log('live.firstbyte', { key, ms: Date.now() - tf, sinceConnectMs: Date.now() - tc, mode: entry.mode, via, video: info.video || '', audio: info.audio || '', fps: info.fps || null, ...(maxFps && !copy ? { fpsCap: maxFps } : {}) });
     if (over) return;
     gotData = true; clearTimeout(deadline); chanquality.played(key);
-    res.writeHead(200, { 'content-type': 'video/mp4', 'cache-control': 'no-store', 'x-segment-seconds': via === 'hls' && reader.target ? String(reader.target) : '' });
+    res.writeHead(200, { 'content-type': 'video/mp4', 'cache-control': 'no-store', 'x-segment-seconds': via === 'hls' && reader.target ? String(reader.target) : '',
+      'x-source-fps': String(info.fps || ''), 'x-fps-capped': maxFps && !copy && info.fps > maxFps + 1 ? '1' : '' });
     res.write(first); ff.stdout.pipe(res);
   });
   ff.on('close', () => {

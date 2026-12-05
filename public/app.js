@@ -816,6 +816,12 @@ async function settings() {
       h('div', { class: 'row2' }, h('button', { type: 'button', class: 'btn ghost sm', onclick: testLive }, 'Test connection'), liveTest),
       field('Live delay', select('liveDelay', { low: 'Low: about 4 s behind live', balanced: 'Balanced: about 8 s behind (recommended)', stable: 'Extra stable: about 20 s behind' }),
         'How much of the channel is kept ready ahead of what you see. More rides out longer pauses at the provider; less keeps you closer to live.'),
+      field('Frame rate', (() => { const sel = select('liveFps', { auto: 'Automatic: 30 fps if this computer drops frames at 60 (recommended)', 30: 'Always 30 fps on 50/60 fps channels', original: 'Always the channel’s own frame rate' });
+        sel.addEventListener('change', () => { cfg.liveFps = sel.value; cfg.liveFpsCut = false; api('/config', { liveFps: sel.value, liveFpsCut: false }).catch((err) => toast(err.message)); });
+        return sel; })(),
+        cfg.liveFps === 'auto' && cfg.liveFpsCut ? h('span', {}, 'On now: this computer dropped frames on a 60 fps channel, so those play at 30. ',
+          h('button', { type: 'button', class: 'btn ghost sm', onclick: (e) => { cfg.liveFpsCut = false; api('/config', { liveFpsCut: false }).then(() => { e.target.closest('small').textContent = 'It will check again the next time a 60 fps channel plays.'; }).catch((err) => toast(err.message)); } }, 'Try 60 fps again'))
+          : 'Sports channels often run at 60 fps. A computer that can’t show that many drops frames, which looks like stutter; an even 30 looks smoother.'),
       field('Stream format', select('liveFormat', { auto: 'Automatic: segmented (HLS) when the provider offers it', ts: 'Continuous stream (.ts) only' }),
         'Segmented streams pick up exactly where they left off when the provider drops the connection. Channels without them use the continuous stream.'),
       h('div', { class: 'row2' }, h('span', {}, 'Text size'), sizeSeg),
@@ -1008,6 +1014,17 @@ view.addEventListener('wheel', (e) => {
   };
   Promise.all([hwOf('avc1.640028'), hwOf('hvc1.1.6.L153.90')]).then(([h264, hevc]) => api('/caps', {
     hevc: !skip && ok('hvc1.1.6.L153.90'), hevc10: !skip && ok('hvc1.2.4.L153.90'), mse: !!window.MediaSource, hw: { h264, hevc, ...(skip ? { hevcSkipped: 'failed before' } : {}) } })).catch(() => {});
+})();
+// For the diagnostics: the screen's real refresh rate, measured (60 fps video on a screen that isn't really refreshing at 60, or under
+// a compositor that paces frames badly, drops frames however fast the computer is)
+(function measureDisplay() {
+  if (document.hidden) return document.addEventListener('visibilitychange', measureDisplay, { once: true });
+  const times = []; const step = (t) => { times.push(t); if (times.length < 91) requestAnimationFrame(step); else done(); }; requestAnimationFrame(step);
+  function done() {
+    const gaps = times.slice(1).map((t, i) => t - times[i]).sort((a, b) => a - b);
+    const mid = gaps[gaps.length >> 1];
+    Diag.log('display', { hz: mid ? Math.round(1000 / mid) : null, late: gaps.filter((g) => g > mid * 1.5).length, dpr: window.devicePixelRatio, w: screen.width, h: screen.height });
+  }
 })();
 /** Passed-through HEVC didn't decode in this window after all: stop offering it (see above), so the next title is converted straight away. */
 function hevcFailed() {

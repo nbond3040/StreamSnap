@@ -183,9 +183,13 @@ function LiveFeed(video, o) {
       const err = new Error((body && body.error) || `The channel answered ${res.status}`); err.body = body; err.status = res.status;
       throw err;
     }
+    o.onInfo && o.onInfo({ fps: Number(res.headers.get('x-source-fps')) || 0, capped: res.headers.get('x-fps-capped') === '1' });
     const seg = Number(res.headers.get('x-segment-seconds'));
     segSecs = seg > 0 ? seg : 0;
     if (seg > 0 && CUSHION < seg * 2 + 3) { dlog('live.cushion', { segment: seg, from: CUSHION, to: Math.ceil(seg * 2 + 3) }); setCushion(Math.ceil(seg * 2 + 3)); holdMax = HOLD_MAX_MS; }
+    // After running dry, resume only with a segment more than one in hand. Resuming on the first one to arrive (8 s was the rule)
+    // played it out before the next was published: a 3 s stall every 13 s, over and over, once a provider fell behind.
+    if (seg > 0) REFILL_TO = Math.min(CUSHION, Math.max(REFILL_TO, Math.ceil(seg + 4)));
     return res.body.getReader();
   }
 
@@ -276,10 +280,15 @@ function LiveFeed(video, o) {
     if (stopped || video.seeking || holding || !sb) return;
     if (bufEnd() - video.currentTime >= 0.5) {
       const at = video.currentTime;
-      setTimeout(() => { if (!stopped && !video.seeking && video.currentTime === at && video.readyState < 3) { const to = nextPlayable(at); dlog('live.nudge', { at: Math.round(at * 10) / 10, to: Math.round(to * 10) / 10, quick: true }); video.currentTime = to; } }, 400);
+      const step = () => { const to = nextPlayable(at); dlog('live.nudge', { at: Math.round(at * 10) / 10, to: Math.round(to * 10) / 10, quick: true, gap: inGap(at), ranges: sb.buffered.length }); video.currentTime = to; };
+      // sitting in a hole between two loaded pieces: nothing will ever fill it (live data only arrives at the end), so step over now
+      if (inGap(at)) { step(); return; }
+      setTimeout(() => { if (!stopped && !video.seeking && video.currentTime === at && video.readyState < 3) step(); }, 300);
       return;
     }
-    holding = true; holdSince = Date.now(); holdMax = REFILL_MAX_MS; dlog('live.refill', { at: Math.round(video.currentTime) }); video.pause();
+    // (a segmented channel delivers a segment every 10-12 s: give it time for two before playing on with whatever there is)
+    holding = true; holdSince = Date.now(); holdMax = segSecs ? Math.max(REFILL_MAX_MS, (segSecs * 2 + 2) * 1000) : REFILL_MAX_MS;
+    dlog('live.refill', { at: Math.round(video.currentTime) }); video.pause();
   };
   video.addEventListener('playing', onPlaying);
   video.addEventListener('waiting', onWaiting);
@@ -296,22 +305,35 @@ function LiveFeed(video, o) {
     if (holding) { release(); return; }
     if (stopped || !sb || video.paused || sb.updating) return;
     const lag = bufEnd() - video.currentTime;
-    if (lag > MAX_LAG) { dlog('live.catchup', { lag: Math.round(lag) }); video.currentTime = bufEnd() - CUSHION; setRate(1); }
+    // A segmented channel's cushion is a sawtooth: a whole segment lands every 10-12 s, then drains. Judged on the raw figure, the
+    // speed flipped between 0.96 and 1 every few seconds forever (800 changes in a week, a hitch at some). Judge it on the top of
+    // the last tooth instead: what was in hand when the latest segment arrived.
+    lags.push(lag); if (lags.length > 30) lags.shift();
+    const level = segSecs ? Math.max(...lags.slice(-(segSecs + 2))) : lag;
+    const settled = Date.now() - rateAt > 15000;   // and never change it more often than every 15 s
+    if (lag > MAX_LAG) { dlog('live.catchup', { lag: Math.round(lag) }); video.currentTime = bufEnd() - CUSHION; lags = []; setRate(1); }
     // Rebuild the cushion slowly after a reconnect cost some of it (a few % slower is not noticeable, pitch is kept), and drift
     // back toward the live edge the same way after a burst, rather than stalling or jumping.
-    else if (lag < CUSHION - 1.5) setRate(0.96);
-    else if (lag > CUSHION * 2) setRate(1.04);
-    else if ((rate < 1 && lag >= CUSHION) || (rate > 1 && lag <= CUSHION + 1)) setRate(1);
+    else if (level < CUSHION - 1.5 && (settled || rate > 1)) setRate(0.96);
+    else if (level > CUSHION * 2 && (settled || rate < 1)) setRate(1.04);
+    else if ((rate < 1 && level >= CUSHION) || (rate > 1 && level <= CUSHION + 1)) setRate(1);
     if (++ticks % 3 === 0) trim();
   }, 1000);
-  let rate = 1, ticks = 0;
+  let rate = 1, ticks = 0, rateAt = 0, lags = [];
+  /** True when `t` sits in a hole: past the end of one loaded piece (or in its last moment) with another one later on. */
+  function inGap(t) {
+    const b = sb.buffered;
+    for (let i = 0; i < b.length - 1; i++) if (t >= b.end(i) - 0.05 && t < b.start(i + 1)) return true;
+    for (let i = 0; i < b.length; i++) if (t >= b.start(i) && t < b.end(i) - 0.05) return false;
+    return b.length > 0 && t < b.start(0);
+  }
   /** Where to resume when stuck at `t`: the start of the next loaded range if `t` sits in a gap, else a little further on. */
   function nextPlayable(t) {
     const b = sb.buffered;
     for (let i = 0; i < b.length; i++) { if (t < b.start(i)) return b.start(i) + 0.05; if (t < b.end(i) - 0.3) return t + 0.25; }
     return t + 0.25;
   }
-  function setRate(r) { if (r === rate) return; rate = r; video.preservesPitch = true; video.playbackRate = r; dlog('live.rate', { rate: r, ahead: Math.round((bufEnd() - video.currentTime) * 10) / 10 }); }
+  function setRate(r) { if (r === rate) return; rate = r; rateAt = Date.now(); video.preservesPitch = true; video.playbackRate = r; dlog('live.rate', { rate: r, ahead: Math.round((bufEnd() - video.currentTime) * 10) / 10 }); }
 
   ms.addEventListener('sourceopen', () => run(), { once: true });
   video.src = objectUrl;

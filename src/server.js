@@ -498,8 +498,13 @@ async function supportsReadrate() {
   if (readrateOk == null) { const { stdout } = await run('ffmpeg', ['-hide_banner', '-h', 'full']); readrateOk = /-readrate\b/.test(String(stdout || '')); }
   return readrateOk;
 }
-function embeddedJob(ref, n) {
-  const key = `${ref}:${n}`;
+/**
+ * Read subtitle stream `n` out of the file as WebVTT, progressively. With `sample` ({ from, secs }) only that stretch is read (a few
+ * minutes from where the viewer is, found through the file's index): a reference for lining downloaded captions up with this file,
+ * without pulling the whole file through a second time.
+ */
+function embeddedJob(ref, n, sample = null) {
+  const key = sample ? `${ref}:${n}:${sample.from}` : `${ref}:${n}`;
   if (embeddedSubs.has(key)) return embeddedSubs.get(key);
   const job = { text: '', done: false, error: null, waiters: [] };
   const wake = () => { const w = job.waiters; job.waiters = []; w.forEach((f) => f()); };
@@ -510,10 +515,13 @@ function embeddedJob(ref, n) {
     const raw = probes.has(ref) ? await probes.get(ref).catch(() => null) : null, st = streamsByRef.get(ref) || {};
     const kbps = raw && raw.duration && st.size ? (st.size * 8) / raw.duration / 1000 : 0;
     // ~25 Mbit/s for the subtitle read at most, never slower than 2x the video (or a long episode would take forever)
-    const rate = kbps ? Math.max(2, Math.min(20, Math.round(25000 / kbps))) : 6;
+    // (a sample is a few minutes only, so it may go twice as fast)
+    const rate = kbps ? Math.max(2, Math.min(20, Math.round((sample ? 50000 : 25000) / kbps))) : 6;
     const limit = (await supportsReadrate()) ? ['-readrate', String(rate)] : [];
-    const done = diag.begin('subtitle-extract', { ref, rate: limit.length ? rate : null });
-    const ff = spawn('ffmpeg', ['-v', 'error', '-nostdin', ...limit, '-i', url, '-map', `0:s:${n}`, '-flush_packets', '1', '-f', 'webvtt', 'pipe:1'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    const done = diag.begin('subtitle-extract', { ref, rate: limit.length ? rate : null, sample: sample ? sample.secs : undefined });
+    // -copyts keeps the file's own times (the seek lands on the subtitle before `from`); -to then stops `secs` past it
+    const span = sample ? { pre: ['-ss', String(sample.from), '-copyts'], post: ['-to', String(sample.from + sample.secs)] } : { pre: [], post: [] };
+    const ff = spawn('ffmpeg', ['-v', 'error', '-nostdin', ...limit, ...span.pre, '-i', url, '-map', `0:s:${n}`, ...span.post, '-flush_packets', '1', '-f', 'webvtt', 'pipe:1'], { stdio: ['ignore', 'pipe', 'ignore'] });
     let size = 0;
     const timer = setTimeout(() => ff.kill('SIGKILL'), 30 * 60 * 1000);
     ff.stdout.setEncoding('utf8');
@@ -531,8 +539,8 @@ function embeddedJob(ref, n) {
   return job;
 }
 /** What has been extracted so far (waiting a little for the first cues), and whether that's all of it. */
-async function embeddedVtt(ref, n) {
-  const job = embeddedJob(ref, n);
+async function embeddedVtt(ref, n, sample = null) {
+  const job = embeddedJob(ref, n, sample);
   const deadline = Date.now() + 15000;
   while (!job.done && !/-->/.test(job.text) && Date.now() < deadline) await new Promise((r) => { job.waiters.push(r); setTimeout(r, 1000); });
   if (job.error && !job.text) throw new Error(job.error);
@@ -570,6 +578,7 @@ async function diagEnvironment() {
   return {
     app: version, node: process.versions.node, electron: process.versions.electron || null, chrome: process.versions.chrome || null,
     os: `${os.type()} ${os.release()} ${os.arch()}`, cpus: os.cpus().length, cpuModel: (os.cpus()[0] || {}).model, ramGB: Math.round(os.totalmem() / 1e9), ffmpeg: ffmpegVersion,
+    display: { session: process.env.XDG_SESSION_TYPE || null, desktop: process.env.XDG_CURRENT_DESKTOP || null },
     players: player.available(), throughputKbps: Math.round(health.throughput()) || null, gpu: await gpuReport(), encoder: (await gpuenc.detect(), gpuenc.report()),
     settings: { player: cfg.player, preferredResolution: cfg.preferredResolution, resolutions: cfg.resolutions, verifyAudio: cfg.verifyAudio, allowUncached: cfg.allowUncached, hdrPolicy: cfg.hdrPolicy, liveTv: !!cfg.xtreamUrl, animeAudio: cfg.animeAudio, customTorrentio: !!cfg.torrentioUrl, videoEncoder: cfg.videoEncoder },
   };
@@ -1123,11 +1132,14 @@ function createServer(port) {
         return await live.streamLive(res, xc.liveUrl(m[1]), m[1], parseInt(url.searchParams.get('a'), 10) || 0, [1080, 720, 480].includes(Number(url.searchParams.get('q'))) ? Number(url.searchParams.get('q')) : 1080,
           { clientJoins: url.searchParams.get('mse') === '1',   // the buffered player reconnects (and joins the streams) itself
             hlsUrl: cfg.liveFormat === 'ts' ? '' : xc.liveUrl(m[1], 'm3u8'),   // segmented HLS first, unless set to the continuous stream
-            backlog: Math.max(0, Math.min(60, Number(url.searchParams.get('backlog')) || 0)) });   // seconds back from live (Live delay)
+            backlog: Math.max(0, Math.min(60, Number(url.searchParams.get('backlog')) || 0)),   // seconds back from live (Live delay)
+            maxFps: url.searchParams.get('fps') === '30' ? 30 : 0 });   // 50/60 fps channels converted to 25/30 (a computer that drops frames)
       }
       if ((m = /^\/api\/compat\/([0-9a-f]{20})$/.exec(url.pathname)) && req.method === 'GET') return await compatStream(req, res, m[1], parseFloat(url.searchParams.get('t')) || 0, parseFloat(url.searchParams.get('a')) || 0, [1080, 720, 480].includes(Number(url.searchParams.get('q'))) ? Number(url.searchParams.get('q')) : 1080, /^[a-z]{2,3}$/.test(url.searchParams.get('al') || '') ? url.searchParams.get('al') : undefined, url.searchParams.get('tx') === '1');
       if ((m = /^\/api\/embsub\/([0-9a-f]{20})\/(\d{1,2})\.vtt$/.exec(url.pathname)) && req.method === 'GET') {
-        let vtt; try { vtt = await embeddedVtt(m[1], Number(m[2])); } catch (e) { throw new HttpError(502, e.message); }
+        const from = Math.floor(Number(url.searchParams.get('from')));   // ?from=<s>: a short stretch from there (a timing reference)
+        const sample = Number.isFinite(from) && url.searchParams.has('from') ? { from: Math.max(0, Math.min(from, 86400)), secs: 240 } : null;
+        let vtt; try { vtt = await embeddedVtt(m[1], Number(m[2]), sample); } catch (e) { throw new HttpError(502, e.message); }
         res.writeHead(200, { 'content-type': 'text/vtt; charset=utf-8', 'cache-control': 'no-store', 'x-complete': vtt.complete ? '1' : '0' });
         return res.end(vtt.text);
       }

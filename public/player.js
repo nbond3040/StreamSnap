@@ -426,10 +426,10 @@ const Player = (() => {
     if (!list || my !== token || stream !== s) return;
     const on = activeSub >= 0 ? allSubs()[activeSub] : null;
     if (on && !embedded.includes(on) && !list.some((x) => subKey(x) === subKey(on))) list.push(on);   // keep the one being read
-    const had = new Map(subTracks.filter((t) => t.cues && t.cues.length).map((t) => [subKey(t.sub), t.cues]));
+    const had = new Map(subTracks.filter((t) => t.cues && t.cues.length).map((t) => [subKey(t.sub), t]));
     ctx.subs = list;
     buildSubs();
-    for (const t of subTracks) { const c = had.get(subKey(t.sub)); if (c) t.cues = c; }
+    for (const t of subTracks) { const o = had.get(subKey(t.sub)); if (o) { t.cues = o.cues; if (o.fit) t.fit = o.fit; } }
     shiftCues();
     if (on) setSub(allSubs().findIndex((x) => subKey(x) === subKey(on)), true);
   }
@@ -504,6 +504,45 @@ const Player = (() => {
       if (t.sub.url) toast('Reading the subtitles from the file…');
       await loadCues(t);
     }
+    if (t && !embedded.includes(t.sub) && t.cues && t.cues.length) autoTime(t);
+  }
+  /**
+   * A downloaded subtitle may be timed to another release: line it up with this video (subsync.js). The reference is a subtitle
+   * track inside the file, in any language, read for a few minutes from where you are; with none, only the certain case of lines
+   * running past the end of the video (a 25 fps release's subtitle on a 23.976 fps file) is fixed.
+   */
+  async function autoTime(t) {
+    if (t.fit !== undefined || typeof SubSync === 'undefined') return;
+    t.fit = null;   // working on it (or nothing found): once per track
+    const s = stream;
+    const live = () => stream === s && subTracks.includes(t);   // same file, same list (a seek may reload the stream: that's fine)
+    const pool = embedded.filter((e) => !e.forced && !/sign|song/i.test(e.title));
+    const ref = pool.find((e) => e.lang && t.sub.lang && e.native) || pool[0];
+    let fit = null, how = null, refLang;
+    if (ref) {
+      refLang = ref.lang || '';
+      const from = Math.max(0, Math.floor(cur() - 20));
+      // the reference arrives in stages (a few minutes of the file are read for it): try as it grows, until it fits or is all there
+      for (let i = 0; i < 10 && live(); i++) {
+        let refCues = null, complete = false;
+        try { const r = await fetch(`${ref.url}?from=${from}`); if (r.ok) { refCues = parseVtt(await r.text()); complete = r.headers.get('x-complete') !== '0'; } } catch { /* try again */ }
+        if (!live()) return;
+        if (refCues && refCues.length) { fit = SubSync.align(t.cues, refCues); if (fit && (fit.matched >= 20 || (fit.matched >= 12 && fit.matched / fit.of >= 0.6) || complete)) break; }   // (a clear fit needn't wait for more)
+        if (complete) break;
+        await new Promise((r) => setTimeout(r, 12000));
+      }
+      if (fit) how = 'track';
+    }
+    if (!live()) return;
+    if (!fit) { fit = SubSync.fitToLength(t.cues, total()); if (fit) how = 'length'; }
+    Diag.log('subs.autosync', { key: `vod:${s.ref}`, how: how || 'none', ref: ref ? 'in-file' : 'none', refLang, scale: fit ? Math.round(fit.scale * 10000) / 10000 : undefined, offset: fit ? fit.offset : undefined, matched: fit && fit.matched, of: fit && fit.of, already: fit && fit.already ? true : undefined, forFile: t.sub.match === 'file' });
+    if (!fit) return;
+    t.fit = fit;
+    if (subDelay) nudgeSubs(-subDelay, true);   // a delay set by hand for an earlier, mistimed track would now push this one off
+    shiftCues();
+    if (fit.already || subTracks[activeSub] !== t) return;
+    const moved = fit.scale !== 1 ? 'adjusted for a different frame rate' : `moved ${Math.abs(fit.offset)} s ${fit.offset < 0 ? 'earlier' : 'later'}`;
+    toast(`Captions lined up with this video (${moved})`);
   }
   /** Fetch a track's cues. Subtitles read from inside the file arrive in stages: keep collecting while the track is on. */
   async function loadCues(t) {
@@ -520,7 +559,8 @@ const Player = (() => {
     for (const t of subTracks) {
       if (!t.cues) continue;
       for (const c of [...(t.track.cues || [])]) t.track.removeCue(c);
-      for (const c of t.cues) { const a = c.start + subDelay - offset, b = c.end + subDelay - offset; if (b > 0) t.track.addCue(new VTTCue(Math.max(0, a), b, c.text)); }
+      const f = t.fit || { scale: 1, offset: 0 };   // the automatic line-up (autoTime), then your own delay
+      for (const c of t.cues) { const a = c.start * f.scale + f.offset + subDelay - offset, b = c.end * f.scale + f.offset + subDelay - offset; if (b > 0) t.track.addCue(new VTTCue(Math.max(0, a), b, c.text)); }
     }
   }
   $('#pCC').onclick = () => toggleMenu('#pCCMenu');
@@ -536,12 +576,13 @@ const Player = (() => {
   const delays = () => { try { return JSON.parse(localStorage.getItem('ss.subDelay')) || {}; } catch { return {}; } };
   const delayFor = () => Number(delays()[delayKey()]) || 0;
   const delayText = () => (subDelay === 0 ? '0 s' : `${subDelay > 0 ? '+' : '−'}${Math.abs(subDelay)} s`);
-  function nudgeSubs(d) {
+  function nudgeSubs(d, quiet) {
     subDelay = Math.round(Math.max(-60, Math.min(60, subDelay + d)) * 100) / 100;
     const all = delays(); if (subDelay) all[delayKey()] = subDelay; else delete all[delayKey()];
     try { localStorage.setItem('ss.subDelay', JSON.stringify(all)); } catch { /* storage off */ }
     shiftCues();
     const out = $('#pSubDelay'); if (out) out.textContent = delayText();
+    if (quiet) return;
     toast(subDelay === 0 ? 'Caption timing reset' : `Captions ${Math.abs(subDelay)} s ${subDelay > 0 ? 'later' : 'earlier'}`);
     clearTimeout(delayLog);
     delayLog = setTimeout(() => { const t = subTracks[activeSub]; Diag.log('subs.delay', { key: stream ? `vod:${stream.ref}` : '', delay: subDelay, source: t ? (embedded.includes(t.sub) ? 'in-file' : 'download') : 'none', forFile: !!(t && t.sub.match === 'file') }); }, 2500);

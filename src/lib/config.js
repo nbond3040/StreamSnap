@@ -42,6 +42,8 @@ const DEFAULTS = {
   remotePort: 7879,
   liveFormat: 'auto',          // auto (HLS segments when the provider offers them, else the continuous .ts stream) | ts
   liveDelay: 'balanced',       // low (4 s behind live) | balanced (8 s) | stable (20 s)
+  liveFps: 'auto',             // auto (60 fps channels at 30 once this computer is seen dropping frames) | 30 | original
+  liveFpsCut: false,           // auto found this computer dropping frames at 60 fps: those channels now play at 30
   videoEncoder: 'auto',        // auto (NVIDIA graphics card when it works, else processor) | cpu
   downloadDir: '',             // where downloads and recordings are saved ('' = ~/Videos/StreamSnap)
   themeColor: 'violet',        // see COLORS in public/app.js

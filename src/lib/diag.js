@@ -145,6 +145,14 @@ function summarize(events, sinceMs) {
   // captions: how often a file-matched track was found, and how often timing had to be fixed by hand (the last delay set per video)
   const lists = ev.filter((e) => e.type === 'subs.list');
   if (lists.length) findings.push(`Captions were looked up for ${lists.length} video(s); ${lists.filter((e) => e.forFile > 0).length} had a track made for that exact file${lists.some((e) => !e.hashed) ? ` (${lists.filter((e) => !e.hashed).length} couldn’t be fingerprinted)` : ''}.`);
+  const auto = ev.filter((e) => e.type === 'subs.autosync');
+  if (auto.length) {
+    const n = (f) => auto.filter(f).length;
+    findings.push(`Downloaded captions were checked against the video ${auto.length} time(s): ${n((e) => e.how === 'track' && !e.already)} lined up using the file’s own subtitles, ${n((e) => e.how === 'length')} by the video’s length, ${n((e) => e.already)} already in time, ${n((e) => e.how === 'none')} couldn’t be checked${n((e) => e.how === 'none' && e.ref === 'none') ? ` (${n((e) => e.how === 'none' && e.ref === 'none')} had no subtitles in the file to compare with)` : ''}.`);
+  }
+  // live: 60 fps channels this computer couldn't show without dropping frames
+  const cut = ev.filter((e) => e.type === 'live.fps30');
+  if (cut.length) findings.push(`Live TV switched 60 fps channels to 30 fps after dropped frames (${cut.length} time(s)).`);
   const delays = new Map(); ev.filter((e) => e.type === 'subs.delay').forEach((e) => delays.set(e.key, e));
   const fixed = [...delays.values()].filter((e) => e.delay);
   if (fixed.length) findings.push(`Caption timing was adjusted by hand for ${fixed.length} video(s): ${fixed.slice(0, 6).map((e) => `${e.delay > 0 ? '+' : ''}${e.delay} s (${e.source}${e.forFile ? ', made for the file' : ''})`).join(', ')}.`);

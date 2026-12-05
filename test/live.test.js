@@ -152,3 +152,13 @@ test('live ffmpeg arguments: heavy video is capped and lightened, audio is locke
   assert.match(flat(ffmpegArgs('http://x/1.ts', { video: 'h264', audio: 'aac', height: 1080 }, -250)), /atrim=start=0\.250,asetpts=PTS-STARTPTS/);
   assert.match(flat(ffmpegArgs('http://x/1.ts', { video: 'h264', audio: 'opus', height: 1080 })), /-c:a copy/);
 });
+
+test('live: a 60 fps channel is converted to 30 when asked, a 30 fps one still copied', () => {
+  const { ffmpegArgs } = require('../src/lib/live');
+  const flat = (a) => a.join(' ');
+  const sixty = flat(ffmpegArgs('pipe:0', { video: 'h264', audio: 'aac', height: 1080, fps: 60 }, 0, 1080, 'cpu', 30));
+  assert.match(sixty, /fps=30/); assert.doesNotMatch(sixty, /-c:v copy/);
+  assert.match(flat(ffmpegArgs('pipe:0', { video: 'h264', audio: 'aac', height: 1080, fps: 50 }, 0, 1080, 'nvenc', 30)), /fps=25.*h264_nvenc/);
+  assert.match(flat(ffmpegArgs('pipe:0', { video: 'h264', audio: 'aac', height: 1080, fps: 30 }, 0, 1080, 'cpu', 30)), /-c:v copy/);
+  assert.match(flat(ffmpegArgs('pipe:0', { video: 'h264', audio: 'aac', height: 1080, fps: 60 })), /-c:v copy/);
+});

@@ -472,17 +472,22 @@ const Live = (() => {
 
   // Settings > Live delay: seconds kept ready ahead of what's shown; the server starts a segmented (HLS) channel a little further back
   const cushion = () => ({ low: 4, balanced: 8, stable: 20 })[cfg.liveDelay] || 8;
-  const streamUrl = () => `/api/live/stream/${current.id}?t=${Date.now()}` + (liveMaxH < 1080 ? `&q=${liveMaxH}` : '') + `&backlog=${cushion() + 4}`;
+  // 50/60 fps channels at 30 when this computer can't show 60 without dropping frames (Settings > Live TV frame rate)
+  const fps30 = () => cfg.liveFps === '30' || (cfg.liveFps !== 'original' && cfg.liveFpsCut === true);
+  const streamUrl = () => `/api/live/stream/${current.id}?t=${Date.now()}` + (liveMaxH < 1080 ? `&q=${liveMaxH}` : '') + `&backlog=${cushion() + 4}` + (fps30() ? '&fps=30' : '');
+  let srcInfo = { fps: 0, capped: false };   // what the server said about the channel playing (frame rate, and whether it was halved)
   function stopFeed() { if (feed) { feed.stop(); feed = null; } }
   /** Start the current channel: through the buffered feed, or (if this browser can't) by handing the video element the URL. */
   function startFeed() {
     stopFeed();
     if (mseOff || !window.MediaSource || typeof LiveFeed === 'undefined') { video.src = streamUrl(); return; }
     const mine = current;
+    srcInfo = { fps: 0, capped: false };
     feed = LiveFeed(video, {
       cushion: cushion(),
       url: () => streamUrl() + '&mse=1',
       onReconnect: (n) => { watch.reset(false); Diag.log('live.reconnected', { key: `live:${mine.id}`, attempt: n }); },
+      onInfo: (i) => { if (current === mine) srcInfo = i; },
       onFatal: (err) => {
         if (current !== mine || $('#livePlayer').hidden) return;
         feed = null;
@@ -757,7 +762,21 @@ const Live = (() => {
   const warn = $('#lpWarn');
   const watch = PlaybackWatch(video, { diag: () => ({ key: current ? `live:${current.id}` : '', kind: 'live' }), onBehind: (reason, n) => {
     if ($('#livePlayer').hidden || !current) return;
-    if (n === 1) { toast('Picture was falling behind, so the channel was restarted.'); tune(true, current); return; }
+    if (reason === 'dropped') {
+      // Restarting never helped here: the same channel dropped as many frames after every restart, and each one cost a few seconds
+      // of black. What does help is fewer frames: a 60 fps channel converted to an even 30 plays smoothly on a computer that can't.
+      if (srcInfo.fps > 31 && !srcInfo.capped && cfg.liveFps === 'auto' && !cfg.liveFpsCut) {
+        cfg.liveFpsCut = true; api('/config', { liveFpsCut: true }).catch(() => {});
+        Diag.log('live.fps30', { key: `live:${current.id}`, fps: srcInfo.fps });
+        warn.replaceChildren(h('span', {}, `This computer was dropping frames at ${srcInfo.fps} fps, so ${srcInfo.fps} fps channels now play at 30 for a smoother picture.`),
+          h('button', { class: 'btn ghost sm', onclick: () => { warn.hidden = true; cfg.liveFps = 'original'; api('/config', { liveFps: 'original' }).catch(() => {}); tune(true, current); } }, `Keep ${srcInfo.fps} fps`),
+          h('button', { class: 'btn ghost sm', onclick: () => (warn.hidden = true) }, 'OK'));
+        tune(true, current);
+        warn.hidden = false;   // (after the retune, which clears the bar)
+        return;
+      }
+      if (n < 3) return;   // a passing burst: say nothing until it keeps happening
+    } else if (n === 1) { toast('Picture was falling behind, so the channel was restarted.'); tune(true, current); return; }
     warn.replaceChildren(h('span', {}, `This channel keeps ${reason === 'dropped' ? 'dropping frames' : 'stalling'}; your computer may be struggling with it.`),
       h('button', { class: 'btn sm', onclick: () => { warn.hidden = true; refresh(); } }, 'Refresh'),
       playlist.length > 1 && h('button', { class: 'btn ghost sm', onclick: () => { warn.hidden = true; zap(1); } }, 'Next channel'),

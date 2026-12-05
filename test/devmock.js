@@ -296,10 +296,12 @@ http.createServer((req, res) => {
   if ((m = /^\/meta\/(movie|series)\/(tt9\d+)\.json$/.exec(u.pathname))) return json({ meta: { ...(m[1] === 'movie' ? movie : series), id: m[2], imdb_id: m[2], name: `Generated ${m[2]}`, ...(m[2] === 'tt9000001' ? { cast: ['Someone Else'], director: [] } : {}) } });
   if (u.pathname === '/meta/movie/tt0000001.json') return json({ meta: movie });
   if (u.pathname === '/meta/movie/tt0000009.json') return json({ meta: { ...movie, id: 'tt0000009', imdb_id: 'tt0000009', name: 'Has Its Own Subtitles' } });
+  if (u.pathname === '/meta/movie/tt0000010.json') return json({ meta: { ...movie, id: 'tt0000010', imdb_id: 'tt0000010', name: 'Subtitles From Another Release' } });
   if (u.pathname === '/meta/movie/tt0000003.json') return json({ meta: { ...movie, id: 'tt0000003', imdb_id: 'tt0000003', name: 'Only French' } });
   if (u.pathname === '/meta/series/tt0000002.json') return json({ meta: series });
   if (/\/stream\/movie\/tt0000008/.test(u.pathname)) return json({ streams: [stream('1080p', 'FLAKY', 'a.webm'), stream('720p', 'PLACEHOLDER', 'a.webm'), stream('480p', 'STALE', 'a.webm')] });   // resolve failure modes
   if (/\/stream\/movie\/tt0000009/.test(u.pathname)) return json({ streams: [stream('1080p', 'INFILE', 'e.mkv')] });   // English subtitles inside the file (MOCK_VIDEO_DIR needs e.mkv)
+  if (/\/stream\/movie\/tt0000010/.test(u.pathname)) return json({ streams: [stream('1080p', 'LATESUBS', 'sync.mkv')] });   // French lines inside; the English download runs 2.7 s late (MOCK_VIDEO_DIR needs sync.mkv and late.srt)
   if (/\/stream\/movie\/tt0000003/.test(u.pathname)) return json({ streams: [stream('1080p', 'FRA1', 'a.webm', '\n🇫🇷'), stream('720p', 'FRA2', 'a.webm', '\n🇫🇷')] });
   { // episodes with special files: chapters (S1E3) and a black "credits" ending (S2E1)
     const sp = /\/stream\/series\/(tt0000002:\d:\d)/.exec(u.pathname);
@@ -310,11 +312,13 @@ http.createServer((req, res) => {
     return json({ streams: [stream('1080p', 'AC3', 'b.mkv'), stream('720p', 'OPUS', 'a.webm'), stream('480p', 'OPUS2', 'a.webm'), stream('1080p', 'FR', 'a.webm', '\n🇫🇷'), stream('1080p', 'UNFLAGGEDFR', 'c.webm'), stream('2160p', 'DUALTRACK', 'd.mkv')] });
   }
   if (u.pathname.startsWith('/subtitles/')) {   // asked with the file's fingerprint: one made for that file comes back too
+    if (u.pathname.includes('tt0000010')) return json({ subtitles: [{ id: '3', lang: 'eng', url: `${self}/late.srt` }] });
     const list = [{ id: '1', lang: 'eng', url: `${self}/sub.srt` }];
     if (/videoHash=[0-9a-f]{16}/.test(u.pathname)) list.push({ id: '2', lang: 'eng', url: `${self}/sub-file.srt`, m: 'h' });
     return json({ subtitles: list });
   }
   if (u.pathname === '/sub-file.srt') { res.writeHead(200); return res.end('1\n00:00:01,000 --> 00:00:04,000\nMade for this file\n\n2\n00:00:06,000 --> 00:00:09,000\nStill in step\n'); }
+  if (u.pathname === '/late.srt') { res.writeHead(200); return fs.createReadStream(path.join(dir, 'late.srt')).pipe(res); }
   if (u.pathname === '/sub.srt') { res.writeHead(200); return res.end('1\n00:00:01,000 --> 00:00:04,000\nHello captions\n\n2\n00:00:10,000 --> 00:00:12,000\nSecond line\n'); }
   if ((m = /^\/resolve\/realdebrid\/KEY\/(\w+)\/.*\/([^/]+)$/.exec(u.pathname))) {
     flaky.resolves = flaky.resolves || {}; const n = flaky.resolves[m[1]] = (flaky.resolves[m[1]] || 0) + 1;
