@@ -155,6 +155,7 @@ function LiveFeed(video, o) {
   const objectUrl = URL.createObjectURL(ms);
   let segSecs = 0;
   let sb = null, stopped = false, ac = null, reconnects = 0, refusals = 0, appendedSince = 0, timer = null;
+  let join = { overlap: 0 }, joinBase = null, curMime = '';
   const sleep = (t) => new Promise((r) => setTimeout(r, t));
   const dlog = (type, f) => { if (typeof Diag !== 'undefined') Diag.log(type, f); };
   const bufEnd = () => { const b = sb && sb.buffered; return b && b.length ? b.end(b.length - 1) : 0; };
@@ -183,7 +184,14 @@ function LiveFeed(video, o) {
       const err = new Error((body && body.error) || `The channel answered ${res.status}`); err.body = body; err.status = res.status;
       throw err;
     }
-    o.onInfo && o.onInfo({ fps: Number(res.headers.get('x-source-fps')) || 0, capped: res.headers.get('x-fps-capped') === '1' });
+    const hd = (k) => { const v = res.headers.get(k); try { return v ? decodeURIComponent(v) : ''; } catch { return v || ''; } };
+    // a session's response says which provider it comes from, what stands by, whether it's a switch, and how much of its start
+    // repeats what's already loaded (the server lined the two up by their sound: lib/align.js)
+    join = { overlap: Number(res.headers.get('x-join-overlap')) || 0, how: hd('x-join'), switched: hd('x-switched') };
+    if (join.switched) reconnects = 0;   // a planned move to the other stream, not a drop
+    o.onInfo && o.onInfo({ fps: Number(res.headers.get('x-source-fps')) || 0, capped: res.headers.get('x-fps-capped') === '1',
+      provider: hd('x-provider'), providerIdx: Number(res.headers.get('x-provider-idx')) || 0, channel: Number(res.headers.get('x-channel')) || 0,
+      standby: hd('x-standby'), switched: join.switched, join: join.how });
     const seg = Number(res.headers.get('x-segment-seconds'));
     segSecs = seg > 0 ? seg : 0;
     if (seg > 0 && CUSHION < seg * 2 + 3) { dlog('live.cushion', { segment: seg, from: CUSHION, to: Math.ceil(seg * 2 + 3) }); setCushion(Math.ceil(seg * 2 + 3)); holdMax = HOLD_MAX_MS; }
@@ -206,7 +214,16 @@ function LiveFeed(video, o) {
         dlog('live.mse.retry', { error: String(e.message || e).slice(0, 120), status: e.status || null, attempt: reconnects });
         await sleep(800 * reconnects); continue;
       }
-      let pending = [], size = 0, initDone = !!sb;
+      let pending = [], size = 0, initDone = false;
+      if (sb) {
+        // carrying on: lay the new response's start over the end of what's loaded by as much as it repeats (so the picture carries
+        // straight on), unless that would reach back to what's on screen now (then it goes after the end: a moment repeats)
+        const base = joinBase != null ? joinBase : bufEnd();
+        const lay = join.overlap > 0 && base - join.overlap > video.currentTime + 0.5;
+        try { sb.timestampOffset = lay ? base - join.overlap : base; } catch { /* closed */ }
+        if (join.how) dlog('live.joined', { how: join.how, overlap: lay ? join.overlap : 0, wanted: join.overlap || undefined, switched: join.switched || undefined, ahead: Math.round((base - video.currentTime) * 10) / 10 });
+        joinBase = null;
+      }
       // No data at all for a while on an open connection: the provider has stopped sending this channel. End this connection (the
       // reconnect below asks the server again, which then fails if the channel is gone, and the player moves on). Waiting it out
       // froze the picture for 2 minutes once, because pausing to refill kept resetting the player's own "nothing is arriving" timer.
@@ -221,12 +238,15 @@ function LiveFeed(video, o) {
           if (stopped) { clearInterval(silence); reader.cancel().catch(() => {}); return; }
           if (done) break;
           pending.push(value); size += value.length;
-          if (!sb) {                                         // first connection: the codecs come from the stream's own header
+          if (!initDone) {                                   // the codecs come from the stream's own header
             const head = LiveFeed.concat(pending, size);
             const mime = LiveFeed.mimeOf(head);
             if (!mime) { if (size > 4 * 1024 * 1024) throw Object.assign(new Error('No stream header'), { mse: true }); continue; }
             if (!window.MediaSource || !MediaSource.isTypeSupported(mime)) return fatal(Object.assign(new Error(`Unsupported: ${mime}`), { mse: true }));
-            try { sb = ms.addSourceBuffer(mime); sb.mode = 'segments'; } catch (e) { return fatal(Object.assign(e, { mse: true })); }
+            if (!sb) { try { sb = ms.addSourceBuffer(mime); sb.mode = 'segments'; } catch (e) { return fatal(Object.assign(e, { mse: true })); } }
+            // the other provider's copy may be another H.264 profile (or codec): tell the buffer before appending it
+            else if (mime !== curMime && sb.changeType) { try { sb.changeType(mime); dlog('live.mime', { from: curMime, to: mime }); } catch (e) { dlog('live.mime.fail', { error: String(e.message || e).slice(0, 80) }); } }
+            curMime = mime;
             initDone = true;
           }
           if (!initDone) continue;
@@ -254,7 +274,7 @@ function LiveFeed(video, o) {
       try { sb.abort(); } catch { /* nothing half-read */ }
       // (Trimming whichever track ran past the other before joining was tried: it added a short hitch at every join. A stuck join is
       // stepped over quickly instead, see onWaiting.)
-      try { sb.timestampOffset = bufEnd(); } catch { /* closed */ }
+      joinBase = bufEnd();   // (the next response is placed against this once its headers say how: see above)
       appendedSince = 0;
       o.onReconnect && o.onReconnect(reconnects);
       await sleep(reconnects > 1 ? 600 * reconnects : 0);
@@ -289,6 +309,7 @@ function LiveFeed(video, o) {
     // (a segmented channel delivers a segment every 10-12 s: give it time for two before playing on with whatever there is)
     holding = true; holdSince = Date.now(); holdMax = segSecs ? Math.max(REFILL_MAX_MS, (segSecs * 2 + 2) * 1000) : REFILL_MAX_MS;
     dlog('live.refill', { at: Math.round(video.currentTime) }); video.pause();
+    o.onDry && o.onDry();
   };
   video.addEventListener('playing', onPlaying);
   video.addEventListener('waiting', onWaiting);

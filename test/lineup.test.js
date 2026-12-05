@@ -28,6 +28,7 @@ test('names normalize past decorations', () => {
   assert.equal(lineup.normalize('US| ESPN ᴴᴰ'), 'ESPN');
   assert.equal(lineup.normalize('US| ESPN 2 FHD ⁶⁰ᶠᵖˢ'), 'ESPN 2');
   assert.equal(lineup.normalize('US| ESPN (BACKUP)'), 'ESPN');
+  assert.equal(lineup.normalize('US: ESPN FHD'), 'ESPN');   // a second provider's style
   assert.equal(lineup.nfkc('ᶜᶦᵗʸ'), 'city');
 });
 

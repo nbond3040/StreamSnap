@@ -167,7 +167,7 @@ function schedule({ channelId, name, start, end, padded }) {
 
 async function recordOne(rec, liveUrl) {
   const ac = new AbortController();
-  active.set(rec.id, { abort: () => ac.abort(), kind: 'rec' });
+  active.set(rec.id, { abort: () => ac.abort(), kind: 'rec', channelId: rec.channelId });
   const file = path.join(sub('Recordings'), `${safeName(rec.title)} ${new Date(Date.now()).toISOString().slice(0, 16).replace(/[T:]/g, '-')} ${rec.id.slice(0, 4)}.ts`);
   patch('recordings', rec.id, { status: 'recording', file, error: '' });
   rec.file = file;

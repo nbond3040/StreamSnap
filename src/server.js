@@ -12,7 +12,9 @@ const torrentio = require('./lib/torrentio');
 const subtitles = require('./lib/subtitles');
 const tmdb = require('./lib/tmdb');
 const xtream = require('./lib/xtream');
+const providers = require('./lib/providers');
 const live = require('./lib/live');
+const livesession = require('./lib/livesession');
 const health = require('./lib/health');
 const probecache = require('./lib/probecache');
 const player = require('./lib/player');
@@ -169,8 +171,8 @@ async function resolveDirectInner(url, attempts) {
 }
 
 function redacted(cfg) {
-  const { realDebridKey, tmdbKey, xtreamPass, ...rest } = cfg;
-  return { ...rest, hasXtreamPass: !!xtreamPass, hasRealDebridKey: !!realDebridKey, realDebridKeyHint: realDebridKey ? `…${realDebridKey.slice(-4)}` : '', hasTmdbKey: !!tmdbKey };
+  const { realDebridKey, tmdbKey, xtreamPass, xtream2Pass, ...rest } = cfg;
+  return { ...rest, hasXtreamPass: !!xtreamPass, hasXtream2Pass: !!xtream2Pass, hasRealDebridKey: !!realDebridKey, realDebridKeyHint: realDebridKey ? `…${realDebridKey.slice(-4)}` : '', hasTmdbKey: !!tmdbKey };
 }
 
 const rankOpts = (type) => ({ ffmpeg: player.available().ffmpeg, throughputKbps: health.throughput() || 0, runtimeMin: type === 'movie' ? 110 : 45 });
@@ -599,6 +601,8 @@ function createServer(port) {
       if (body.tmdbKey === '' && !body.clearTmdbKey) delete body.tmdbKey; // blank means keep the saved key
       if (body.xtreamUrl === '') body.xtreamPass = '';                          // removing the server clears the login too
       else if (body.xtreamPass === '') delete body.xtreamPass;                  // blank means keep the saved password
+      if (body.xtream2Url === '') body.xtream2Pass = '';                        // the same for the second provider
+      else if (body.xtream2Pass === '') delete body.xtream2Pass;
       delete body.keepKey; delete body.clearTmdbKey;
       return redacted(config.saveConfig(body));
     },
@@ -651,15 +655,15 @@ function createServer(port) {
     async 'POST /api/live/test'(req) {
       const b = await readBody(req), cfg = config.loadConfig();
       try {
-        return await new xtream.Xtream({ url: b.url, user: b.user, pass: b.pass || cfg.xtreamPass }).account();
+        return await new xtream.Xtream({ url: b.url, user: b.user, pass: b.pass || (b.second ? cfg.xtream2Pass : cfg.xtreamPass) }).account();
       } catch (e) { throw new HttpError(400, e.message); }
     },
     async 'GET /api/live/browse'() {
       const cfg = config.loadConfig();
-      if (!cfg.xtreamUrl || !cfg.xtreamUser || !cfg.xtreamPass) return { configured: false };
+      if (!providers.configured(cfg)) return { configured: false };
       try {
-        const x = xtream.clientFor(cfg);
-        const [categories, channels] = await Promise.all([x.categories(), x.channels()]);
+        // both providers' channels as one list (lib/providers.js): a network's Lineup row gets copies from both
+        const { categories, channels, providers: provs, errors } = await providers.catalog(cfg);
         const d = config.loadData();
         const { lineup: rows, kinds, localIds } = lineupOf(categories, channels);
         // event slots carry a different game every day: a favorite on one is gone (the Events view covers them)
@@ -668,7 +672,7 @@ function createServer(port) {
           const keep = d.liveFavorites.filter((id) => !slotIds.has(id) || rows.some((r) => r.ids.includes(id)));
           if (keep.length !== d.liveFavorites.length) { diag.log('live.favorites.slots', { removed: d.liveFavorites.length - keep.length }); d.liveFavorites = keep; config.saveData(d); }
         }
-        return { configured: true, categories, channels, favorites: d.liveFavorites || [], hidden: d.liveHiddenCats || [], lineup: rows, kinds, localIds };
+        return { configured: true, categories, channels, favorites: d.liveFavorites || [], hidden: d.liveHiddenCats || [], lineup: rows, kinds, localIds, providers: provs, errors };
       } catch (e) { throw new HttpError(502, e.message); }
     },
     // What's on now/next for a batch of channels (the page asks for the ones on screen).
@@ -677,21 +681,20 @@ function createServer(port) {
       const ids = [...new Set((q.get('ids') || '').split(',').map(Number).filter(Number.isInteger))].slice(0, 30);
       const limit = Math.min(20, Math.max(2, Number(q.get('limit')) || 4));
       const out = {};
-      if (!cfg.xtreamUrl || !ids.length) return out;
-      const x = xtream.clientFor(cfg);
+      if (!providers.configured(cfg) || !ids.length) return out;
       let next = 0;
       await Promise.all(Array.from({ length: 6 }, async () => {
-        while (next < ids.length) { const id = ids[next++]; try { out[id] = await x.epg(id, limit); } catch { out[id] = []; } }
+        while (next < ids.length) { const id = ids[next++]; try { out[id] = await providers.epg(cfg, id, limit); } catch { out[id] = []; } }
       }));
       return out;
     },
     // Live events from the provider's event slots, merged across slots, with start times checked against ESPN's schedules
     async 'GET /api/live/events'(req, q) {
       const cfg = config.loadConfig();
-      if (!cfg.xtreamUrl || !cfg.xtreamUser || !cfg.xtreamPass) return { configured: false, events: [] };
-      const x = xtream.clientFor(cfg);
+      if (!providers.configured(cfg)) return { configured: false, events: [] };
+      // both providers' event slots: the same game on each becomes one event with feeds from both
       let categories, channels;
-      try { [categories, channels] = await Promise.all([x.categories(), x.channels()]); } catch (e) { throw new HttpError(502, e.message); }
+      try { ({ categories, channels } = await providers.catalog(cfg)); } catch (e) { throw new HttpError(502, e.message); }
       const now = Date.now();
       const sched = await Promise.race([schedules.all(now), new Promise((r) => setTimeout(() => r({}), 8000))]);   // ESPN slow: go without it
       const d = config.loadData();
@@ -707,10 +710,23 @@ function createServer(port) {
       const events = liveEvents.collect(categories, channels, { hidden: d.liveHiddenCats || [], all: q.get('all') === '1', offsets, schedules: sched, now });
       return { configured: true, now, events, checked: Object.keys(sched).filter((k) => sched[k]) };
     },
+    // The playing tune's providers: which one is playing, and what's standing by (the player shows it)
+    async 'GET /api/live/session'(req, q) {
+      const ss = livesession.get(q.get('sid') || '');
+      return ss ? ss.status() : { provider: '', standby: null };
+    },
+    // Switch to the stand-by now: the viewer's button, or the player seeing the stream stall over and over
+    async 'POST /api/live/switch'(req) {
+      const b = await readBody(req), ss = livesession.get(String(b.sid || ''));
+      if (!ss) throw new HttpError(404, 'Nothing is playing.');
+      const reason = ['manual', 'stalls'].includes(b.reason) ? b.reason : 'manual';
+      if (!ss.switchTo(reason, true)) throw new HttpError(409, ss.standby ? 'The other stream isn’t ready yet.' : 'There’s no other stream to switch to.');
+      return ss.status();
+    },
     // Hide (or show again) categories the user doesn't want to see; with hundreds of them this is the main tidy-up.
     async 'POST /api/live/hide'(req) {
       const b = await readBody(req);
-      const ids = (Array.isArray(b.ids) ? b.ids : []).map(String).filter((x) => /^\d+$/.test(x)).slice(0, 5000);
+      const ids = (Array.isArray(b.ids) ? b.ids : []).map(String).filter((x) => /^(\d+|\d:[\w-]{1,20})$/.test(x)).slice(0, 5000);
       const data = config.loadData();
       const hidden = new Set(data.liveHiddenCats || []);
       for (const id of ids) b.hide ? hidden.add(id) : hidden.delete(id);
@@ -907,7 +923,7 @@ function createServer(port) {
       const today = inDay(0);
       let next = null;
       if (!today.length) for (let k = 1; k <= 7 && !next; k++) { const g = inDay(k); if (g.length) next = { from: from + k * day, games: g }; }
-      return { games: today, next, hasLive: !!config.loadConfig().xtreamUrl };
+      return { games: today, next, hasLive: providers.configured(config.loadConfig()) };
     },
     async 'GET /api/nba/teams'() {
       try { return await nba.teams(); } catch (e) { throw new HttpError(502, e.message); }
@@ -928,15 +944,17 @@ function createServer(port) {
       if (!game) throw new HttpError(404, 'That game isn\'t on the schedule any more.');
       const cfg = config.loadConfig();
       let streams = [], measuring = 0;
-      if (cfg.xtreamUrl && cfg.xtreamUser && cfg.xtreamPass && game.state !== 'final' && !game.postponed) {
+      if (providers.configured(cfg) && game.state !== 'final' && !game.postponed) {
         try {
-          const x = xtream.clientFor(cfg);
-          const cands = nba.matchChannels(game, await x.channels());
-          streams = rankByQuality(await nba.confirmWithGuide(game, cands, (cid) => x.epg(cid, 6)));
-          measuring = checkCandidates(game, streams, (cid) => x.liveUrl(cid));
+          // channels from both providers, ranked together: the card's first pick can be either one's, the next ones stand by
+          const { channels } = await providers.catalog(cfg);
+          const cands = nba.matchChannels(game, channels, 16);
+          streams = rankByQuality(await nba.confirmWithGuide(game, cands, (cid) => providers.epg(cfg, cid, 6), 14));
+          measuring = checkCandidates(game, streams, (cid) => providers.liveUrl(cfg, cid));
+          for (const s of streams) s.p = providers.providerOf(s.id);
         } catch { /* provider down: the card still shows the score */ }
       }
-      return { game, streams: streams.slice(0, 8), measuring, hasLive: !!cfg.xtreamUrl, ends: game.start + nba.GAME_MS };
+      return { game, streams: streams.slice(0, 10), measuring, hasLive: providers.configured(cfg), providers: providers.list(cfg).map((p) => ({ idx: p.idx, label: p.label })), ends: game.start + nba.GAME_MS };
     },
     // ---- Diagnostics ----
     // Events from the player (stalls, skips, re-syncs...). Each stall gets what the server knew at the time attached to it.
@@ -993,14 +1011,14 @@ function createServer(port) {
     },
     async 'POST /api/dvr/record'(req) {
       const b = await readBody(req), cfg = config.loadConfig();
-      if (!cfg.xtreamUrl) throw new HttpError(400, 'Live TV isn\'t set up.');
+      if (!providers.configured(cfg)) throw new HttpError(400, 'Live TV isn\'t set up.');
       if (!/^\d+$/.test(String(b.channelId))) throw new HttpError(400, 'bad channel');
       const now = Date.now();
       const start = Number.isFinite(b.start) ? b.start : now;
       const end = Number.isFinite(b.end) ? b.end : start + (Number(b.minutes) || 60) * 60000;
       try {
         const rec = offline.schedule({ channelId: b.channelId, name: String(b.name || 'Recording').slice(0, 120), start, end, padded: !!b.padded });
-        offline.tick({ liveUrlFor: (id) => xtream.clientFor(cfg).liveUrl(id) });   // starts right away when it's due now
+        offline.tick({ liveUrlFor: (id) => providers.liveUrl(cfg, id) });   // starts right away when it's due now
         return { ...rec, status: rec.start <= Date.now() + 1000 ? 'recording' : rec.status };
       }
       catch (e) { throw new HttpError(e.status || 400, e.message); }
@@ -1043,7 +1061,11 @@ function createServer(port) {
     async 'POST /api/remote/forget'(req) { remote.forget(String((await readBody(req)).id || '')); return remote.info(); },
     // the app window reports what's playing (the phone shows it)
     async 'POST /api/remote/state'(req) { remote.setState(await readBody(req)); return { ok: true }; },
-    async 'GET /api/dvr/active'() { return { recording: [...offline.active.values()].filter((a) => a.kind === 'rec').length }; },
+    async 'GET /api/dvr/active'() {
+      const cfg = config.loadConfig(), recs = [...offline.active.values()].filter((a) => a.kind === 'rec');
+      const p0 = recs.length ? await providers.maxConnections(cfg, 0) : null;
+      return { recording: recs.length, maxConnections: p0, providers: providers.list(cfg).length };
+    },
     async 'POST /api/dvr/stop'(req) { offline.stopRecording(String((await readBody(req)).id)); return { ok: true }; },
     async 'GET /api/library'() {
       const data = config.loadData();
@@ -1127,13 +1149,23 @@ function createServer(port) {
       if ((m = /^\/api\/file\/([0-9a-f]{16})$/.exec(url.pathname)) && req.method === 'GET') return offline.serveFile(req, res, m[1]);
       if ((m = /^\/api\/live\/stream\/(\d+)$/.exec(url.pathname)) && req.method === 'GET') {
         const cfg = config.loadConfig();
-        if (!cfg.xtreamUrl || !player.available().ffmpeg) throw new HttpError(400, player.available().ffmpeg ? 'Live TV isn\'t set up.' : 'Live TV needs ffmpeg (sudo dnf/apt install ffmpeg).');
-        const xc = xtream.clientFor(cfg);
-        return await live.streamLive(res, xc.liveUrl(m[1]), m[1], parseInt(url.searchParams.get('a'), 10) || 0, [1080, 720, 480].includes(Number(url.searchParams.get('q'))) ? Number(url.searchParams.get('q')) : 1080,
-          { clientJoins: url.searchParams.get('mse') === '1',   // the buffered player reconnects (and joins the streams) itself
-            hlsUrl: cfg.liveFormat === 'ts' ? '' : xc.liveUrl(m[1], 'm3u8'),   // segmented HLS first, unless set to the continuous stream
-            backlog: Math.max(0, Math.min(60, Number(url.searchParams.get('backlog')) || 0)),   // seconds back from live (Live delay)
-            maxFps: url.searchParams.get('fps') === '30' ? 30 : 0 });   // 50/60 fps channels converted to 25/30 (a computer that drops frames)
+        if (!providers.configured(cfg) || !player.available().ffmpeg) throw new HttpError(400, player.available().ffmpeg ? 'Live TV isn\'t set up.' : 'Live TV needs ffmpeg (sudo dnf/apt install ffmpeg).');
+        if (!providers.forId(cfg, m[1])) throw new HttpError(404, 'That channel’s provider isn’t set up any more.');
+        const sp = url.searchParams;
+        const opts = { delayMs: parseInt(sp.get('a'), 10) || 0, maxH: [1080, 720, 480].includes(Number(sp.get('q'))) ? Number(sp.get('q')) : 1080,
+          backlog: Math.max(0, Math.min(60, Number(sp.get('backlog')) || 0)),   // seconds back from live (Live delay)
+          maxFps: sp.get('fps') === '30' ? 30 : 0 };                            // 50/60 fps channels converted to 25/30 (a computer that drops frames)
+        // The buffered player: a session per tune (lib/livesession.js), with the same channel or game kept ready on the other provider
+        // (`alts`: the other copies of a network, the other feeds of a game, the game card's other channels, best first)
+        if (sp.get('mse') === '1' && /^[\w-]{6,40}$/.test(sp.get('sid') || '')) {
+          const alts = (sp.get('alts') || '').split(',').map(Number).filter((x) => Number.isInteger(x) && x > 0).slice(0, 12);
+          return await livesession.serve(res, cfg, Number(m[1]), sp.get('sid'), { ...opts, alts });
+        }
+        livesession.closeAll();
+        return await live.streamLive(res, providers.liveUrl(cfg, m[1]), m[1], opts.delayMs, opts.maxH,
+          { clientJoins: sp.get('mse') === '1',   // the buffered player reconnects (and joins the streams) itself
+            hlsUrl: cfg.liveFormat === 'ts' ? '' : providers.liveUrl(cfg, m[1], 'm3u8'),   // segmented HLS first, unless set to the continuous stream
+            backlog: opts.backlog, maxFps: opts.maxFps });
       }
       if ((m = /^\/api\/compat\/([0-9a-f]{20})$/.exec(url.pathname)) && req.method === 'GET') return await compatStream(req, res, m[1], parseFloat(url.searchParams.get('t')) || 0, parseFloat(url.searchParams.get('a')) || 0, [1080, 720, 480].includes(Number(url.searchParams.get('q'))) ? Number(url.searchParams.get('q')) : 1080, /^[a-z]{2,3}$/.test(url.searchParams.get('al') || '') ? url.searchParams.get('al') : undefined, url.searchParams.get('tx') === '1');
       if ((m = /^\/api\/embsub\/([0-9a-f]{20})\/(\d{1,2})\.vtt$/.exec(url.pathname)) && req.method === 'GET') {
@@ -1166,7 +1198,7 @@ function createServer(port) {
   const timer = setInterval(() => {
     try {
       const cfg = config.loadConfig();
-      offline.tick({ liveUrlFor: (id) => (cfg.xtreamUrl ? xtream.clientFor(cfg).liveUrl(id) : null) });
+      offline.tick({ liveUrlFor: (id) => providers.liveUrl(cfg, id) });
       offline.pumpDownloads(resolveDirect, health.active() > 0);
     } catch { /* try again next tick */ }
   }, 4000);

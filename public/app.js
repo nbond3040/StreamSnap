@@ -760,14 +760,15 @@ async function settings() {
   const select = (name, opts) => h('select', { name }, Object.entries(opts).map(([v, t]) => h('option', { value: v, selected: v === cfg[name] }, t)));
   const p = info.players;
   const liveTest = h('span', { class: 'subtle' });
-  async function testLive() {
-    const v = (n) => f.elements[n].value;
-    liveTest.className = 'subtle'; liveTest.textContent = 'Testing…';
+  const liveTest2 = h('span', { class: 'subtle' });
+  async function testLive(second) {
+    const v = (n) => f.elements[n].value, k = second ? 'xtream2' : 'xtream', out = second ? liveTest2 : liveTest;
+    out.className = 'subtle'; out.textContent = 'Testing…';
     try {
-      const r = await api('/live/test', { url: v('xtreamUrl'), user: v('xtreamUser'), pass: v('xtreamPass') });
-      liveTest.className = 'subtle ok';
-      liveTest.textContent = `✓ Connected · ${r.status}` + (r.expires ? ` · expires ${new Date(r.expires).toLocaleDateString()}` : '') + (r.maxConnections ? ` · ${r.maxConnections} connection${r.maxConnections > 1 ? 's' : ''}` : '');
-    } catch (e) { liveTest.className = 'subtle bad'; liveTest.textContent = e.message; }
+      const r = await api('/live/test', { url: v(`${k}Url`), user: v(`${k}User`), pass: v(`${k}Pass`), second: !!second });
+      out.className = 'subtle ok';
+      out.textContent = `✓ Connected · ${r.status}` + (r.expires ? ` · expires ${new Date(r.expires).toLocaleDateString()}` : '') + (r.maxConnections ? ` · ${r.maxConnections} connection${r.maxConnections > 1 ? 's' : ''}` : '');
+    } catch (e) { out.className = 'subtle bad'; out.textContent = e.message; }
   }
   const save = (patch) => api('/config', patch).catch((e) => toast(e.message));
   const modeSeg = h('div', { class: 'seg' });
@@ -813,7 +814,18 @@ async function settings() {
       field('Server URL', text('xtreamUrl', 'text', 'http://example.com:8080')),
       field('Username', text('xtreamUser', 'text', '')),
       field(`Password${cfg.hasXtreamPass ? ' — saved' : ''}`, text('xtreamPass', 'password', cfg.hasXtreamPass ? 'Leave blank to keep the saved password' : '')),
-      h('div', { class: 'row2' }, h('button', { type: 'button', class: 'btn ghost sm', onclick: testLive }, 'Test connection'), liveTest),
+      h('div', { class: 'row2' }, h('button', { type: 'button', class: 'btn ghost sm', onclick: () => testLive(false) }, 'Test connection'), liveTest),
+      // a second provider: both providers' channels in one list; the best copy plays and the other provider's stands by
+      h('details', { class: 'prov2', open: !!cfg.xtream2Url },
+        h('summary', {}, cfg.xtream2Url ? `Second provider — ${cfg.xtream2Name || 'Provider 2'}` : 'Add a second provider'),
+        h('p', { class: 'subtle', style: 'margin:.4em 0' }, 'Channels from both providers show up together, and the Lineup, Events and NBA games pick the best copy from either. While you watch, the same channel or game is kept ready on the other provider, and playback moves over to it, at the same moment, if the one you’re watching stops or stalls.'),
+        field('Server URL', text('xtream2Url', 'text', 'http://example.org:8080')),
+        field('Username', text('xtream2User', 'text', '')),
+        field(`Password${cfg.hasXtream2Pass ? ' — saved' : ''}`, text('xtream2Pass', 'password', cfg.hasXtream2Pass ? 'Leave blank to keep the saved password' : '')),
+        h('div', { class: 'row2' }, h('button', { type: 'button', class: 'btn ghost sm', onclick: () => testLive(true) }, 'Test connection'), liveTest2),
+        field('Names (optional)', h('div', { class: 'row2' }, text('xtreamName', 'text', 'Provider 1'), text('xtream2Name', 'text', 'Provider 2')), 'Shown on categories and in the player, to tell the two apart.'),
+        field('Backup stream', select('liveBackup', { on: 'Keep the other provider’s copy ready (uses twice the data)', off: 'Off: only the stream you’re watching is connected (no switching mid-stream)' }),
+          'Ready means the switch is instant and lands on the same moment. Each provider’s plan needs one connection free for it.')),
       field('Live delay', select('liveDelay', { low: 'Low: about 4 s behind live', balanced: 'Balanced: about 8 s behind (recommended)', stable: 'Extra stable: about 20 s behind' }),
         'How much of the channel is kept ready ahead of what you see. More rides out longer pauses at the provider; less keeps you closer to live.'),
       field('Frame rate', (() => { const sel = select('liveFps', { auto: 'Automatic: 30 fps if this computer drops frames at 60 (recommended)', 30: 'Always 30 fps on 50/60 fps channels', original: 'Always the channel’s own frame rate' });

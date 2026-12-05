@@ -229,14 +229,15 @@ const NBAView = (() => {
       const [best, ...rest] = info.streams;
       const pick = (c) => ({ id: c.id, num: c.num, name: c.name, logo: c.logo });
       // the rest of the game's channels go along, best first: ↑/↓ step through them, and a channel that won't play falls through to the next
-      const watch = (c) => () => { closeModal(); Live.watchChannel(pick(c), info.streams.filter((x) => x.id !== c.id && !x.failed).map(pick)); };
+      const watch = (c) => () => { closeModal(); Live.watchChannel(pick(c), sameBroadcastFirst(c, info.streams.filter((x) => x.id !== c.id && !x.failed)).map(pick)); };
+      const two = (info.providers || []).length > 1, provName = (c) => (two ? ((info.providers || []).find((p) => p.idx === (c.p || 0)) || {}).label : '');
       const rec = (c) => async () => {
         try { await api('/dvr/record', { channelId: c.id, name: `${g.away.abbr} @ ${g.home.abbr}`, start: g.start, end: info.ends, padded: true }); toast('Recording scheduled — see Downloads'); }
         catch (e) { toast(e.message); }
       };
       const row = (c, primary) => h('div', { class: 'gm-ch' + (primary ? ' best' : '') },
         c.logo ? h('img', { src: c.logo, alt: '', loading: 'lazy' }) : h('span', { class: 'gm-logo' }, 'TV'),
-        h('div', { class: 'gm-chname' }, h('b', {}, c.name.replace(/^\s*[A-Za-z0-9+]{1,5}\s*\|\s*/, '')), h('small', {}, [c.quality, c.guide || c.why].filter(Boolean).join(' · '))),
+        h('div', { class: 'gm-chname' }, h('b', {}, c.name.replace(/^\s*[A-Za-z0-9+]{1,5}\s*\|\s*/, '')), h('small', {}, [c.quality, c.guide || c.why, provName(c)].filter(Boolean).join(' · '))),
         h('div', { class: 'row' }, h('button', { class: primary ? 'btn' : 'btn ghost sm', onclick: watch(c) }, g.state === 'live' ? '▶ Watch' : '▶ Open'),
           h('button', { class: 'btn ghost sm', title: 'Record this game', 'aria-label': 'Record this game', onclick: rec(c) }, (() => { const s = h('span'); setIcon(s, 'record'); return s; })())));
       return h('div', { class: 'gm-streams' }, h('div', { class: 'gm-h' }, g.state === 'live' ? 'Watch now' : 'Where to watch', best.quality && h('span', { class: 'chip' }, 'best: ' + best.quality)),
@@ -260,3 +261,14 @@ const NBAView = (() => {
   const open = (sub, id) => (sub === 'team' && id ? teamPage(id) : home());
   return { view: open, openGame, openBox };
 })();
+
+/**
+ * A game's other channels in the order to stand by for the one picked: the same broadcast first (the same network, or the same
+ * team's regional network, so a switch mid-game keeps the same commentary), then the rest best first. The server keeps the first
+ * one it can on the other provider ready (lib/livesession.js).
+ */
+function sameBroadcastFirst(c, others) {
+  const generic = (w) => !w || /^(Channel for this game|Guide lists this game|NBA channel)$/i.test(w) || /^Mentions /.test(w) || /^Live: /.test(w);
+  const same = (x) => !generic(c.why) && x.why === c.why;
+  return [...others.filter(same), ...others.filter((x) => !same(x))];
+}

@@ -19,6 +19,12 @@ const DEFAULTS = {
   xtreamUrl: '',               // Live TV (Xtream Codes) server, e.g. http://host:8080
   xtreamUser: '',
   xtreamPass: '',
+  xtreamName: '',              // what to call it when there are two ('' = "Provider 1")
+  xtream2Url: '',              // a second provider (optional): channels from both, the best plays and the other stands by
+  xtream2User: '',
+  xtream2Pass: '',
+  xtream2Name: '',
+  liveBackup: 'on',            // on (with two providers: keep the same channel on the other one connected, to switch to) | off
   liveLayout: 'dropdowns',     // Live TV pickers: dropdowns (a bar on top) | grouped (a sidebar) | drilldown
   liveTextSize: 'large',       // Live TV text: standard | large | xlarge
   liveTidyNames: true,         // drop country prefixes like "US| " from channel names

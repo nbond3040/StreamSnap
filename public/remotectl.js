@@ -28,7 +28,7 @@ const RemoteCtl = (() => {
         const ok = (r.streams || []).filter((s) => !s.failed);
         if (!ok.length) return toast('No channel found for that game');
         const pick = (s) => ({ id: s.id, num: s.num, name: s.name, logo: s.logo });
-        await Live.watchChannel(pick(ok[0]), ok.slice(1).map(pick));
+        await Live.watchChannel(pick(ok[0]), sameBroadcastFirst(ok[0], ok.slice(1)).map(pick));
       } else if (c.type === 'ctl') {
         if (Player.remote.active()) Player.remote.ctl(c.action, c.value);
         else if (Live.remote.active()) Live.remote.ctl(c.action, c.value);

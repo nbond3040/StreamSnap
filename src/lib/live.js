@@ -259,4 +259,6 @@ async function streamLive(res, url, key, delayMs = 0, maxH = 1080, { clientJoins
 
 const why = (key) => (failures.get(String(key)) || {}).reason || null;
 
-module.exports = { streamLive, ffmpegArgs, why, _hlsState: hlsState, _noteHlsEnd: noteHlsEnd };
+module.exports = { streamLive, ffmpegArgs, why, _hlsState: hlsState, _noteHlsEnd: noteHlsEnd,
+  // for lib/livesession.js (the buffered player's sessions, with a stand-by on the other provider)
+  hlsState, hlsWorth, noteHlsEnd, reasonFrom, failures, probes, copiesVideo, probeBuffer, FIRST_BYTE_MS };

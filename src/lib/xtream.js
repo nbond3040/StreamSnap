@@ -86,10 +86,12 @@ class Xtream {
   liveUrl(id, ext = 'ts') { return `${this.base}/live/${encodeURIComponent(this.user)}/${encodeURIComponent(this.pass)}/${Number(id)}.${ext === 'm3u8' ? 'm3u8' : 'ts'}`; }
 }
 
-/** One client per credential set so the caches survive between requests. */
+/** One client per credential set so the caches survive between requests. Takes the settings ({ xtreamUrl, ... }: provider 1) or
+ *  { url, user, pass } (either provider); keeps a few, so two providers don't keep throwing each other's caches away. */
 function clientFor(cfg) {
-  const key = `${cfg.xtreamUrl}|${cfg.xtreamUser}|${cfg.xtreamPass}`;
-  if (!clients.has(key)) { clients.clear(); clients.set(key, new Xtream({ url: cfg.xtreamUrl, user: cfg.xtreamUser, pass: cfg.xtreamPass })); }
+  const c = 'url' in cfg ? cfg : { url: cfg.xtreamUrl, user: cfg.xtreamUser, pass: cfg.xtreamPass };
+  const key = `${c.url}|${c.user}|${c.pass}`;
+  if (!clients.has(key)) { if (clients.size >= 4) clients.delete(clients.keys().next().value); clients.set(key, new Xtream(c)); }
   return clients.get(key);
 }
 

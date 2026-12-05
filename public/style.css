@@ -756,3 +756,10 @@ body.has-backdrop::after { content:''; position:fixed; inset:0; z-index:-1; poin
 .nba-skel-conf { height:440px; border-radius:16px; }
 .nba-skel-banner { height:140px; margin:14px 0 22px; border-radius:16px; }
 .nba-skel-row { height:44px; border-radius:0; }
+/* Live TV with two providers: which one is playing, and whether the other stands by */
+.lp-src { font-size:.78em; color:#cfcfe0; text-shadow:0 1px 3px #000a; margin-top:2px; }
+.lp-src.ready::before { content:''; display:inline-block; width:7px; height:7px; border-radius:50%; background:#3ecf8e; margin-right:6px; vertical-align:middle; }
+details.prov2 { border:1px solid var(--line); border-radius:12px; padding:8px 12px; }
+details.prov2 > summary { cursor:pointer; font-weight:600; }
+details.prov2[open] > summary { margin-bottom:6px; }
+details.prov2 > .field, details.prov2 > .row2 { margin-top:12px; }

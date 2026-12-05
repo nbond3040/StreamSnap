@@ -306,8 +306,9 @@ const Live = (() => {
     return h('div', { class: 'ev-card' + (live ? ' on-now' : ''), tabindex: 0, title: e.cats.join(' · '), onclick: watch, onkeydown: (k) => { if (k.key === 'Enter') watch(); } },
       h('div', { class: 'ev-top' }, h('span', { class: 'ev-sport' }, e.sportLabel), live && h('span', { class: 'ev-live' }, 'LIVE')),
       h('b', { class: 'ev-title' }, e.title),
-      h('div', { class: 'ev-meta' }, h('span', {}, when), h('span', {}, `${feeds.length} feed${feeds.length === 1 ? '' : 's'}`)));
+      h('div', { class: 'ev-meta' }, h('span', {}, when), h('span', {}, `${feeds.length} feed${feeds.length === 1 ? '' : 's'}${provCount(feeds) > 1 ? ' · both providers' : ''}`)));
   }
+  const provCount = (list) => new Set(list.map((c) => (typeof c === 'object' ? c : chById.get(c) || {}).p || 0)).size;
   /** An event's slots, best first, under the event's own name: a dead one falls through to the next. */
   function playFeeds(title, ids) {
     const feeds = ids.map((id) => chById.get(id)).filter(Boolean);
@@ -475,6 +476,40 @@ const Live = (() => {
   // 50/60 fps channels at 30 when this computer can't show 60 without dropping frames (Settings > Live TV frame rate)
   const fps30 = () => cfg.liveFps === '30' || (cfg.liveFps !== 'original' && cfg.liveFpsCut === true);
   const streamUrl = () => `/api/live/stream/${current.id}?t=${Date.now()}` + (liveMaxH < 1080 ? `&q=${liveMaxH}` : '') + `&backlog=${cushion() + 4}` + (fps30() ? '&fps=30' : '');
+  // ---- two providers: the server keeps the same channel (or game) ready on the other one, and switches to it (lib/livesession.js) ----
+  let sid = '', sess = null, switchedAt = 0;
+  /** What could stand in for the channel playing: a game's other feeds or the game card's other channels (best first), else the
+   *  other copies of its network in the Lineup (which hold both providers' copies). */
+  function altsOf(ch) {
+    const list = gameList && gameList.some((c) => c.id === ch.id) ? gameList : ((lineupRows || []).find((r) => r.copies && r.copies.some((c) => c.id === ch.id)) || {}).copies || [];
+    return list.map((c) => c.id).filter((id) => id !== ch.id).slice(0, 12);
+  }
+  const provLabel = (i) => ((data && data.providers) || []).find((p) => p.idx === i)?.label || '';
+  function showSource(info) {
+    const el = $('#lpSrc'), two = ((data && data.providers) || []).length > 1;
+    const standby = info.standby || (sess && sess.standby && sess.standby.state === 'ready' ? sess.standby.label : '');
+    el.hidden = !(two || standby);
+    const coming = !standby && sess && sess.standby ? sess.standby.label : '';
+    el.textContent = `${info.provider || provLabel(info.providerIdx || 0)}${standby ? ` · backup ready on ${standby}` : coming ? ` · connecting a backup on ${coming}…` : two ? ' · no backup' : ''}`;
+    el.classList.toggle('ready', !!standby);
+    $('#lpSwap').hidden = !standby;
+  }
+  async function pollSession() {
+    if (!sid || $('#livePlayer').hidden) return;
+    const mine = sid;
+    try { const st = await api(`/live/session?sid=${mine}`); if (mine === sid) { sess = st; showSource({ provider: st.provider, providerIdx: st.providerIdx }); } } catch { /* next time */ }
+  }
+  setInterval(pollSession, 8000);
+  async function switchSource(reason = 'manual') {
+    if (!sid) return;
+    try {
+      const st = await api('/live/switch', { sid, reason });
+      switchedAt = Date.now();
+      if (reason === 'manual') toast(`Switching to ${st.provider}…`);
+      Diag.log('live.switch.asked', { reason, to: st.provider });
+    } catch (e) { if (reason === 'manual') toast(e.message); }
+  }
+  $('#lpSwap').onclick = () => switchSource('manual');
   let srcInfo = { fps: 0, capped: false };   // what the server said about the channel playing (frame rate, and whether it was halved)
   function stopFeed() { if (feed) { feed.stop(); feed = null; } }
   /** Start the current channel: through the buffered feed, or (if this browser can't) by handing the video element the URL. */
@@ -483,11 +518,24 @@ const Live = (() => {
     if (mseOff || !window.MediaSource || typeof LiveFeed === 'undefined') { video.src = streamUrl(); return; }
     const mine = current;
     srcInfo = { fps: 0, capped: false };
+    sid = Math.random().toString(36).slice(2, 12) + Date.now().toString(36); sess = null;   // a new tune: a new session at the server
+    const alts = altsOf(current);
+    $('#lpSrc').hidden = true; $('#lpSwap').hidden = true;
     feed = LiveFeed(video, {
       cushion: cushion(),
-      url: () => streamUrl() + '&mse=1',
+      url: () => streamUrl() + `&mse=1&sid=${sid}` + (alts.length ? `&alts=${alts.join(',')}` : ''),
       onReconnect: (n) => { watch.reset(false); Diag.log('live.reconnected', { key: `live:${mine.id}`, attempt: n }); },
-      onInfo: (i) => { if (current === mine) srcInfo = i; },
+      onInfo: (i) => {
+        if (current !== mine) return;
+        if (i.switched || i.channel !== (sess && sess.channel)) { sess = null; setTimeout(pollSession, 1500); }   // what stood by has changed
+        srcInfo = i; showSource(i);
+        if (i.switched) {
+          const why = { silent: 'stopped sending', ended: 'dropped the channel', failed: 'dropped the channel', stalls: 'kept stalling', better: 'has a better picture' }[i.switched];
+          toast(i.switched === 'manual' ? `Now on ${i.provider}` : i.switched === 'better' ? `Moved to ${i.provider}: it has a better picture` : `Switched to ${i.provider}: the other stream ${why || 'stopped'}`);
+        }
+      },
+      // ran dry: if the other provider is ready, move to it rather than wait for this one (once in a while, not back and forth)
+      onDry: () => { if (current === mine && sess && sess.standby && sess.standby.state === 'ready' && Date.now() - switchedAt > 30000) switchSource('stalls'); },
       onFatal: (err) => {
         if (current !== mine || $('#livePlayer').hidden) return;
         feed = null;
@@ -894,6 +942,7 @@ const Live = (() => {
     else if (e.key.toLowerCase() === 'm') $('#lpMute').click();
     else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); setVol((video.muted ? 0 : video.volume) + (e.key === 'ArrowRight' ? 0.05 : -0.05)); }   // the controls show while keys are pressed, slider included
     else if (e.key.toLowerCase() === 'r') refresh();
+    else if (e.key.toLowerCase() === 'b' && !$('#lpSwap').hidden) switchSource('manual');
     else if (e.key.toLowerCase() === 'p') pip();
     else if (e.key === 'Escape' && !document.fullscreenElement) close();
   });

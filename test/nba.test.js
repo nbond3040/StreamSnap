@@ -39,10 +39,11 @@ const game = nba.normalize(ev('401', '2026-10-22T23:30Z', 'pre', 0, 0));
 const ch = (id, name) => ({ id, num: id, name, logo: '' });
 
 test('the highest-quality channel carrying the game ranks first', () => {
-  const list = [ch(1, 'US| ESPN HD'), ch(2, 'US| ESPN FHD'), ch(3, 'US| ESPN 4K'), ch(4, 'US| ESPN SD'), ch(5, 'US| ESPN2 FHD'), ch(6, 'US| CNN HD'), ch(7, 'ES| ESPN Deportes FHD'), ch(8, 'US| TNT HD')];
+  const list = [ch(1, 'US| ESPN HD'), ch(2, 'US| ESPN FHD'), ch(3, 'US| ESPN 4K'), ch(4, 'US| ESPN SD'), ch(5, 'US| ESPN2 FHD'), ch(9, 'US| ESPN 2 FHD'), ch(6, 'US| CNN HD'), ch(7, 'ES| ESPN Deportes FHD'), ch(8, 'US| TNT HD')];
   const r = nba.matchChannels(game, list);
   assert.deepEqual(r.map((c) => c.id).slice(0, 4), [3, 2, 1, 4]);
   assert.ok(!r.some((c) => c.id === 5 || c.id === 6 || c.id === 8), 'ESPN2, CNN and TNT do not carry this game');
+  assert.ok(!r.some((c) => c.id === 9 && c.match >= 100), 'nor ESPN 2 written as two words');
   assert.equal(r[0].quality, '4K');
   assert.match(r[0].why, /ESPN/);
 });

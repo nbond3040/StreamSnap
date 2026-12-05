@@ -21,7 +21,7 @@ const cq = require('./chanquality');
 const nfkc = (s) => String(s || '').normalize('NFKC').replace(/ɪ/g, 'i').replace(/ʏ/g, 'y').replace(/ɴ/g, 'n').replace(/ʀ/g, 'r');
 function normalize(name) {
   let s = nfkc(name).toUpperCase();
-  s = s.replace(/^\s*[A-Z0-9+]{1,6}\s*\|\s*/, '');               // "US| ", "TV| ", "PRIME| "
+  s = s.replace(/^\s*[A-Z0-9+]{1,6}\s*[|:]\s*/, '');            // "US| ", "TV| ", "PRIME| ", and "US: " (another provider's style)
   s = s.replace(/\((?:BK|BACKUP|B|EVENT ONLY|ALT)\)/g, ' ');
   s = s.replace(/\b(?:UHD|FHD|HD|SD|4K|8K|RAW|\d+\s?FPS|HEVC|H265|EAST|VIP|1080P|720P|MULTI|BACKUP)\b/g, ' ');
   s = s.replace(/[^A-Z0-9&+ ]/g, ' ').replace(/\s+/g, ' ').trim();

@@ -156,6 +156,14 @@ function summarize(events, sinceMs) {
     const peak = (k) => Math.max(...cpu.map((e) => e[k] || 0)), avg = (k) => Math.round(cpu.reduce((n, e) => n + (e[k] || 0), 0) / cpu.length);
     findings.push(`Processor use by StreamSnap (% of one core; ${cpu[cpu.length - 1].cores || '?'} cores): window avg ${avg('window')} / peak ${peak('window')}, graphics avg ${avg('gpu')} / peak ${peak('gpu')}, app avg ${avg('app')} / peak ${peak('app')}, converters avg ${avg('ffmpeg')} / peak ${peak('ffmpeg')}.`);
   }
+  // two providers: how often the stand-by was there, how often playback moved to it and why, and how the joins lined up
+  const sess = ev.filter((e) => e.type === 'live.session'), sw = ev.filter((e) => e.type === 'live.switch'), joins = ev.filter((e) => e.type === 'live.join');
+  if (sess.some((e) => e.providers > 1) || sw.length) {
+    const sb = ev.filter((e) => e.type === 'live.standby'), why = {};
+    for (const e of sw) why[e.reason] = (why[e.reason] || 0) + 1;
+    const how = {}; for (const e of joins) how[e.how] = (how[e.how] || 0) + 1;
+    findings.push(`Live TV with two providers: ${sess.length} channel(s) played; a backup came up ${sb.filter((e) => e.ok).length} time(s) (${sb.filter((e) => !e.ok).length} failed); moved to the backup ${sw.length} time(s)${sw.length ? ` (${Object.entries(why).map(([k, v]) => `${k} ${v}`).join(', ')})` : ''}; streams joined ${Object.entries(how).map(([k, v]) => `by ${k} ${v}`).join(', ') || 'never'}.`);
+  }
   // live: 60 fps channels this computer couldn't show without dropping frames
   const cut = ev.filter((e) => e.type === 'live.fps30');
   if (cut.length) findings.push(`Live TV switched 60 fps channels to 30 fps after dropped frames (${cut.length} time(s)).`);

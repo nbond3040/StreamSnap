@@ -19,7 +19,16 @@ const mockStart = (h) => Math.round((Date.now() + h * 3600000) / 900000) * 90000
 const etParts = (ms) => Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(ms).map((p) => [p.type, p.value]));
 const etParen = (ms) => { const p = etParts(ms); return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:00`; };
 const etClock = (ms) => { const p = etParts(ms); const h = +p.hour; return `${h % 12 || 12}:${p.minute}${h < 12 ? 'am' : 'pm'}`; };
+// MOCK_PROVIDER=2: a second provider with the same networks and games under its own names and ids (a two-provider setup)
+const PROV2 = process.env.MOCK_PROVIDER === '2';
+function lineupStreams2() {
+  const nbaToday = (() => { const d = new Date(); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) + 23.5 * 3600000; })();
+  const rows = [['1', 'US: CNN HD'], ['1', 'US: HGTV'], ['2', 'US: ESPN FHD'], ['2', 'US: FS1'], ['5', '24/7 SITCOM CLASSICS'],
+    ['6', `US (NBA 05) | Lakers vs Celtics (${etParen(nbaToday)})`], ['7', `US (Peacock 107) | Fairfield vs. Lehigh (${etParen(mockStart(-0.5))})`]];
+  return rows.map(([cat, name], i) => ({ num: i + 1, name, stream_id: 700 + i, stream_icon: '', category_id: cat }));
+}
 function lineupStreams() {
+  if (PROV2) return lineupStreams2();
   const nbaToday = (() => { const d = new Date(); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) + 23.5 * 3600000; })();   // the mock NBA scoreboard's first game
   const rows = [
     ['1', 'US| CNN ᴴᴰ'], ['1', 'US| CNN SD'], ['1', 'US| HGTV HD'], ['1', 'US| FOOD NETWORK'], ['1', 'US| COMEDY CENTRAL HD'], ['1', 'US| CBS PHILADELPHIA'],
@@ -147,7 +156,7 @@ http.createServer((req, res) => {
   if (u.pathname === '/player_api.php') {
     const q = u.searchParams, act = q.get('action');
     if (q.get('username') !== 'u' || q.get('password') !== 'p') return json({ user_info: { auth: 0 } });
-    if (!act) return json({ user_info: { auth: 1, status: 'Active', exp_date: String(Math.floor(Date.now() / 1000) + 86400 * 30), max_connections: '2' } });
+    if (!act) return json({ user_info: { auth: 1, status: 'Active', exp_date: String(Math.floor(Date.now() / 1000) + 86400 * 30), max_connections: process.env.MOCK_MAXCONN || '2' } });
     if (BIG && act === 'get_live_categories') return json(Array.from({ length: BIGCATS }, (_, i) => ({ category_id: String(i + 1), category_name: `${['US', 'UK', 'CA', 'DE', 'FR', 'ES'][i % 6]}| CATEGORY NUMBER ${i + 1}` })));
     if (BIG && act === 'get_live_streams') return json(Array.from({ length: BIG }, (_, i) => ({ num: i + 1, name: `${['US', 'UK', 'CA', 'DE', 'FR', 'ES'][i % 6]}| CHANNEL NAME ${i + 1} HD`, stream_id: 100000 + i, stream_icon: `http://logos.example.com/images/channels/logo_${i + 1}.png`, category_id: String((i % BIGCATS) + 1) })));
     if (LINEUP && act === 'get_live_categories') return json(LINEUP_CATS);
@@ -264,9 +273,12 @@ http.createServer((req, res) => {
     }
     if ((m = /^\/hlsr\/(\d+)\/(tok\d+)\/index\.m3u8$/.exec(u.pathname))) {
       const files = fs.readdirSync(hdir).filter((f) => f.endsWith('.ts')).sort();
-      flaky.hlsStart = flaky.hlsStart || {}; flaky.hlsStart[m[1]] = flaky.hlsStart[m[1]] || Date.now();
+      // MOCK_HLS_T0 (ms): every channel's live window runs from that moment (two mock providers given the same one stay in step)
+      flaky.hlsStart = flaky.hlsStart || {}; flaky.hlsStart[m[1]] = flaky.hlsStart[m[1]] || Number(process.env.MOCK_HLS_T0) || Date.now();
       const SEG = Number(process.env.MOCK_HLS_SEG || 2);   // the length the segments were cut to (real providers: often ~10 s)
-      const now = Math.floor((Date.now() - flaky.hlsStart[m[1]]) / (SEG * 1000)) + Math.ceil(12 / SEG);   // the newest segment; ~12 s of backlog
+      // MOCK_HLS_DIE (s): from then on the playlist stops getting new segments (a provider that stopped sending the channel)
+      const die = Number(process.env.MOCK_HLS_DIE) ? flaky.hlsStart[m[1]] + Number(process.env.MOCK_HLS_DIE) * 1000 : Infinity;
+      const now = Math.floor((Math.min(Date.now(), die) - flaky.hlsStart[m[1]]) / (SEG * 1000)) + Math.ceil(12 / SEG);   // the newest segment; ~12 s of backlog
       const first = Math.max(0, now - Math.ceil(Number(process.env.MOCK_HLS_BACK ?? 16) / SEG));   // MOCK_HLS_BACK=0: a playlist listing only the newest segment
       const segs = []; for (let q = first; q <= now && q < files.length; q++) segs.push(`#EXTINF:${SEG}.0101,\nseg/${q}.ts`);   // fractional, like real providers
       res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' });

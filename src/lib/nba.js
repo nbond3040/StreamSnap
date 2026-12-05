@@ -200,6 +200,8 @@ function hasNetwork(w, n) {
   for (let i = 0; i + n.length <= w.length; i++) {
     if (!n.every((x, j) => w[i + j] === x)) continue;
     if (n.length === 1 && n[0] === 'nbc' && /^(sports|sport|sn|news)$/.test(w[i + 1] || '')) continue;
+    // "ESPN 2", "ESPN U", "ESPN News": sister networks written as two words (seen at a second provider) are not ESPN
+    if (n[n.length - 1] === 'espn' && /^(2|u|news|classic|plus)$/.test(w[i + n.length] || '')) continue;
     return true;
   }
   return false;
