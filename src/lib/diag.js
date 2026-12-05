@@ -150,6 +150,12 @@ function summarize(events, sinceMs) {
     const n = (f) => auto.filter(f).length;
     findings.push(`Downloaded captions were checked against the video ${auto.length} time(s): ${n((e) => e.how === 'track' && !e.already)} lined up using the file’s own subtitles, ${n((e) => e.how === 'length')} by the video’s length, ${n((e) => e.already)} already in time, ${n((e) => e.how === 'none')} couldn’t be checked${n((e) => e.how === 'none' && e.ref === 'none') ? ` (${n((e) => e.how === 'none' && e.ref === 'none')} had no subtitles in the file to compare with)` : ''}.`);
   }
+  // who was using the processor: the window, its graphics process, the server, the converters (each as % of one core)
+  const cpu = ev.filter((e) => e.type === 'appcpu');
+  if (cpu.length) {
+    const peak = (k) => Math.max(...cpu.map((e) => e[k] || 0)), avg = (k) => Math.round(cpu.reduce((n, e) => n + (e[k] || 0), 0) / cpu.length);
+    findings.push(`Processor use by StreamSnap (% of one core; ${cpu[cpu.length - 1].cores || '?'} cores): window avg ${avg('window')} / peak ${peak('window')}, graphics avg ${avg('gpu')} / peak ${peak('gpu')}, app avg ${avg('app')} / peak ${peak('app')}, converters avg ${avg('ffmpeg')} / peak ${peak('ffmpeg')}.`);
+  }
   // live: 60 fps channels this computer couldn't show without dropping frames
   const cut = ev.filter((e) => e.type === 'live.fps30');
   if (cut.length) findings.push(`Live TV switched 60 fps channels to 30 fps after dropped frames (${cut.length} time(s)).`);

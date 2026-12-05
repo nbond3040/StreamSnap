@@ -162,3 +162,12 @@ test('live: a 60 fps channel is converted to 30 when asked, a 30 fps one still c
   assert.match(flat(ffmpegArgs('pipe:0', { video: 'h264', audio: 'aac', height: 1080, fps: 30 }, 0, 1080, 'cpu', 30)), /-c:v copy/);
   assert.match(flat(ffmpegArgs('pipe:0', { video: 'h264', audio: 'aac', height: 1080, fps: 60 })), /-c:v copy/);
 });
+
+test('live: a conversion keeps to a few threads (segments arrive in bursts)', () => {
+  const { ffmpegArgs } = require('../src/lib/live');
+  const a = ffmpegArgs('pipe:0', { video: 'h264', audio: 'aac', height: 1080, fps: 60 }, 0, 1080, 'cpu', 30);
+  const t = a.indexOf('-threads');
+  assert.ok(t > 0 && t < a.indexOf('-i') && +a[t + 1] >= 2 && +a[t + 1] <= 4, 'decoder threads capped');
+  assert.ok(a.lastIndexOf('-threads') > a.indexOf('libx264'), 'encoder threads capped');
+  assert.ok(!ffmpegArgs('pipe:0', { video: 'h264', audio: 'aac', height: 1080, fps: 30 }, 0, 1080, 'cpu', 30).includes('-threads'), 'a copied channel untouched');
+});

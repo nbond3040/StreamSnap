@@ -40,5 +40,8 @@ test('live conversion: waiting on ffmpeg means this computer is the bottleneck, 
   e.blockSamples = [[Date.now() - 6000, 0]]; e.blockedMs = 200;    // ffmpeg keeps up, the input is just slow
   assert.equal(health.verdict(e), 'provider');
   e.speedNow = 1.0; assert.equal(health.verdict(e), 'ok');
+  // a segment handed over in one go: waited on, but converted at 2.6x real time: not this computer's fault
+  e.blockSamples = [[Date.now() - 6000, 0]]; e.blockedMs = 4500; e.speedNow = 2.6;
+  assert.equal(health.verdict(e), 'ok');
   health.untrack(e);
 });

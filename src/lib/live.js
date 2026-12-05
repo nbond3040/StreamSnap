@@ -23,6 +23,8 @@ const probeBuffer = (buf) => chanquality.analyze(buf);
 /** Whether the picture can go through untouched: a codec the browser plays, and no lower frame rate asked for. */
 const copiesVideo = (info, maxFps = 0) => COPYABLE.has(info.video) && !(maxFps && info.fps > maxFps + 1);
 
+const LIVE_THREADS = Math.max(2, Math.min(4, Math.floor(require('os').cpus().length / 4)));
+
 function ffmpegArgs(url, info, delayMs = 0, maxH = 1080, encoder = 'cpu', maxFps = 0) {
   // Re-encoding is a live job, so it must run faster than real time or the picture falls behind the sound:
   // cap at 1080p and use the lightest preset for 4K/8K sources.
@@ -30,20 +32,25 @@ function ffmpegArgs(url, info, delayMs = 0, maxH = 1080, encoder = 'cpu', maxFps
   // maxFps: 50/60 frames a second halved, for a computer that drops frames showing them (an even 30 looks smoother than 60 with gaps)
   const filters = [...(info.interlaced || !info.video ? ['yadif=0:-1:1'] : []), ...(info.height > maxH || !info.height ? [`scale=-2:'min(${maxH},ih)'`] : []),
     ...(maxFps && info.fps > maxFps + 1 ? [`fps=${info.fps >= 55 ? maxFps : Math.round(info.fps / 2)}`] : [])];
-  const video = copiesVideo(info, maxFps)
+  const copy = copiesVideo(info, maxFps);
+  const video = copy
     ? ['-c:v', 'copy']
     : encoder === 'nvenc' ? ['-vf', [...filters, 'format=yuv420p'].join(','), ...gpuenc.nvencArgs(maxH)]
-    : ['-c:v', 'libx264', '-preset', big ? 'ultrafast' : 'veryfast', '-tune', 'zerolatency', '-crf', '23', '-pix_fmt', 'yuv420p', ...(filters.length ? ['-vf', filters.join(',')] : [])];
+    : ['-c:v', 'libx264', '-preset', big ? 'ultrafast' : 'veryfast', '-tune', 'zerolatency', '-crf', '23', '-pix_fmt', 'yuv420p', '-threads', String(LIVE_THREADS), ...(filters.length ? ['-vf', filters.join(',')] : [])];
+  // A converted channel only has to keep up with real time, but a segmented one arrives a whole segment (10-12 s) at a time, and
+  // ffmpeg went through each at full speed on every core: the processor jumped to 100% every few seconds. Decode on the graphics
+  // card when converting there, and keep the processor's share to a few threads either way.
+  const dec = copy ? [] : [...(encoder === 'nvenc' ? gpuenc.decodeArgs() : []), '-threads', String(LIVE_THREADS)];
   // keep the sound locked to the stream's timestamps (fills gaps, trims overlaps), then apply the user's offset
   const d = Math.max(-5000, Math.min(5000, Math.round(delayMs) || 0));
   const afilters = ['aresample=async=1000:first_pts=0', ...(d > 0 ? [`adelay=${d}:all=1`] : d < 0 ? [`atrim=start=${(-d / 1000).toFixed(3)}`, 'asetpts=PTS-STARTPTS'] : [])];
   const audio = info.audio === 'opus' && !d ? ['-c:a', 'copy'] : ['-c:a', 'libopus', '-b:a', '128k', '-ac', '2', '-strict', '-2', '-af', afilters.join(',')];
   const input = /^https?:/.test(url)
-    ? ['-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '4', '-rw_timeout', '15000000', '-user_agent', PROVIDER_UA, '-i', url]
+    ? ['-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '4', '-rw_timeout', '15000000', '-user_agent', PROVIDER_UA, ...dec, '-i', url]
     // the server feeds the stream in itself (url is 'pipe:0'). Up to 5 s / 5 MB to find each stream's set-up: a channel joined between
     // two keyframes has no picture parameters (SPS/PPS) or audio format yet, and with half a second ffmpeg gave up ("non-existing PPS",
     // "Error while filtering: Invalid argument") and the channel "didn't play". It stops looking as soon as it has them.
-    : ['-probesize', '5000000', '-analyzeduration', '5000000', '-f', 'mpegts', '-i', url];
+    : ['-probesize', '5000000', '-analyzeduration', '5000000', '-f', 'mpegts', ...dec, '-i', url];
   return ['-v', 'error', '-nostats', '-progress', 'pipe:2', '-fflags', '+genpts+discardcorrupt', ...input, '-map', '0:v:0?', '-map', '0:a:0?', '-sn', ...video, ...audio,
     '-avoid_negative_ts', 'make_zero', '-flush_packets', '1', '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-frag_duration', '1000000', 'pipe:1'];
 }

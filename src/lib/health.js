@@ -108,7 +108,9 @@ function verdict(e, cores = os.cpus().length, load = os.loadavg()[0]) {
   // computer: processor or graphics card, whichever does the work) is the bottleneck. Checked before anything CPU-based, since work
   // on the graphics card leaves the processor looking idle.
   if (e.kind === 'live' && e.mode !== 'copy' && Date.now() - e.startedAt > 12000) {
-    if (blockedFrac(e) > 0.5) return 'local';
+    // (a segmented channel hands ffmpeg a whole segment at once, so it's often waited on while still well ahead of real time:
+    // only blame this computer when it's also falling behind)
+    if (blockedFrac(e) > 0.5 && (e.speedNow == null || e.speedNow < 1)) return 'local';
     if (e.speedNow != null && e.speedNow < 0.95) return 'provider';
     return 'ok';
   }
@@ -135,8 +137,25 @@ function snapshot(key) {
 const active = () => streams.size;
 const activeKinds = () => [...streams.values()].map((e) => e.kind);
 /** One health line per running stream, for the diagnostics log. */
+let ticks = 0;
+/**
+ * The app's own processes (the window, its graphics process, the server), as % of one core like ffmpeg's figure: a stream's health
+ * line only covered ffmpeg, so a busy window never showed up in the diagnostics. Logged every 15 s while something plays, and
+ * whenever the total is high.
+ */
+function appCpu() {
+  if (!process.versions.electron) return null;
+  try {
+    const by = { window: 0, gpu: 0, app: 0, other: 0 };
+    for (const p of require('electron').app.getAppMetrics()) by[{ Tab: 'window', GPU: 'gpu', Browser: 'app' }[p.type] || 'other'] += (p.cpu && (p.cpu.percentCPUUsage ?? p.cpu.percentUsage)) || 0;
+    const ff = [...streams.values()].reduce((n, e) => n + (e.cpuPct || 0), 0);
+    return { window: Math.round(by.window), gpu: Math.round(by.gpu), app: Math.round(by.app), other: Math.round(by.other), ffmpeg: Math.round(ff), cores: os.cpus().length };
+  } catch { return null; }
+}
 function sample() {
   const load = Math.round(os.loadavg()[0] * 10) / 10;
+  const a = appCpu();
+  if (a) { const total = a.window + a.gpu + a.app + a.other + a.ffmpeg; if ((streams.size && ++ticks % 3 === 0) || total >= 200) diag.log('appcpu', { ...a, total, load }); }
   for (const e of streams.values()) {
     const k = inKbps(e);
     diag.log('health', { key: e.key, kind: e.kind, mode: e.mode, inKbps: k == null ? null : Math.round(k), needKbps: e.needKbps ? Math.round(e.needKbps) : null, speed: e.speed, speedNow: e.speedNow == null ? undefined : e.speedNow, blocked: e.blockSamples.length ? Math.round(blockedFrac(e) * 100) / 100 : undefined, cpuPct: e.cpuPct == null ? null : Math.round(e.cpuPct), load, verdict: verdict(e) });
