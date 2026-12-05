@@ -263,7 +263,7 @@ function leagueOfCategory(cat) {
 }
 const TAG_SPORT = { hoops: 'basketball', basketball: 'basketball', hockey: 'hockey', wrestling: 'wrestling', football: 'football', baseball: 'baseball', softball: 'softball',
   volleyball: 'volleyball', soccer: 'soccer', golf: 'golf', racing: 'racing', cricket: 'cricket', rugby: 'rugby', lacrosse: 'lacrosse', tennis: 'tennis', track: 'track', swimming: 'swimming' };
-const KNOWN_TAG = new RegExp(`^(?:${['ncaa football', 'beach volleyball', 'varsity', 'grappling', 'cheer', 'nhl', 'nba', 'nfl', 'mlb', 'laliga', 'spanish laliga', 'curling'].join('|')}|${Object.keys(TAG_SPORT).join('|')})$`);
+const KNOWN_TAG = new RegExp(`^(?:${['ncaa football', 'beach volleyball', 'varsity', 'grappling', 'cheer', 'nhl', 'nba', 'nfl', 'mlb', 'ufc', 'laliga', 'spanish laliga', 'curling'].join('|')}|${Object.keys(TAG_SPORT).join('|')})$`);
 function sportOf(title, tag, catLeague) {
   const t = String(title).toUpperCase();
   if (/\bUFC\b|BOXING|\bPFL\b|\bBKFC\b|POWER SLAP|\bBFL\b|FIGHT NIGHT|\bMMA\b|\bBELLATOR\b|\bKICKBOXING\b/.test(t)) return 'fights';
@@ -287,11 +287,15 @@ const HOURS = { nba: 2.6, wnba: 2.2, nfl: 3.4, ncaaf: 3.6, nhl: 2.7, mlb: 3.2, e
 const lengthOf = (sport) => (HOURS[sport] || 2.5) * 3600000;
 
 // ---------- feeds ----------
+// a commentary language or a multi-camera version of the same event ("UFC Fight Night English", "… en Español", "… Multiview"):
+// one event, its versions its feeds, English first
+const LANG_WORDS = ['english', 'en', 'em', 'espanol', 'spanish', 'portugues', 'portuguese', 'french', 'francais', 'multiview', 'ingles'];
+const OTHER_LANG = /\b(?:en Espa[nñ]ol|em Portugu[eê]s|Portuguese|Spanish|French|Fran[cç]ais|Multiview)\b/i;
 function feedScore(ch, catLeague, league) {
   const q = cq.get(ch.id);
   let s = q ? cq.points(q) : qualityOf(ch.name)[0];
   if (league && catLeague === league) s += 15;                               // the league's own package before a generic PPV slot
-  if (/\(ES\)|ESPA[NÑ]OL|DEPORTES|SPANISH|\bLATINO\b/i.test(ch.name)) s -= 30;
+  if (/\(ES\)|ESPA[NÑ]OL|DEPORTES|SPANISH|\bLATINO\b/i.test(ch.name) || OTHER_LANG.test(ch.name)) s -= 30;
   if (cq.failedRecently(ch.id)) s -= 100;
   return s;
 }
@@ -339,20 +343,21 @@ function collect(categories, channels, { hidden = [], all = false, offsets = {},
   }
   const out = [];
   for (const e of events) {
-    const lead = e.slots.find((s) => s.match) || e.slots.find((s) => s.timeKnown) || e.slots[0];
+    const english = e.slots.filter((s) => !OTHER_LANG.test(s.title));
+    const lead = e.slots.find((s) => s.match) || english.find((s) => s.timeKnown) || e.slots.find((s) => s.timeKnown) || english[0] || e.slots[0];
     const sport = lead.sport;
     const end = e.start != null ? e.start + lengthOf(sport) : null;
     if (end != null && end < now) continue;                          // over
     if (e.start != null && e.start > now + horizonMs) continue;      // days away
     const league = lead.match ? lead.match.league : '';
     const feeds = e.slots.map((s) => ({ id: s.ch.id, s: feedScore(s.ch, s.catLeague, league || sport) })).sort((a, b) => b.s - a.s).map((f) => f.id);
-    const title = lead.match ? lead.match.teams.map((t) => t.full).join(' vs ') : tidyTitle(lead.title);
+    const title = lead.match ? lead.match.teams.map((t) => t.full).join(' vs ') : tidyTitle(lead.title).replace(/[\s:,-]+English$/i, '');
     out.push({ id: `${e.key}@${e.start || 0}`, title, sport, sportLabel: SPORT_LABEL[sport] || sport, major: isMajor(sport, e.slots, title), start: e.start, end, timeKnown: e.start != null,
       espn: !!e.slots.find((s) => s.espn), feeds: [...new Set(feeds)], cats: [...new Set(e.slots.map((s) => s.cname))] });
   }
   return out.sort((a, b) => (a.start ?? now) - (b.start ?? now) || a.title.localeCompare(b.title));
 }
-const STOP = new Set(['the', 'and', 'vs', 'women', 'womens', 'men', 'mens', 'all', 'live', 'game', 'hoops', 'stream']);
+const STOP = new Set(['the', 'and', 'vs', 'women', 'womens', 'men', 'mens', 'all', 'live', 'game', 'hoops', 'stream', ...LANG_WORDS]);
 const SHOW = /PREVIEW|\bSHOW\b|PODCAST|PRESS CONFERENCE|POSTGAME|PREGAME|REPLAY|HIGHLIGHTS|MAGAZINE|RADIO|\bWRAP|PERFORMANCE VIEW|GAMEDAY|FANTASY|\bTALK\b|INSIDE THE/i;
 function isMajor(sport, slots, title) {
   if (SHOW.test(title)) return false;

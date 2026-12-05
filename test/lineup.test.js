@@ -170,3 +170,13 @@ test('teams: by city when the league is known', () => {
   assert.equal(events.teamsOf('Boston vs Detroit'), null);           // which sport? no telling
   assert.equal(events.teamsOf('New York vs Boston', 'nhl'), null);   // New York has two NHL teams
 });
+
+test('collect: an event\'s language versions are one event, English first', () => {
+  const cs = [{ id: '1', name: 'US| SERVICE PPV' }];
+  const ch = (id, name) => ({ id, num: id, cat: '1', name });
+  const out = events.collect(cs, [ch(1, 'UFC: Fight Night Alpha em Português @ Dec 3 7:00 PM :Service  07'), ch(2, 'UFC: Fight Night Alpha English @ Dec 3 7:00 PM :Service  06'),
+    ch(3, 'UFC: Fight Night Alpha en Español @ Dec 3 7:00 PM :Service  08')], { now: NOW, schedules: {} });
+  assert.equal(out.length, 1);
+  assert.equal(out[0].title, 'Fight Night Alpha');
+  assert.equal(out[0].feeds[0], 2);
+});

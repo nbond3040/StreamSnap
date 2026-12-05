@@ -131,7 +131,9 @@ async function open(url, { signal, backlog = 0, key = '', ua = '', giveUpMs = 20
 
   const it = segments();
   // `target`: the provider's segment length; the player keeps at least two of them ready (a new one only appears every `target` s)
-  return { target: first.target, read: () => it.next().then((r) => (r.done ? { done: true } : { done: false, value: r.value })), cancel: () => it.return().catch(() => {}) };
+  // `complete`: the playlist says it's finished (#EXT-X-ENDLIST) on the first look: a fixed clip, not a live channel. Event slots do
+  // this before the event: a few seconds of a "coming up" card, at a couple of hundred kbit/s, that ends and starts over.
+  return { target: first.target, complete: !!first.end, read: () => it.next().then((r) => (r.done ? { done: true } : { done: false, value: r.value })), cancel: () => it.return().catch(() => {}) };
 }
 
 module.exports = { open, parse };

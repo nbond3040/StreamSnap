@@ -34,6 +34,7 @@ const RING_MS = 45000, RING_MAX = 150e6;    // what each source keeps of what it
 const TAIL_MS = 25000, TAIL_MAX = 60e6;     // what a response remembers of what it sent (A's side of the join)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sessions = new Map();
+const PLACEHOLDER = 'This event isn’t on yet: the provider is showing a placeholder.';
 
 // ---------------------------------------------------------------------------------------------------------------------------
 /** One connection to a provider for one channel, read into a ring of what arrived lately. */
@@ -100,6 +101,8 @@ class Source {
           diag.log('hls.unavailable', { key, status: e.status || null, error: String(e.message || e).slice(0, 100) });
         }
       }
+      // a finished playlist is a placeholder clip, not the channel (it played, ended and was reconnected every 2 s, for good)
+      if (reader && reader.complete) { reader.cancel(); this.placeholder = true; diag.log('live.placeholder', { key, role: this.role, how: 'finished playlist' }); fail(504, PLACEHOLDER); return; }
       if (!reader) {
         this.via = 'ts'; this.target = 0;
         let resp;
@@ -130,6 +133,9 @@ class Source {
       if (this.closed) return;
       if (!got) { fail(504, live.reasonFrom('')); return; }
       if (this.via === 'hls') live.noteHlsEnd(key, Date.now() - tc);
+      // ended within seconds of connecting, again and again: a short clip on a loop (a placeholder), not a live channel
+      this.quickEnds = Date.now() - tc < 15000 ? (this.quickEnds || 0) + 1 : 0;
+      if (this.quickEnds >= 3) { this.placeholder = true; diag.log('live.placeholder', { key, role: this.role, how: 'keeps ending', times: this.quickEnds }); }
       this.state = 'ended'; this.dropConnection();
       diag.log('live.source.ended', { key, role: this.role, via: this.via, secs: Math.round((Date.now() - tc) / 1000) });
       this.wake();
@@ -201,7 +207,11 @@ class Session {
     // a later request: the player carrying on after a response ended (a switch, the provider dropping the connection, a hiccup)
     let src = this.active;
     if (!src.healthy() && src.state !== 'connecting') {
-      if (this.standby && this.standby.healthy()) this.promote('ended');
+      // a backup still connecting is worth a few seconds' wait when this one is only showing a placeholder
+      if (src.placeholder && this.standby && this.standby.state === 'connecting') { const t0 = Date.now(); while (this.standby && this.standby.state === 'connecting' && Date.now() - t0 < 8000) await this.standby.wait(1000); }
+      if (this.standby && this.standby.healthy()) this.promote(src.placeholder ? 'placeholder' : 'ended');
+      // only a placeholder here, and nothing else ready: say so (the player moves on to the game's next feed)
+      else if (src.placeholder) { diag.log('live.placeholder.giveup', { key: src.key }); return this.refuse(res, { code: 504, reason: PLACEHOLDER }); }
       else { diag.log('live.reopen', { key: src.key, was: src.state }); if (!(await src.open())) return this.refuse(res, src.error); }
       src = this.active;
     }

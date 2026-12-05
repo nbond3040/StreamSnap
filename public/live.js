@@ -531,7 +531,7 @@ const Live = (() => {
         if (i.switched || i.channel !== (sess && sess.channel)) { sess = null; setTimeout(pollSession, 1500); }   // what stood by has changed
         srcInfo = i; showSource(i);
         if (i.switched) {
-          const why = { silent: 'stopped sending', ended: 'dropped the channel', failed: 'dropped the channel', stalls: 'kept stalling', better: 'has a better picture' }[i.switched];
+          const why = { silent: 'stopped sending', ended: 'dropped the channel', failed: 'dropped the channel', stalls: 'kept stalling', better: 'has a better picture', placeholder: 'was only showing a placeholder' }[i.switched];
           toast(i.switched === 'manual' ? `Now on ${i.provider}` : i.switched === 'recording' ? `Moved to ${i.provider}: the other provider’s connection is needed for a recording` : i.switched === 'better' ? `Moved to ${i.provider}: it has a better picture` : `Switched to ${i.provider}: the other stream ${why || 'stopped'}`);
         }
       },
@@ -786,7 +786,10 @@ const Live = (() => {
     clearTimeout(startTimer);
     stopFeed(); video.removeAttribute('src'); video.load();
     if (!current) return;
-    if (autoRetries < 2) {
+    // a placeholder, or a feed that's off air, while the game has other feeds: try those first (trying this one again took ~10 s and
+    // failed the same way); a refusal (a provider still counting the last connection) is still tried again here
+    const moveOn = /placeholder|isn.t broadcasting|isn.t on yet/i.test(String(msg)) && gameList && gameList.some((c) => c.id !== current.id && !gameTried.has(c.id));
+    if (autoRetries < 2 && !moveOn && !/placeholder/i.test(String(msg))) {
       autoRetries++;
       Diag.log('live.autoretry', { key: `live:${current.id}`, attempt: autoRetries, reason: String(msg).slice(0, 100) });
       status('spin', `The channel didn’t start. Trying again (${autoRetries} of 2)…`);

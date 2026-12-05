@@ -280,6 +280,8 @@ http.createServer((req, res) => {
       const die = Number(process.env.MOCK_HLS_DIE) ? flaky.hlsStart[m[1]] + Number(process.env.MOCK_HLS_DIE) * 1000 : Infinity;
       const now = Math.floor((Math.min(Date.now(), die) - flaky.hlsStart[m[1]]) / (SEG * 1000)) + Math.ceil(12 / SEG);   // the newest segment; ~12 s of backlog
       const first = Math.max(0, now - Math.ceil(Number(process.env.MOCK_HLS_BACK ?? 16) / SEG));   // MOCK_HLS_BACK=0: a playlist listing only the newest segment
+      // MOCK_PLACEHOLDER=<ids>: those event slots aren't on yet: a finished one-segment playlist (a "coming up" card), like providers do
+      if ((process.env.MOCK_PLACEHOLDER || '').split(',').includes(m[1])) { res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' }); return res.end(`#EXTM3U\n#EXT-X-TARGETDURATION:${SEG + 1}\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:3.0,\nseg/0.ts\n#EXT-X-ENDLIST\n`); }
       const segs = []; for (let q = first; q <= now && q < files.length; q++) segs.push(`#EXTINF:${SEG}.0101,\nseg/${q}.ts`);   // fractional, like real providers
       res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' });
       return res.end(`#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:${SEG + 1}\n#EXT-X-MEDIA-SEQUENCE:${first}\n${segs.join('\n')}\n${now >= files.length - 1 ? '#EXT-X-ENDLIST\n' : ''}`);
