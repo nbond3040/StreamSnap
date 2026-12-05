@@ -232,7 +232,9 @@ const NBAView = (() => {
       const watch = (c) => () => { closeModal(); Live.watchChannel(pick(c), sameBroadcastFirst(c, info.streams.filter((x) => x.id !== c.id && !x.failed)).map(pick)); };
       const two = (info.providers || []).length > 1, provName = (c) => (two ? ((info.providers || []).find((p) => p.idx === (c.p || 0)) || {}).label : '');
       const rec = (c) => async () => {
-        try { await api('/dvr/record', { channelId: c.id, name: `${g.away.abbr} @ ${g.home.abbr}`, start: g.start, end: info.ends, padded: true }); toast('Recording scheduled — see Downloads'); }
+        // the game's other channels go along: when it starts, the recording takes one on the provider that isn't being watched
+        const alts = sameBroadcastFirst(c, info.streams.filter((x) => x.id !== c.id && !x.failed)).map((x) => x.id);
+        try { await api('/dvr/record', { channelId: c.id, name: `${g.away.abbr} @ ${g.home.abbr}`, start: g.start, end: info.ends, padded: true, alts }); toast('Recording scheduled — see Downloads'); }
         catch (e) { toast(e.message); }
       };
       const row = (c, primary) => h('div', { class: 'gm-ch' + (primary ? ' best' : '') },

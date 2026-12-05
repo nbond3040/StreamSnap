@@ -490,7 +490,8 @@ const Live = (() => {
     const standby = info.standby || (sess && sess.standby && sess.standby.state === 'ready' ? sess.standby.label : '');
     el.hidden = !(two || standby);
     const coming = !standby && sess && sess.standby ? sess.standby.label : '';
-    el.textContent = `${info.provider || provLabel(info.providerIdx || 0)}${standby ? ` · backup ready on ${standby}` : coming ? ` · connecting a backup on ${coming}…` : two ? ' · no backup' : ''}`;
+    const rec = !standby && !coming && sess && (sess.recording || []).length ? sess.recording.join(' and ') : '';
+    el.textContent = `${info.provider || provLabel(info.providerIdx || 0)}${standby ? ` · backup ready on ${standby}` : coming ? ` · connecting a backup on ${coming}…` : rec ? ` · no backup: ${rec} is recording` : two ? ' · no backup' : ''}`;
     el.classList.toggle('ready', !!standby);
     $('#lpSwap').hidden = !standby;
   }
@@ -531,7 +532,7 @@ const Live = (() => {
         srcInfo = i; showSource(i);
         if (i.switched) {
           const why = { silent: 'stopped sending', ended: 'dropped the channel', failed: 'dropped the channel', stalls: 'kept stalling', better: 'has a better picture' }[i.switched];
-          toast(i.switched === 'manual' ? `Now on ${i.provider}` : i.switched === 'better' ? `Moved to ${i.provider}: it has a better picture` : `Switched to ${i.provider}: the other stream ${why || 'stopped'}`);
+          toast(i.switched === 'manual' ? `Now on ${i.provider}` : i.switched === 'recording' ? `Moved to ${i.provider}: the other provider’s connection is needed for a recording` : i.switched === 'better' ? `Moved to ${i.provider}: it has a better picture` : `Switched to ${i.provider}: the other stream ${why || 'stopped'}`);
         }
       },
       // ran dry: if the other provider is ready, move to it rather than wait for this one (once in a while, not back and forth)
@@ -606,7 +607,7 @@ const Live = (() => {
   function warnIfRecording() {
     if (Date.now() - recWarned < 10 * 60 * 1000) return;
     api('/dvr/active').then((r) => {
-      if (!r.recording) return;
+      if (!r.recording || (r.providers > 1 && !r.clash)) return;   // two providers: the recording and this channel are kept apart
       recWarned = Date.now();
       Diag.log('live.whileRecording', { recordings: r.recording });
       toast(`A recording is running and uses its own connection to your provider${r.maxConnections === 1 ? ', and your plan allows only one' : ''}. Live TV may buffer until it ends.`);
@@ -742,7 +743,8 @@ const Live = (() => {
 
   // ---------- DVR ----------
   async function record(ch, body, label) {
-    try { await api('/dvr/record', { channelId: ch.id, name: label || disp(ch), ...body }); toast(body.start && body.start > Date.now() ? 'Scheduled — see Downloads' : 'Recording started — see Downloads'); }
+    // (with the other copies of the channel or game: the recording takes one on the provider that isn't being watched)
+    try { await api('/dvr/record', { channelId: ch.id, name: label || disp(ch), alts: altsOf(ch), ...body }); toast(body.start && body.start > Date.now() ? 'Scheduled — see Downloads' : 'Recording started — see Downloads'); }
     catch (e) { toast(e.message); }
   }
   function buildRecMenu() {

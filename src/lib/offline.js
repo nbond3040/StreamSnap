@@ -154,20 +154,23 @@ function pauseDownload(id) {
 function resumeDownload(id) { patch('downloads', id, { status: 'queued', error: '', waiting: false }); }
 
 // ---------- DVR ----------
-function schedule({ channelId, name, start, end, padded }) {
+/** @param alts  other copies of the same channel or game (another provider's), best first: when the recording starts it may use one
+ *  of them instead, so it never takes the connection the channel being watched is using (lib/livesession.js) */
+function schedule({ channelId, name, start, end, padded, alts = [] }) {
   const now = Date.now();
   if (padded) { start -= PAD_BEFORE; end += PAD_AFTER; }
   start = Math.max(start, now);
   if (!(end > start) || end - start > 12 * 3600 * 1000) throw Object.assign(new Error('That time range isn\'t valid (up to 12 hours).'), { status: 400 });
   const id = newId();
-  const rec = { id, channelId: String(channelId), title: name, start, end, status: start <= now + 1000 ? 'scheduled' : 'scheduled', bytes: 0, error: '', at: now, file: '' };
+  const rec = { id, channelId: String(channelId), title: name, start, end, status: start <= now + 1000 ? 'scheduled' : 'scheduled', bytes: 0, error: '', at: now, file: '',
+    alts: (Array.isArray(alts) ? alts : []).map(Number).filter((x) => Number.isInteger(x) && x > 0 && String(x) !== String(channelId)).slice(0, 12) };
   mutate((d) => { d.recordings.unshift(rec); });
   return publicJob(rec, 'rec');
 }
 
 async function recordOne(rec, liveUrl) {
   const ac = new AbortController();
-  active.set(rec.id, { abort: () => ac.abort(), kind: 'rec', channelId: rec.channelId });
+  active.set(rec.id, { abort: () => ac.abort(), kind: 'rec', channelId: rec.channelId });   // (the channel actually recorded: see tick)
   const file = path.join(sub('Recordings'), `${safeName(rec.title)} ${new Date(Date.now()).toISOString().slice(0, 16).replace(/[T:]/g, '-')} ${rec.id.slice(0, 4)}.ts`);
   patch('recordings', rec.id, { status: 'recording', file, error: '' });
   rec.file = file;
@@ -199,8 +202,10 @@ async function recordOne(rec, liveUrl) {
   }
 }
 
-/** Start whatever is due. Called every few seconds. */
-function tick({ liveUrlFor }) {
+/** Start whatever is due. Called every few seconds. `pick(rec)` -> { url, channelId } (which copy to record: the caller knows which
+ *  provider connections are free) or null; `liveUrlFor(channelId)` for just that channel. */
+const starting = new Set();
+function tick({ liveUrlFor, pick }) {
   const now = Date.now();
   if (!dirty && now < nextDue && ![...active.values()].some((a) => a.kind === 'rec')) return;
   dirty = false; nextDue = Infinity;
@@ -212,10 +217,14 @@ function tick({ liveUrlFor }) {
     if (r.status === 'recording' && !active.has(r.id)) patch('recordings', r.id, { status: 'done' });   // the app restarted mid-recording: keep what was saved
     if (r.status !== 'scheduled') continue;
     if (r.end <= now) { patch('recordings', r.id, { status: 'error', error: 'StreamSnap wasn\'t running at the scheduled time.' }); continue; }
-    if (r.start > now) continue;
-    const url = liveUrlFor(r.channelId);
-    if (!url) { patch('recordings', r.id, { status: 'error', error: 'Live TV isn\'t set up.' }); continue; }
-    recordOne(r, url);
+    if (r.start > now || starting.has(r.id) || active.has(r.id)) continue;
+    starting.add(r.id);
+    (async () => {
+      const c = pick ? await pick(r).catch(() => null) : (() => { const url = liveUrlFor(r.channelId); return url && { url, channelId: r.channelId }; })();
+      if (!c) { patch('recordings', r.id, { status: 'error', error: 'Live TV isn\'t set up.' }); return; }
+      if (String(c.channelId) !== String(r.channelId)) diag.log('recording.copy', { channel: r.channelId, using: c.channelId, why: c.why || '' });
+      recordOne({ ...r, channelId: String(c.channelId) }, c.url);
+    })().finally(() => starting.delete(r.id));
   }
 }
 

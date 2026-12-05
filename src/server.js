@@ -43,6 +43,25 @@ const prepared = new Map();   // ref -> promise of its preparation (POST /api/pr
 
 // ---- the best feed for a game: channels ranked by what they really send (see lib/chanquality.js) ----
 const rankByQuality = (cands) => nba.rankByQuality(cands, chanquality);
+/**
+ * Which copy a recording that's starting should use. Plans often allow one connection each, so: a copy on a provider with a
+ * connection free besides what's being watched (a standby there gives way); else move what's being watched to its copy on the other
+ * provider and record where it was; else record the channel asked for anyway (the stream being watched may then buffer).
+ */
+function recordingPicker(cfg) {
+  return async (rec) => {
+    const cands = [rec.channelId, ...(rec.alts || [])].map(Number).filter((id, i, a) => a.indexOf(id) === i && providers.forId(cfg, id));
+    if (!cands.length) return null;
+    const live = livesession.activeProviders();
+    const recs = [...offline.active.values()].filter((a) => a.kind === 'rec' && a.channelId != null).map((a) => providers.providerOf(a.channelId));
+    const room = async (p) => (await providers.maxConnections(cfg, p)) - recs.filter((x) => x === p).length - (live.has(p) ? 1 : 0);
+    const use = (id, why) => { const p = providers.providerOf(id); livesession.reserve(p); return { url: providers.liveUrl(cfg, id), channelId: id, why }; };
+    for (const id of cands) if ((await room(providers.providerOf(id))) >= 1) return use(id, live.size ? 'free provider' : '');
+    for (const id of cands) if (await livesession.moveOff(providers.providerOf(id))) return use(id, 'moved the stream being watched');
+    diag.log('recording.conflict', { channel: rec.channelId, copies: cands.length });
+    return use(cands[0], 'conflict');
+  };
+}
 const checkQueue = new Map();   // channel id -> url, checked one at a time
 const checkFailed = new Map();  // channel id -> when a check got nothing (off air): not retried for 10 minutes
 let checking = false;
@@ -1020,8 +1039,8 @@ function createServer(port) {
       const start = Number.isFinite(b.start) ? b.start : now;
       const end = Number.isFinite(b.end) ? b.end : start + (Number(b.minutes) || 60) * 60000;
       try {
-        const rec = offline.schedule({ channelId: b.channelId, name: String(b.name || 'Recording').slice(0, 120), start, end, padded: !!b.padded });
-        offline.tick({ liveUrlFor: (id) => providers.liveUrl(cfg, id) });   // starts right away when it's due now
+        const rec = offline.schedule({ channelId: b.channelId, name: String(b.name || 'Recording').slice(0, 120), start, end, padded: !!b.padded, alts: Array.isArray(b.alts) ? b.alts : [] });
+        offline.tick({ pick: recordingPicker(cfg) });   // starts right away when it's due now
         return { ...rec, status: rec.start <= Date.now() + 1000 ? 'recording' : rec.status };
       }
       catch (e) { throw new HttpError(e.status || 400, e.message); }
@@ -1067,7 +1086,9 @@ function createServer(port) {
     async 'GET /api/dvr/active'() {
       const cfg = config.loadConfig(), recs = [...offline.active.values()].filter((a) => a.kind === 'rec');
       const p0 = recs.length ? await providers.maxConnections(cfg, 0) : null;
-      return { recording: recs.length, maxConnections: p0, providers: providers.list(cfg).length };
+      // the same provider as what's being watched: that's when watching may buffer (with two providers it's kept apart where it can be)
+      const live = livesession.activeProviders(), clash = recs.some((a) => live.has(providers.providerOf(a.channelId)));
+      return { recording: recs.length, maxConnections: p0, providers: providers.list(cfg).length, clash };
     },
     async 'POST /api/dvr/stop'(req) { offline.stopRecording(String((await readBody(req)).id)); return { ok: true }; },
     async 'GET /api/library'() {
@@ -1201,7 +1222,7 @@ function createServer(port) {
   const timer = setInterval(() => {
     try {
       const cfg = config.loadConfig();
-      offline.tick({ liveUrlFor: (id) => providers.liveUrl(cfg, id) });
+      offline.tick({ pick: recordingPicker(cfg) });
       offline.pumpDownloads(resolveDirect, health.active() > 0);
     } catch { /* try again next tick */ }
   }, 4000);

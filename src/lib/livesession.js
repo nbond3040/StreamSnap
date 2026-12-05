@@ -178,7 +178,9 @@ class Session {
   }
   status() {
     const a = this.active, s = this.standby;
-    return { provider: a ? a.label : '', providerIdx: a ? a.p : 0, channel: a ? a.id : this.primary, via: a ? a.via : '',
+    const offline = require('./offline'), recs = new Set([...offline.active.values()].filter((x) => x.kind === 'rec' && x.channelId != null).map((x) => providers.providerOf(x.channelId)));
+    const recording = providers.list(this.cfg).filter((p) => recs.has(p.idx)).map((p) => p.label);
+    return { provider: a ? a.label : '', providerIdx: a ? a.p : 0, channel: a ? a.id : this.primary, via: a ? a.via : '', recording,
       standby: s ? { label: s.label, channel: s.id, state: s.healthy() ? 'ready' : s.state } : null, providers: providers.list(this.cfg).length };
   }
 
@@ -188,7 +190,9 @@ class Session {
     if (this.pipe) { this.pipe.kill(); this.pipe = null; }
     // first request: connect the channel the player picked
     if (!this.active) {
-      this.active = new Source(this.cfg, this.primary, { backlog: this.opts.backlog });
+      const start = await this.pickStart();
+      if (start !== this.primary) diag.log('live.avoid', { key: `live:${this.primary}`, using: `live:${start}`, why: 'recording' });
+      this.active = new Source(this.cfg, start, { backlog: this.opts.backlog });
       const ok = await this.active.open();
       if (this.closed) return res.destroy();
       if (!ok) return this.refuse(res, this.active.error);
@@ -257,7 +261,7 @@ class Session {
     const old = this.active, next = this.standby;
     this.active = next; this.active.role = 'active'; this.standby = null;
     if (keepOld && old.healthy()) { old.role = 'standby'; this.standby = old; }
-    else { old.close(); this.bad.set(old.id, Date.now()); }
+    else { old.close(); if (reason !== 'recording') this.bad.set(old.id, Date.now()); }   // (moved off for a recording: nothing wrong with it)
     this.standbyAt = Date.now();
     this.switchNote = { reason, from: old.label, to: next.label };
     diag.log('live.switch', { reason, from: `live:${old.id}`, to: `live:${next.id}`, fromProvider: old.p + 1, toProvider: next.p + 1, oldWas: old.state });
@@ -270,6 +274,19 @@ class Session {
     return true;
   }
 
+  /** Where to start: the channel asked for, unless a recording holds its provider's connections and another copy's provider has one. */
+  async pickStart() {
+    const busy = await this.recordingLoad();
+    const room = async (p) => (await providers.maxConnections(this.cfg, p)) - (busy.get(p) || 0) - providers.holding(p);
+    if ((await room(providers.providerOf(this.primary))) >= 1) return this.primary;
+    for (const id of this.alts) if (providers.forId(this.cfg, id) && (await room(providers.providerOf(id))) >= 1) return id;
+    return this.primary;
+  }
+  async recordingLoad() {
+    const offline = require('./offline'), m = new Map();
+    for (const a of offline.active.values()) if (a.kind === 'rec' && a.channelId != null) { const p = providers.providerOf(a.channelId); m.set(p, (m.get(p) || 0) + 1); }
+    return m;
+  }
   /** The best copy to keep ready: the player's alternatives in its order (then this channel again), on a provider with a
    *  connection to spare, the other provider first. */
   async pickStandby() {
@@ -278,8 +295,8 @@ class Session {
     const recs = [...offline.active.values()].filter((a) => a.kind === 'rec' && a.channelId != null).map((a) => providers.providerOf(a.channelId));
     const free = async (p) => (await providers.maxConnections(this.cfg, p)) - providers.holding(p) - recs.filter((x) => x === p).length;
     const configured = new Set(providers.list(this.cfg).map((p) => p.idx));
-    const cands = [...this.alts, this.primary].filter((id, i, a) => a.indexOf(id) === i && id !== this.active.id && configured.has(providers.providerOf(id))
-      && !(Date.now() - (this.bad.get(id) || 0) < 3 * 60000) && !chanquality.failedRecently(id));
+    const cands = [...this.alts, this.primary].filter((id, i, a) => a.indexOf(id) === i && id !== this.active.id && configured.has(providers.providerOf(id)) && providers.providerOf(id) !== this.avoid
+      && (this.avoid != null || (!(Date.now() - (this.bad.get(id) || 0) < 3 * 60000) && !chanquality.failedRecently(id))));   // (making room for a recording: a copy that failed a minute ago is still worth a try)
     const other = cands.filter((id) => providers.providerOf(id) !== this.active.p), same = cands.filter((id) => providers.providerOf(id) === this.active.p);
     for (const id of other) if ((await free(providers.providerOf(id))) >= 1) return id;
     if (same.length && (await free(this.active.p)) >= 1) return same[0];
@@ -439,4 +456,29 @@ async function serve(res, cfg, id, sid, opts) {
 const get = (sid) => sessions.get(sid) || null;
 function closeAll() { for (const s of [...sessions.values()]) s.close(); }
 
-module.exports = { serve, get, closeAll, Source, Session, _sessions: sessions };
+// ---- recordings: a provider's one connection goes to the recording, the playing stream keeps off it ----
+/** The providers the channel being watched is coming from (not its standby, which gives way). */
+const activeProviders = () => new Set([...sessions.values()].filter((s) => s.active && !s.active.closed).map((s) => s.active.p));
+/** A recording is about to use provider `p`: a standby there gives way (the session won't take one there while it records). */
+function reserve(p) {
+  for (const s of sessions.values()) if (s.standby && s.standby.p === p) { diag.log('live.standby.yield', { key: s.standby.key, provider: p + 1, for: 'recording' }); s.standby.close(); s.standby = null; s.standbyAt = Date.now(); }
+}
+/** A recording can only use provider `p`: move what's playing from there to its copy on the other provider (seamlessly, like any
+ *  switch), bringing that copy up first if it isn't standing by. True when nothing playing uses `p` any more. */
+async function moveOff(p) {
+  for (const s of [...sessions.values()]) {
+    if (!s.active || s.active.p !== p || s.closed) continue;
+    if (!(s.standby && s.standby.p !== p && s.standby.healthy())) {
+      if (s.standby) { s.standby.close(); s.standby = null; }
+      s.avoid = p; await s.startStandby(); s.avoid = null;
+      const t0 = Date.now();
+      while (s.standby && !s.standby.healthy() && Date.now() - t0 < 12000) await s.standby.wait(1000);
+    }
+    if (!(s.standby && s.standby.p !== p && s.standby.healthy() && s.switchTo('recording', false))) { diag.log('live.moveoff', { provider: p + 1, ok: false }); return false; }
+    diag.log('live.moveoff', { provider: p + 1, ok: true, to: s.active.p + 1 });
+    await sleep(1500);   // (providers count a closed connection for a moment)
+  }
+  return true;
+}
+
+module.exports = { serve, get, closeAll, activeProviders, reserve, moveOff, Source, Session, _sessions: sessions };
