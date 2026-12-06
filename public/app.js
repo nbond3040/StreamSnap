@@ -174,7 +174,8 @@ async function heroSlides(cont, movies) {
     els.forEach((e, n) => { e.classList.toggle('on', n === i); e.setAttribute('aria-hidden', n === i ? 'false' : 'true'); });
     [...dots.children].forEach((d, n) => d.classList.toggle('on', n === i));
   }
-  if (slides.length > 1) timer = setInterval(() => { if (!document.body.contains(box)) return clearInterval(timer); if (!hover && !document.hidden) go(i + 1); }, 9000);
+  // (not while a player covers it: each turn decodes a full-screen picture, and under a playing show that went on for an hour)
+  if (slides.length > 1) timer = setInterval(() => { if (!document.body.contains(box)) return clearInterval(timer); if (!hover && !document.hidden && !document.body.classList.contains('playing')) go(i + 1); }, 9000);
   return box;
 }
 
@@ -1053,6 +1054,18 @@ Promise.allSettled([api('/info'), api('/library'), api('/config')]).then(([info,
  * The app stopped while something was playing (a crash: closing the window on purpose clears this). After the window reloads
  * itself (?recovered=1, see desktop/main.cjs) playback carries straight on; after a fresh start the offer waits for a click.
  */
+// While a player covers the whole window, the page under it isn't drawn at all (body.playing; style.css). It kept rendering under the
+// opaque player: the home banner cross-faded full-screen artwork every 9 s for as long as a show played or sat paused, and the
+// window's image-decode memory ran out after 10-15 minutes: the window crashed (twice, the same spot: Chromium's image decode
+// cache, out of memory). Picture-in-picture hides the player, so the page shows and draws again then.
+(function watchPlayers() {
+  const players = ['player', 'livePlayer'].map((id) => document.getElementById(id)).filter(Boolean);
+  const sync = () => document.body.classList.toggle('playing', players.some((p) => !p.hidden));
+  const mo = new MutationObserver(sync);
+  for (const p of players) mo.observe(p, { attributes: true, attributeFilter: ['hidden'] });
+  sync();
+})();
+
 function offerRecovery() {
   const auto = /[?&]recovered=1/.test(location.search), memory = /[?&]recovered=memory/.test(location.search);
   if (auto || memory) history.replaceState(null, '', location.pathname + location.hash);

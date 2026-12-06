@@ -763,3 +763,8 @@ details.prov2 { border:1px solid var(--line); border-radius:12px; padding:8px 12
 details.prov2 > summary { cursor:pointer; font-weight:600; }
 details.prov2[open] > summary { margin-bottom:6px; }
 details.prov2 > .field, details.prov2 > .row2 { margin-top:12px; }
+
+/* A player covers the window: the page under it isn't drawn (app.js watchPlayers). Its size is remembered (contain-intrinsic-size
+   auto), so the page keeps its height and where it was scrolled to when the player closes. */
+#view, #top { contain-intrinsic-size:auto 1px auto 1px; }
+body.playing #view, body.playing #top { content-visibility:hidden; }
