@@ -1,0 +1,89 @@
+'use strict';
+/* What Live TV has learned from watching, kept between runs.
+
+   Providers   how often each one lets the viewer down: a connection that fails, goes silent, falls behind real time, or stalls the
+               picture until the player switches away, per hour watched. Recent hours count most (half weight after 3 days). Where
+               two copies of a channel or game are otherwise close, the provider that has been more dependable lately goes first
+               (penalty(), a few ranking points: never enough to put a 720p copy over a 1080p one).
+   Channels    real stalls while watching (1.5 s or more, not at the start and not after a seek). A channel that has stalled again
+               and again this week starts with a deeper cushion (cushion(): 10 or 20 s more behind live), which rides out the hiccups
+               it keeps having. It goes back to normal once a week passes without them. */
+const store = require('./jsonstore').createStore('live-history', { max: 3000, ttl: 14 * 86400000 });
+
+const HALF_LIFE = 3 * 86400000, DAY = 86400000, WEEK = 7 * DAY;
+const weight = (age) => Math.pow(0.5, age / HALF_LIFE);
+const pending = new Map();   // provider -> watched ms not yet saved (saved once a minute: not on every tick)
+let lastSave = 0;
+
+function provRec(p) { return store.get(`p:${p}`) || { days: [], incidents: [] }; }
+function saveProv(p, rec) {
+  const now = Date.now();
+  rec.days = rec.days.filter((d) => now - d.day < 14 * DAY).slice(-15);
+  rec.incidents = rec.incidents.filter((i) => now - i.t < 14 * DAY).slice(-300);
+  store.set(`p:${p}`, rec);
+}
+function flush() {
+  lastSave = Date.now();
+  for (const [p, ms] of pending) {
+    const rec = provRec(p), day = Math.floor(Date.now() / DAY) * DAY;
+    const d = rec.days.find((x) => x.day === day);
+    if (d) d.ms += ms; else rec.days.push({ day, ms });
+    saveProv(p, rec);
+  }
+  pending.clear();
+}
+
+/** `ms` more of watching provider `p` (provider index). */
+function watched(p, ms) {
+  pending.set(p, (pending.get(p) || 0) + ms);
+  if (Date.now() - lastSave > 60000) flush();
+}
+/** Provider `p` let the viewer down: kind is 'fail' | 'silent' | 'slow' | 'stalls'. */
+function incident(p, kind) {
+  if (pending.size) flush();
+  const rec = provRec(p);
+  rec.incidents.push({ t: Date.now(), kind });
+  saveProv(p, rec);
+}
+/** { hours, incidents, perHour } with recent ones weighted more. */
+function reliability(p) {
+  const now = Date.now(), rec = provRec(p);
+  const ms = rec.days.reduce((s, d) => s + d.ms * weight(now - d.day - DAY / 2), 0) + (pending.get(p) || 0);
+  const n = rec.incidents.reduce((s, i) => s + weight(now - i.t), 0);
+  const hours = ms / 3600000;
+  return { hours: Math.round(hours * 10) / 10, incidents: Math.round(n * 10) / 10, perHour: hours > 0 ? Math.round((n / hours) * 10) / 10 : null };
+}
+/** Ranking points to take off copies on provider `p`: 0 for the most dependable provider, up to 8 for one that has had clearly more
+ *  trouble per hour watched. Nothing until each has half an hour of watching behind it. */
+function penalty(p, all = [0, 1]) {
+  const mine = reliability(p);
+  if (mine.hours < 0.5) return 0;
+  const rates = all.map(reliability).filter((r) => r.hours >= 0.5).map((r) => r.perHour);
+  if (rates.length < 2) return 0;
+  return Math.max(0, Math.min(8, Math.round((mine.perHour - Math.min(...rates)) * 2)));
+}
+
+/** The penalty() of the provider channel `id` is on (worked out once a minute: rankings ask for thousands of channels). */
+let cached = { at: 0, by: new Map() };
+function penaltyFor(id) {
+  const p = require('./providers').providerOf(id);
+  if (Date.now() - cached.at > 60000) cached = { at: Date.now(), by: new Map() };
+  if (!cached.by.has(p)) cached.by.set(p, penalty(p));
+  return cached.by.get(p);
+}
+
+/** A real stall on channel `id`. */
+function stall(id) {
+  const k = `c:${Number(id)}`, now = Date.now();
+  const list = (store.get(k) || []).filter((t) => now - t < WEEK);
+  if (list.length && now - list[list.length - 1] < 20000) return;   // the same hiccup reported twice
+  list.push(now);
+  store.set(k, list.slice(-50));
+}
+/** Extra seconds of cushion for channel `id`: 0, 10 (stalled 3+ times this week) or 20 (6+). */
+function cushion(id) {
+  const now = Date.now(), n = (store.get(`c:${Number(id)}`) || []).filter((t) => now - t < WEEK).length;
+  return n >= 6 ? 20 : n >= 3 ? 10 : 0;
+}
+
+module.exports = { watched, incident, reliability, penalty, penaltyFor, stall, cushion, flush, _store: store, _reset() { pending.clear(); lastSave = 0; cached = { at: 0, by: new Map() }; } };

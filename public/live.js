@@ -491,7 +491,9 @@ const Live = (() => {
     el.hidden = !(two || standby);
     const coming = !standby && sess && sess.standby ? sess.standby.label : '';
     const rec = !standby && !coming && sess && (sess.recording || []).length ? sess.recording.join(' and ') : '';
-    el.textContent = `${info.provider || provLabel(info.providerIdx || 0)}${standby ? ` · backup ready on ${standby}` : coming ? ` · connecting a backup on ${coming}…` : rec ? ` · no backup: ${rec} is recording` : two ? ' · no backup' : ''}`;
+    // (the server compares the backup's sound with what's playing: a different broadcast means switching jumps a little in the game)
+    const differs = !!standby && sess && sess.standby && sess.standby.same === false;
+    el.textContent = `${info.provider || provLabel(info.providerIdx || 0)}${standby ? ` · backup ready on ${standby}${differs ? ' (a different broadcast)' : ''}` : coming ? ` · connecting a backup on ${coming}…` : rec ? ` · no backup: ${rec} is recording` : two ? ' · no backup' : ''}`;
     el.classList.toggle('ready', !!standby);
     $('#lpSwap').hidden = !standby;
   }
@@ -531,7 +533,7 @@ const Live = (() => {
         if (i.switched || i.channel !== (sess && sess.channel)) { sess = null; setTimeout(pollSession, 1500); }   // what stood by has changed
         srcInfo = i; showSource(i);
         if (i.switched) {
-          const why = { silent: 'stopped sending', ended: 'dropped the channel', failed: 'dropped the channel', stalls: 'kept stalling', better: 'has a better picture', placeholder: 'was only showing a placeholder' }[i.switched];
+          const why = { silent: 'stopped sending', ended: 'dropped the channel', failed: 'dropped the channel', stalls: 'kept stalling', better: 'has a better picture', placeholder: 'was only showing a placeholder', slow: 'was falling behind' }[i.switched];
           toast(i.switched === 'manual' ? `Now on ${i.provider}` : i.switched === 'recording' ? `Moved to ${i.provider}: the other provider’s connection is needed for a recording` : i.switched === 'better' ? `Moved to ${i.provider}: it has a better picture` : `Switched to ${i.provider}: the other stream ${why || 'stopped'}`);
         }
       },

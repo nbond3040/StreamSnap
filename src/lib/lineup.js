@@ -126,6 +126,7 @@ function copyScore(ch) {
   if (isBackup(ch.name)) s -= 25;
   if (/\b25\s?fps\b/i.test(nfkc(ch.name))) s -= 3;
   if (cq.failedRecently(ch.id)) s -= 100;
+  s -= require('./livehistory').penaltyFor(ch.id);   // a provider that has let the viewer down more lately
   return s;
 }
 

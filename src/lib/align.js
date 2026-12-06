@@ -121,4 +121,19 @@ async function joinPoint(aTail, bBuf, { lead = 1.5 } = {}) {
   return { pos, overlap: Math.round((endPts - t0) * 1000) / 1000, score: Math.round(hit.score * 100) / 100, aheadBy: Math.round(((eb.length - hit.lag - a.length) / RATE) * 10) / 10 };
 }
 
-module.exports = { joinPoint, match, envelope, envelopeOf, packets, RATE };
+/**
+ * Do A and B carry the same broadcast (checked in the background while both play, so a switch already knows)? Sound only, no
+ * packet list: cheaper than joinPoint. { same: true, score, aheadBy } (aheadBy: seconds B has past where A's tail ends; negative:
+ * B is behind), { same: false } when both have enough sound and nothing lines up, null when there's too little to tell.
+ */
+async function lineup(aTail, bBuf) {
+  const [ea, eb] = await Promise.all([envelope(aTail), envelope(bBuf)]);
+  if (!ea || !eb || ea.length < 12 * RATE || eb.length < 15 * RATE) return null;
+  // all of A's tail (up to 30 s), not just its last 20 s: a B running well behind A still overlaps it
+  const a = ea.length > 30 * RATE ? ea.subarray(ea.length - 30 * RATE) : ea;
+  const hit = match(a, eb);
+  if (!hit) return { same: false };
+  return { same: true, score: Math.round(hit.score * 100) / 100, aheadBy: Math.round(((eb.length - hit.lag - a.length) / RATE) * 10) / 10 };
+}
+
+module.exports = { joinPoint, lineup, match, envelope, envelopeOf, packets, RATE };

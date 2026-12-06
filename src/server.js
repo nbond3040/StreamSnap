@@ -15,6 +15,7 @@ const xtream = require('./lib/xtream');
 const providers = require('./lib/providers');
 const live = require('./lib/live');
 const livesession = require('./lib/livesession');
+const livehistory = require('./lib/livehistory');
 const qualitySweep = require('./lib/qualitysweep');
 const health = require('./lib/health');
 const probecache = require('./lib/probecache');
@@ -988,6 +989,8 @@ function createServer(port) {
         const f = {};
         for (const [k, v] of Object.entries(e)) if (k !== 'type' && k !== 't' && /^[a-zA-Z]\w{0,23}$/.test(k) && (typeof v === 'number' || typeof v === 'boolean' || (typeof v === 'string' && v.length <= 200) || v === null)) f[k] = v;
         if (e.type === 'stall' && Number.isFinite(f.start)) Object.assign(f, diag.context(typeof f.key === 'string' ? f.key : '', f.start, f.start + (f.ms || 0)));
+        // a real stall on a live channel (not the start, not after a seek): that channel starts with a deeper cushion next time
+        if (e.type === 'stall' && f.kind === 'live' && f.ms >= 1500 && !f.atStart && !f.afterSeek && /^live:\d+$/.test(f.key || '')) livehistory.stall(livesession.playing(Number(f.key.slice(5))));
         diag.log(e.type, { src: 'player', ...f });
       }
       return { ok: true };

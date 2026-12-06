@@ -198,6 +198,10 @@ function LiveFeed(video, o) {
     // After running dry, resume only with a segment more than one in hand. Resuming on the first one to arrive (8 s was the rule)
     // played it out before the next was published: a 3 s stall every 13 s, over and over, once a provider fell behind.
     if (seg > 0) REFILL_TO = Math.min(CUSHION, Math.max(REFILL_TO, Math.ceil(seg + 4)));
+    // a channel that has stalled again and again lately: the server starts it further back, and the player keeps that much more
+    const extra = Number(res.headers.get('x-cushion')) || 0;
+    const want = Math.min(40, Math.max(o.cushion || 8, seg > 0 ? Math.ceil(seg * 2 + 3) : 0) + extra);
+    if (extra && CUSHION < want) { dlog('live.cushion', { extra, from: CUSHION, to: want, why: 'stalls here lately' }); setCushion(want); holdMax = HOLD_MAX_MS; }
     return res.body.getReader();
   }
 

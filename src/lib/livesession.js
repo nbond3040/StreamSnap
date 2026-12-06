@@ -17,8 +17,15 @@
    the end of its buffer, and the picture carries straight on. With no clear match (a different broadcast of the game: the other
    team's feed, another commentary), it joins at the same moment by the clock instead.
 
-   Switching happens when the active source stops sending, ends and won't reconnect, when the viewer asks (the player's switch
-   button, or its own stall detection), or once, to move to a clearly better picture when the standby has one and lines up. */
+   Switching happens when the active source stops sending, ends and won't reconnect, falls behind real time (it still sends, but
+   slower than the broadcast plays: the player's cushion drains), when the viewer asks (the player's switch button, or its own stall
+   detection), or once, to move to a clearly better picture when the standby has one and lines up.
+
+   While both play, the standby is compared with what the viewer gets every 20-60 s (by sound, like a join): a standby carrying a
+   different broadcast (the other team's feed, another commentary) is swapped for another copy that carries the same one, where
+   there is one, and a switch to one known not to line up joins by the clock straight away instead of searching first.
+   A copy that let the viewer down is passed over for a while, how long depending on what happened: 20 s after a moment of silence
+   (often the whole broadcast, not the copy), 3 min after a failed connection, an hour for a placeholder. */
 const { spawn } = require('child_process');
 const live = require('./live');
 const hls = require('./hls');
@@ -28,6 +35,7 @@ const chanquality = require('./chanquality');
 const health = require('./health');
 const diag = require('./diag');
 const gpuenc = require('./gpu');
+const livehistory = require('./livehistory');
 const { PROVIDER_UA } = require('./xtream');
 
 // what each source keeps of what it received (the join is searched in this): 45 s, at most 150 MB. (Cut to 64 MB once while looking
@@ -37,18 +45,39 @@ const TAIL_MS = 25000, TAIL_MAX = 60e6;     // what a response remembers of what
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sessions = new Map();
 const PLACEHOLDER = 'This event isn’t on yet: the provider is showing a placeholder.';
+// how long a copy that let the viewer down is passed over, by what happened
+const SHUN_MS = { silent: 20000, ended: 20000, lost: 30000, stalls: 60000, slow: 60000, failed: 180000, placeholder: 3600000 };
+// falling behind real time: the provider still sends, but less broadcast than time passes (seconds lost over the last 2 minutes)
+const SLOW_LAG = 6, SLOW_FOR_MS = 20000;
 
 // ---------------------------------------------------------------------------------------------------------------------------
 /** One connection to a provider for one channel, read into a ring of what arrived lately. */
 class Source {
-  constructor(cfg, id, { backlog = 0, role = 'active' } = {}) {
+  constructor(cfg, id, { backlog = 0, extra = 0, role = 'active' } = {}) {
     this.cfg = cfg; this.id = Number(id); this.key = String(id); this.p = providers.providerOf(id);
     this.label = (providers.list(cfg).find((x) => x.idx === this.p) || {}).label || `Provider ${this.p + 1}`;
-    this.backlog = backlog; this.role = role;
+    this.backlog = backlog; this.extra = extra; this.role = role;
     this.ring = []; this.ringBytes = 0; this.n = 0;   // entries { n, t, buf, epoch }
     this.epoch = 0; this.state = 'idle'; this.lastData = 0; this.firstData = 0; this.via = ''; this.target = 0;
     this.waiters = []; this.ac = null; this.release = null; this.error = null; this.closed = false; this.since = Date.now();
+    this.media = null; this.lag = 0;
   }
+  /** A segment of `dur` seconds arrived (HLS). Keeps `lag`: how many seconds of broadcast the provider has fallen behind the clock
+   *  over the last 2 minutes (what the player's cushion has lost). Measured right after each arrival, against the best moment of
+   *  the last 2 minutes, so the sawtooth of whole segments and the burst of backlog at the start don't count. */
+  noteMedia(dur) {
+    const now = Date.now();
+    if (!this.media) this.media = { t0: now, sum: 0, marks: [], slowSince: 0 };
+    const m = this.media;
+    m.sum += dur;
+    const lead = m.sum - (now - m.t0) / 1000;
+    m.marks.push({ t: now, lead });
+    while (m.marks.length > 1 && now - m.marks[0].t > 120000) m.marks.shift();
+    this.lag = Math.round((Math.max(...m.marks.map((x) => x.lead)) - lead) * 10) / 10;
+    if (this.lag >= 4) m.slowSince = m.slowSince || now; else if (this.lag < 2) m.slowSince = 0;
+  }
+  /** Falling behind real time for a while now (not a single late segment). */
+  slow() { return this.state === 'live' && !!this.media && this.lag >= SLOW_LAG && !!this.media.slowSince && Date.now() - this.media.slowSince >= SLOW_FOR_MS; }
   get base() { return this.ring.length ? this.ring[0].n : this.n; }
   wake() { const w = this.waiters; this.waiters = []; w.forEach((f) => f()); }
   wait(ms = 1000) { return new Promise((r) => { this.waiters.push(r); setTimeout(r, ms); }); }
@@ -78,7 +107,7 @@ class Source {
    *  flows (true) or it failed to start (false, with this.error = { code, reason }). */
   open() {
     if (this.closed) return Promise.resolve(false);
-    this.epoch++; this.state = 'connecting'; this.error = null;
+    this.epoch++; this.state = 'connecting'; this.error = null; this.media = null; this.lag = 0;
     const ac = this.ac = new AbortController();
     if (!this.release) this.release = providers.hold(this.p);
     chanquality.cancelChecks();
@@ -89,14 +118,14 @@ class Source {
       this.state = 'failed'; this.error = { code, reason };
       if (!this.firstData) chanquality.failed(this.id, reason);
       diag.log('live.fail', { key, code, reason: String(reason || '').slice(0, 160), role: this.role, provider: this.p + 1 });
-      if (this.role === 'active') live.failures.set(this.id, { reason, at: Date.now() });
+      if (this.role === 'active') { live.failures.set(this.id, { reason, at: Date.now() }); if (code !== 504 || this.firstData) livehistory.incident(this.p, 'fail'); }
       ac.abort(); this.dropConnection(); resolveReady(false); this.wake();
     };
     (async () => {
       let reader = null, silent = false;
       const hlsUrl = this.cfg.liveFormat === 'ts' ? '' : providers.liveUrl(this.cfg, this.id, 'm3u8');
       if (hlsUrl && live.hlsWorth(key)) {
-        try { reader = await hls.open(hlsUrl, { signal: ac.signal, backlog: this.backlog, key, ua: PROVIDER_UA }); this.via = 'hls'; this.target = reader.target || 0; diag.log('live.connect', { key, ms: Date.now() - tc, via: 'hls', role: this.role }); }
+        try { reader = await hls.open(hlsUrl, { signal: ac.signal, backlog: this.backlog, extra: this.extra, key, ua: PROVIDER_UA, onSegment: (d) => { if (!this.closed) this.noteMedia(d); } }); this.via = 'hls'; this.target = reader.target || 0; diag.log('live.connect', { key, ms: Date.now() - tc, via: 'hls', role: this.role }); }
         catch (e) {
           if (this.closed || ac.signal.aborted) return;
           live.hlsState.bad.set(key, Date.now()); if (!live.hlsState.worked) live.hlsState.failedChannels++;
@@ -171,11 +200,29 @@ class Source {
 class Session {
   constructor(sid, cfg, id, { alts = [], backlog = 0, delayMs = 0, maxH = 1080, maxFps = 0 } = {}) {
     this.sid = sid; this.cfg = cfg; this.primary = Number(id); this.alts = alts.filter((x) => x !== this.primary);
+    // a channel that has stalled again and again this week starts further behind live (lib/livehistory.js)
+    this.extra = livehistory.cushion(this.primary);
     this.opts = { backlog, delayMs, maxH, maxFps };
     this.active = null; this.standby = null; this.pipe = null; this.lastPipe = null; this.switchNote = null;
-    this.bad = new Map();            // channel id -> when it failed as a standby here (not tried again for a while)
+    this.bad = new Map();            // channel id -> until when it's passed over here (SHUN_MS)
+    // which copies carry the broadcast being watched (compared by sound while both play): channel id -> group (true: the one the
+    // viewer started on). `lines` keeps the latest check per standby: { vs, at, same, delta } (delta: how much later the standby
+    // receives the same moment, ms, used to join by the clock more precisely when the sound can't be matched at the switch)
+    this.group = new Map([[this.primary, true]]); this.lines = new Map(); this.differs = new Map(); this.lining = false;
+    this.slowAt = 0; this.rotatedAt = 0;
     this.upgraded = false; this.detachedAt = 0; this.closed = false; this.standbyAt = 0;
     this.timer = setInterval(() => this.tick().catch(() => {}), 1000);
+  }
+  shun(id, why) { if (SHUN_MS[why]) this.bad.set(id, Math.max(this.bad.get(id) || 0, Date.now() + SHUN_MS[why])); }
+  shunned(id) { return (this.bad.get(id) || 0) > Date.now(); }
+  /** Does channel `id` carry the same broadcast as what's playing? true / false / null (not known). */
+  sameAsActive(id) { return this.active ? this.sameAs(id, this.active.id) : null; }
+  sameAs(x, y) { return this.group.has(x) && this.group.has(y) ? this.group.get(x) === this.group.get(y) : null; }
+  /** Record that x and y carry the same broadcast (or not). */
+  lineUp(x, y, same) {
+    if (this.group.has(y)) this.group.set(x, same ? this.group.get(y) : !this.group.get(y));
+    else if (this.group.has(x)) this.group.set(y, same ? this.group.get(x) : !this.group.get(x));
+    else { this.group.set(y, true); this.group.set(x, same); }
   }
   close() {
     if (this.closed) return;
@@ -189,7 +236,8 @@ class Session {
     const offline = require('./offline'), recs = new Set([...offline.active.values()].filter((x) => x.kind === 'rec' && x.channelId != null).map((x) => providers.providerOf(x.channelId)));
     const recording = providers.list(this.cfg).filter((p) => recs.has(p.idx)).map((p) => p.label);
     return { provider: a ? a.label : '', providerIdx: a ? a.p : 0, channel: a ? a.id : this.primary, via: a ? a.via : '', recording,
-      standby: s ? { label: s.label, channel: s.id, state: s.healthy() ? 'ready' : s.state } : null, providers: providers.list(this.cfg).length };
+      standby: s ? { label: s.label, channel: s.id, state: s.healthy() ? 'ready' : s.state, same: this.sameAsActive(s.id) } : null, providers: providers.list(this.cfg).length,
+      lag: a ? a.lag : 0, cushion: this.extra };
   }
 
   /** The player asks for (more of) this tune's stream. */
@@ -200,7 +248,7 @@ class Session {
     if (!this.active) {
       const start = await this.pickStart();
       if (start !== this.primary) diag.log('live.avoid', { key: `live:${this.primary}`, using: `live:${start}`, why: 'recording' });
-      this.active = new Source(this.cfg, start, { backlog: this.opts.backlog });
+      this.active = new Source(this.cfg, start, { backlog: this.opts.backlog, extra: this.extra });
       const ok = await this.active.open();
       if (this.closed) return res.destroy();
       if (!ok) return this.refuse(res, this.active.error);
@@ -234,13 +282,16 @@ class Session {
     if (!tail || tail.length < 200_000) return { n: src.epochBytes().first, off: 0, overlap: 0, how: 'start' };
     const t0 = Date.now();
     let alignMs = 0, tries = 0;
-    for (; tries < 6 && !this.closed; tries++) {
+    // known to carry a different broadcast: searching would only cost seconds of the player's cushion (7.7 s once)
+    const known = prev.src !== src ? this.sameAs(src.id, prev.src.id) : null;
+    for (; tries < 6 && !this.closed && known !== false; tries++) {
       const { first, buf } = src.epochBytes();
       const ta = Date.now();
       const j = buf.length > 400_000 ? await align.joinPoint(tail, buf).catch(() => null) : null;
       alignMs += Date.now() - ta;
       if (j && j.aheadBy >= 0.5) {
         const at = src.locate(first, j.pos);
+        if (prev.src !== src) this.lineUp(src.id, prev.src.id, true);
         diag.log('live.join', { key: src.key, how: 'sound', overlap: j.overlap, score: j.score, aheadBy: j.aheadBy, ms: Date.now() - t0, alignMs, tries, tailMB: Math.round(tail.length / 1e5) / 10, mb: Math.round(buf.length / 1e5) / 10, sameSource: prev.src === src });
         return { ...at, overlap: j.overlap, how: 'sound' };
       }
@@ -254,9 +305,12 @@ class Session {
       diag.log('live.join', { key: src.key, how: 'continue', ms: Date.now() - t0 });
       return { ...prev.cursor, overlap: 0, how: 'continue' };
     }
-    const lastSent = prev.lastSentAt || Date.now();
+    // by the clock: what arrived when the last of the old one was sent, shifted by how much later this copy gets the same moment
+    // when the background check measured it (the same broadcast, lately)
+    const ln = this.lines.get(src.id), shift = ln && ln.same && ln.vs === prev.src.id && Date.now() - ln.at < 180000 && Number.isFinite(ln.delta) ? ln.delta : 0;
+    const lastSent = (prev.lastSentAt || Date.now()) + shift;
     const e = src.ring.find((x) => x.epoch === src.epoch && x.t >= lastSent - 1000) || src.ring.filter((x) => x.epoch === src.epoch).slice(-1)[0];
-    diag.log('live.join', { key: src.key, how: 'clock', ms: Date.now() - t0 });
+    diag.log('live.join', { key: src.key, how: 'clock', ms: Date.now() - t0, ...(known === false ? { known: 'different broadcast' } : {}), ...(shift ? { shiftMs: Math.round(shift) } : {}) });
     return { n: e ? e.n : src.n, off: 0, overlap: 0, how: 'clock' };
   }
 
@@ -273,14 +327,15 @@ class Session {
     const old = this.active, next = this.standby;
     this.active = next; this.active.role = 'active'; this.standby = null;
     if (keepOld && old.healthy()) { old.role = 'standby'; this.standby = old; }
-    else { old.close(); if (reason !== 'recording') this.bad.set(old.id, Date.now()); }   // (moved off for a recording: nothing wrong with it)
-    this.standbyAt = Date.now();
+    else { old.close(); this.shun(old.id, reason === 'ended' && old.state === 'failed' ? 'failed' : reason); }   // (moved off for a recording: nothing wrong with it)
+    this.standbyAt = Date.now() - 6000;   // a new standby in ~2 s (tick), not 8
     this.switchNote = { reason, from: old.label, to: next.label };
     diag.log('live.switch', { reason, from: `live:${old.id}`, to: `live:${next.id}`, fromProvider: old.p + 1, toProvider: next.p + 1, oldWas: old.state });
   }
   /** Switch now (ending the response; the player asks again and is joined onto the new source). */
   switchTo(reason, keepOld) {
     if (!this.standby || !this.standby.healthy()) return false;
+    if (reason === 'stalls') livehistory.incident(this.active.p, 'stalls');
     this.promote(reason, keepOld);
     if (this.pipe) this.pipe.finish();
     return true;
@@ -301,14 +356,18 @@ class Session {
   }
   /** The best copy to keep ready: the player's alternatives in its order (then this channel again), on a provider with a
    *  connection to spare, the other provider first. */
-  async pickStandby() {
+  async pickStandby({ instead = null } = {}) {
     if (this.cfg.liveBackup === 'off') return null;
     const offline = require('./offline');
     const recs = [...offline.active.values()].filter((a) => a.kind === 'rec' && a.channelId != null).map((a) => providers.providerOf(a.channelId));
-    const free = async (p) => (await providers.maxConnections(this.cfg, p)) - providers.holding(p) - recs.filter((x) => x === p).length;
+    // (replacing a standby: its connection is about to be free)
+    const free = async (p) => (await providers.maxConnections(this.cfg, p)) - providers.holding(p) - recs.filter((x) => x === p).length + (instead && instead.p === p && instead.release ? 1 : 0);
     const configured = new Set(providers.list(this.cfg).map((p) => p.idx));
+    const rank = (id) => ({ true: 0, null: 1, false: 2 })[String(this.sameAsActive(id))];   // the same broadcast first, unknown, then a different one
     const cands = [...this.alts, this.primary].filter((id, i, a) => a.indexOf(id) === i && id !== this.active.id && configured.has(providers.providerOf(id)) && providers.providerOf(id) !== this.avoid
-      && (this.avoid != null || (!(Date.now() - (this.bad.get(id) || 0) < 3 * 60000) && !chanquality.failedRecently(id))));   // (making room for a recording: a copy that failed a minute ago is still worth a try)
+      && !(instead && (id === instead.id || rank(id) === 2))
+      && (this.avoid != null || (!this.shunned(id) && !chanquality.failedRecently(id))))   // (making room for a recording: a copy that failed a minute ago is still worth a try)
+      .map((id, i) => ({ id, i })).sort((x, y) => rank(x.id) - rank(y.id) || x.i - y.i).map((x) => x.id);
     const other = cands.filter((id) => providers.providerOf(id) !== this.active.p), same = cands.filter((id) => providers.providerOf(id) === this.active.p);
     for (const id of other) if ((await free(providers.providerOf(id))) >= 1) return id;
     if (same.length && (await free(this.active.p)) >= 1) return same[0];
@@ -319,12 +378,13 @@ class Session {
   async startStandby() {
     const id = await this.pickStandby();
     if (id == null || this.closed || this.standby) return;
-    const s = this.standby = new Source(this.cfg, id, { backlog: this.opts.backlog, role: 'standby' });
+    this.differs.delete(id);
+    const s = this.standby = new Source(this.cfg, id, { backlog: this.opts.backlog, extra: this.extra, role: 'standby' });
     const t0 = Date.now();
     const ok = await s.open();
     if (this.closed) { s.close(); return; }
     diag.log('live.standby', { key: s.key, ok, provider: s.p + 1, ms: Date.now() - t0, via: s.via, for: this.active ? `live:${this.active.id}` : '', error: ok ? undefined : String((s.error || {}).reason || '').slice(0, 80) });
-    if (!ok && this.standby === s) { this.standby = null; this.bad.set(id, Date.now()); s.close(); this.standbyAt = Date.now() - 6000; }   // the next one in 2 s
+    if (!ok && this.standby === s) { this.standby = null; this.shun(id, s.placeholder ? 'placeholder' : 'failed'); s.close(); this.standbyAt = Date.now() - 6000; }   // the next one in 2 s
     else if (ok) s.info().catch(() => {});   // measures its picture (for the "better picture" check) from its own data
   }
 
@@ -338,17 +398,30 @@ class Session {
     try {
       // the active source stopped sending, or ended: move to the standby if it's ready; else end the response, and the player's
       // next request reconnects this one (and joins on where it left off)
+      if (a.state === 'live') livehistory.watched(a.p, 1000);
       if (a.state === 'live' && now - a.lastData > a.silentMs()) {
         diag.log('live.source.silent', { key: a.key, secs: Math.round((now - a.lastData) / 1000), via: a.via, standby: this.standby ? this.standby.healthy() : null });
+        livehistory.incident(a.p, 'silent');
         if (!this.switchTo('silent')) { a.drop(); this.pipe.finish(); }
       } else if ((a.state === 'ended' || a.state === 'failed') && this.pipe && !this.pipe.finishing) {
+        if (a.state === 'ended') livehistory.incident(a.p, 'silent');
         if (!this.switchTo(a.state)) this.pipe.finish();
+      } else if (a.slow() && now - this.slowAt > 90000) {
+        // still sending, but slower than the broadcast plays: move to a standby that keeps up (the slow one stays as the standby).
+        // A standby known to carry a different broadcast only once it's getting serious (the jump in the game is worth it then).
+        const s = this.standby, ok = s && s.healthy() && s.lag < 3 && (this.sameAsActive(s.id) !== false || a.lag >= 12);
+        this.slowAt = now;
+        diag.log('live.slow', { key: a.key, lag: a.lag, via: a.via, standby: s ? s.key : null, switching: !!ok });
+        livehistory.incident(a.p, 'slow');
+        if (ok) this.switchTo('slow', true);
       }
       // keep a standby ready (not in the first seconds of a channel, and not straight after one failed)
       const s = this.standby;
       if (s && (s.state === 'ended' || s.state === 'failed' || (s.state === 'live' && now - s.lastData > s.silentMs() + 10000))) {
-        diag.log('live.standby.lost', { key: s.key, state: s.state }); this.bad.set(s.id, now); s.close(); this.standby = null; this.standbyAt = now;
+        diag.log('live.standby.lost', { key: s.key, state: s.state }); this.shun(s.id, s.state === 'failed' ? (s.placeholder ? 'placeholder' : 'failed') : 'lost'); s.close(); this.standby = null; this.standbyAt = now - 4000;
       }
+      // compare the standby with what the viewer gets, in the background (its own pace: it decodes sound)
+      if (this.standby && !this.lining) this.checkLineup().catch(() => {});
       if (!this.standby && a.firstData && now - a.firstData > 4000 && now - this.standbyAt > 8000) { this.standbyAt = now; this.startStandby().catch(() => {}); }
       // once per tune: a clearly better picture on the standby (measured from its own data) that lines up with this one
       if (!this.upgraded && this.standby && this.standby.healthy() && now - this.standby.firstData > 20000) {
@@ -362,6 +435,51 @@ class Session {
         }
       }
     } finally { this.busy = false; }
+  }
+
+  /** Does the standby carry the same broadcast as what the viewer gets? Checked every 20 s until known, then every minute. A
+   *  standby found twice in a row to carry a different one is swapped for another copy (one not known to differ), if there is one. */
+  async checkLineup() {
+    const a = this.active, s = this.standby, pipe = this.pipe, now = Date.now();
+    if (!a || !s || !pipe || !s.healthy() || now - s.firstData < 15000 || pipe.src !== a) return;
+    const ln = this.lines.get(s.id);
+    if (ln && ln.vs === a.id && now - ln.at < (ln.same === null ? 20000 : 60000)) return;
+    const tail = pipe.tailBytes();
+    if (!tail || tail.length < 1_000_000) return;
+    this.lining = true;
+    try {
+      const t0 = Date.now(), r = await align.lineup(tail, s.epochBytes().buf).catch(() => null);
+      if (this.closed || this.standby !== s || this.active !== a) return;
+      // a standby falling behind real time can drift out of reach of the comparison: not a sign of another broadcast
+      if (r && !r.same && s.lag >= 4) { diag.log('live.lineup', { key: a.key, standby: s.key, same: null, why: 'standby behind', lag: s.lag }); return this.lines.set(s.id, { vs: a.id, at: Date.now(), same: null }); }
+      if (!r) { this.lines.set(s.id, { vs: a.id, at: Date.now(), same: null }); return; }
+      const prevLn = this.lines.get(s.id);
+      if (r.same) {
+        this.differs.delete(s.id);
+        // the standby receives the moment the viewer just got (sent at pipe.lastSentAt) about `aheadBy` s before its newest data
+        const delta = (s.lastData - r.aheadBy * 1000) - pipe.lastSentAt;
+        const d = prevLn && prevLn.same && prevLn.vs === a.id && Number.isFinite(prevLn.delta) ? prevLn.delta * 0.5 + delta * 0.5 : delta;
+        this.lines.set(s.id, { vs: a.id, at: Date.now(), same: true, delta: d });
+        this.lineUp(s.id, a.id, true);
+      } else {
+        // twice in a row; three times for a copy that lined up before (broadcasts rarely change under a channel)
+        const n = (this.differs.get(s.id) || 0) + 1, need = this.sameAs(s.id, a.id) ? 3 : 2; this.differs.set(s.id, n);
+        this.lines.set(s.id, { vs: a.id, at: Date.now(), same: n >= need ? false : null });
+        if (n >= need) this.lineUp(s.id, a.id, false);
+      }
+      if (!prevLn || prevLn.same !== this.lines.get(s.id).same) diag.log('live.lineup', { key: a.key, standby: s.key, same: this.lines.get(s.id).same, score: r.score, aheadBy: r.aheadBy, ms: Date.now() - t0 });
+      if (this.sameAsActive(s.id) === false && Date.now() - this.rotatedAt > 60000) await this.rotateStandby(s);
+    } finally { this.lining = false; }
+  }
+  /** Swap a standby that carries a different broadcast for another copy, if one is free and not known to differ too. */
+  async rotateStandby(s) {
+    this.rotatedAt = Date.now();
+    const id = await this.pickStandby({ instead: s });
+    if (id == null || this.closed || this.standby !== s) return;
+    diag.log('live.standby.rotate', { from: s.key, to: String(id), why: 'different broadcast' });
+    s.close(); this.standby = null;
+    await sleep(1000);   // (providers count a just-closed connection for a moment)
+    if (!this.closed && !this.standby) { this.standbyAt = Date.now(); await this.startStandby(); }
   }
 }
 
@@ -407,7 +525,8 @@ class Pipe {
         'x-source-fps': String(info.fps || ''), 'x-fps-capped': maxFps && !copy && info.fps > maxFps + 1 ? '1' : '',
         'x-join-overlap': at.overlap ? String(at.overlap) : '', 'x-join': at.how || '',
         'x-provider': encodeURIComponent(src.label), 'x-provider-idx': String(src.p), 'x-channel': String(src.id),
-        'x-switched': note ? encodeURIComponent(note.reason) : '', 'x-standby': st.standby ? encodeURIComponent(st.standby.label) : '' });
+        'x-switched': note ? encodeURIComponent(note.reason) : '', 'x-standby': st.standby ? encodeURIComponent(st.standby.label) : '',
+        'x-cushion': session.extra ? String(session.extra) : '' });
       res.write(first); ff.stdout.pipe(res);
     });
     ff.on('close', () => {
@@ -461,11 +580,15 @@ async function serve(res, cfg, id, sid, opts) {
     for (const o of [...sessions.values()]) o.close();
     s = new Session(sid, cfg, id, opts);
     sessions.set(sid, s);
-    diag.log('live.session', { key: `live:${id}`, alts: s.alts.length, providers: providers.list(cfg).length, backup: cfg.liveBackup !== 'off' });
+    diag.log('live.session', { key: `live:${id}`, alts: s.alts.length, providers: providers.list(cfg).length, backup: cfg.liveBackup !== 'off', ...(s.extra ? { cushion: s.extra } : {}),
+      // how dependable each provider has been lately: trouble per hour watched (lib/livehistory.js)
+      reliability: providers.list(cfg).map((p) => { const r = livehistory.reliability(p.idx); return `${p.label}: ${r.perHour == null ? 'new' : `${r.perHour}/h over ${r.hours} h`}${livehistory.penalty(p.idx, providers.list(cfg).map((x) => x.idx)) ? ' (ranked lower)' : ''}`; }).join('; ') });
   }
   return s.serve(res);
 }
 const get = (sid) => sessions.get(sid) || null;
+/** The channel actually playing for a tune of channel `id` (the player names the channel it tuned; a switch may have moved it). */
+function playing(id) { for (const s of sessions.values()) if (s.primary === Number(id) && s.active) return s.active.id; return Number(id); }
 function closeAll() { for (const s of [...sessions.values()]) s.close(); }
 
 // ---- recordings: a provider's one connection goes to the recording, the playing stream keeps off it ----
@@ -493,4 +616,4 @@ async function moveOff(p) {
   return true;
 }
 
-module.exports = { serve, get, closeAll, activeProviders, reserve, moveOff, Source, Session, _sessions: sessions };
+module.exports = { serve, get, playing, closeAll, activeProviders, reserve, moveOff, Source, Session, _sessions: sessions };

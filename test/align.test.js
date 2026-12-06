@@ -39,4 +39,14 @@ test('align: the join carries on exactly where the other stream left off', async
   const t0 = Math.min(...bp.slice(0, 30).map((p) => p.pts));
   assert.ok(Math.abs(t0 + j.overlap - aEnd) < 0.05, `joins ${((t0 + j.overlap - aEnd) * 1000).toFixed(0)} ms off`);
   assert.ok(j.aheadBy > 15, 'B is ahead of where A left off');
+  // the background check: same broadcast, and how far ahead; a different one (other audio) doesn't line up; too little: can't tell
+  const l = await align.lineup(A, B);
+  assert.ok(l.same && Math.abs(l.aheadBy - j.aheadBy) < 0.5, JSON.stringify(l));
+  const other = path.join(dir, 'b.ts');
+  execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x240:r=25:d=40', '-f', 'lavfi',
+    '-i', "aevalsrc='if(eq(n\\,0)\\,st(4\\,777)+st(5\\,4242)\\,0)*0+if(eq(mod(n\\,800)\\,0)\\,st(1\\,random(4))\\,0)+(random(5)*2-1)*(0.02+0.7*ld(1))':s=8000:d=40",
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '50', '-c:a', 'aac', '-f', 'mpegts', other]);
+  assert.deepEqual(await align.lineup(A, fs.readFileSync(other)), { same: false });
+  assert.equal(await align.lineup(A, B.subarray(0, 200000)), null);
+  fs.rmSync(dir, { recursive: true, force: true });
 });

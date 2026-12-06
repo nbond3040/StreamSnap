@@ -298,6 +298,7 @@ function feedScore(ch, catLeague, league) {
   if (/\(ES\)|ESPA[NÑ]OL|DEPORTES|SPANISH|\bLATINO\b/i.test(ch.name) || OTHER_LANG.test(ch.name)) s -= 30;
   if (cq.failedRecently(ch.id)) s -= 100;
   if (require('./qualitysweep').placeholder(ch.id)) s -= 60;   // its playlist was a "coming up" card within the hour: not on yet
+  s -= require('./livehistory').penaltyFor(ch.id);              // a provider that has let the viewer down more lately
   return s;
 }
 

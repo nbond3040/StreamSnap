@@ -278,7 +278,11 @@ http.createServer((req, res) => {
       const SEG = Number(process.env.MOCK_HLS_SEG || 2);   // the length the segments were cut to (real providers: often ~10 s)
       // MOCK_HLS_DIE (s): from then on the playlist stops getting new segments (a provider that stopped sending the channel)
       const die = Number(process.env.MOCK_HLS_DIE) ? flaky.hlsStart[m[1]] + Number(process.env.MOCK_HLS_DIE) * 1000 : Infinity;
-      const now = Math.floor((Math.min(Date.now(), die) - flaky.hlsStart[m[1]]) / (SEG * 1000)) + Math.ceil(12 / SEG);   // the newest segment; ~12 s of backlog
+      // MOCK_HLS_SLOW=<s>:<speed>: from then on new segments appear at that fraction of real time (a provider falling behind)
+      const [slowAt, speed] = String(process.env.MOCK_HLS_SLOW || '').split(':').map(Number);
+      let ran = Math.min(Date.now(), die) - flaky.hlsStart[m[1]];
+      if (speed && ran > slowAt * 1000) ran = slowAt * 1000 + (ran - slowAt * 1000) * speed;
+      const now = Math.floor(ran / (SEG * 1000)) + Math.ceil(12 / SEG);   // the newest segment; ~12 s of backlog
       const first = Math.max(0, now - Math.ceil(Number(process.env.MOCK_HLS_BACK ?? 16) / SEG));   // MOCK_HLS_BACK=0: a playlist listing only the newest segment
       // MOCK_PLACEHOLDER=<ids>: those event slots aren't on yet: a finished one-segment playlist (a "coming up" card), like providers do
       if ((process.env.MOCK_PLACEHOLDER || '').split(',').includes(m[1])) { res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' }); return res.end(`#EXTM3U\n#EXT-X-TARGETDURATION:${SEG + 1}\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:3.0,\nseg/0.ts\n#EXT-X-ENDLIST\n`); }

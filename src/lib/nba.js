@@ -346,6 +346,7 @@ function rankByQuality(cands, cq) {
   for (const c of cands) {
     const f = cq.failedRecently && cq.failedRecently(c.id);
     if (f) { c.score -= 200; c.failed = true; c.why = `Didn’t play ${Math.max(1, Math.round((Date.now() - f.at) / 60000))} min ago`; }
+    c.score -= require('./livehistory').penaltyFor(c.id);   // a provider that has let the viewer down more lately
     const q = cq.get(c.id);
     if (!q) continue;
     c.score += cq.points(q) - qualityOf(c.name)[0];

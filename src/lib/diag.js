@@ -170,6 +170,12 @@ function summarize(events, sinceMs) {
     const how = {}; for (const e of joins) how[e.how] = (how[e.how] || 0) + 1;
     findings.push(`Live TV with two providers: ${sess.length} channel(s) played; a backup came up ${sb.filter((e) => e.ok).length} time(s) (${sb.filter((e) => !e.ok).length} failed); moved to the backup ${sw.length} time(s)${sw.length ? ` (${Object.entries(why).map(([k, v]) => `${k} ${v}`).join(', ')})` : ''}; streams joined ${Object.entries(how).map(([k, v]) => `by ${k} ${v}`).join(', ') || 'never'}.`);
   }
+  // backups checked against what's playing (by sound), swapped when they carried a different broadcast; providers falling behind
+  // real time; channels given a deeper cushion for stalling often
+  const lu = ev.filter((e) => e.type === 'live.lineup'), behind = ev.filter((e) => e.type === 'live.slow'), deep = ev.filter((e) => e.type === 'live.session' && e.cushion);
+  if (lu.length || behind.length || deep.length) {
+    findings.push(`Live TV backups: lined up with what was playing ${lu.filter((e) => e.same === true).length} time(s), a different broadcast ${lu.filter((e) => e.same === false).length} time(s), swapped for another copy ${counts('live.standby.rotate')} time(s); a provider fell behind real time ${behind.length} time(s)${behind.length ? ` (worst ${Math.max(...behind.map((e) => e.lag || 0))} s, switched ${behind.filter((e) => e.switching).length})` : ''}; ${deep.length} channel(s) started with a deeper cushion for stalling often.`);
+  }
   // channel quality: how it was found out (watching, a game card's check, the idle sweep's playlist or sample), and whether the
   // providers' playlists say what they carry
   const cqs = ev.filter((e) => e.type === 'channel.quality'), masters = ev.filter((e) => e.type === 'hls.master');

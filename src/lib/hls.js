@@ -44,8 +44,10 @@ function parse(text, base) {
  * (read() -> { value: Uint8Array, done }), or rejects: err.notHls when this channel has no usable HLS (fall back to .ts), err.status
  * when the provider refused it.
  * @param backlog  seconds of the provider's backlog to start with (0: the usual 2-3 segments from the live edge)
+ * @param extra    seconds more than that (a channel that keeps stalling starts further back)
+ * @param onSegment(seconds)  called as each segment is handed on, with its length: how fast the provider delivers, in broadcast time
  */
-async function open(url, { signal, backlog = 0, key = '', ua = '', giveUpMs = 20000 } = {}) {
+async function open(url, { signal, backlog = 0, key = '', ua = '', giveUpMs = 20000, onSegment = null, extra = 0 } = {}) {
   let media = null;   // the media playlist's address (after redirects and the master playlist)
   // (whole milliseconds: segment lengths are fractional, like 10.0101 s, and a fractional timeout threw for every segment)
   const get = (u, ms) => fetch(u, { signal: AbortSignal.any([signal || new AbortController().signal, AbortSignal.timeout(Math.ceil(ms))]), headers: { 'user-agent': ua }, redirect: 'follow' });
@@ -88,7 +90,7 @@ async function open(url, { signal, backlog = 0, key = '', ua = '', giveUpMs = 20
       if (last == null && list.length) {
         // where to start: `backlog` seconds back from the live edge (at least two target durations, like any HLS player)
         let acc = 0, i = list.length;
-        const want = Math.max(backlog, p.target * 2);
+        const want = Math.max(backlog, p.target * 2) + extra;
         while (i > 0 && acc < want) { i--; acc += list[i].dur || p.target; }
         list = list.slice(i);
         diag.log('hls.start', { key, segments: p.segments.length, startAt: i, behindLive: Math.round(acc), target: p.target });
@@ -115,6 +117,7 @@ async function open(url, { signal, backlog = 0, key = '', ua = '', giveUpMs = 20
         last = s.seq;
         if (!buf) { diag.log('hls.skip', { key, seq: s.seq }); if (++segFails >= 6) { diag.log('hls.gaveup', { key, why: 'segments' }); return; } continue; }
         segFails = 0;
+        if (onSegment) onSegment(s.dur || p.target);
         for (let o = 0; o < buf.length; o += 256 * 1024) yield buf.subarray(o, Math.min(buf.length, o + 256 * 1024));
       }
       if (p.end) return;

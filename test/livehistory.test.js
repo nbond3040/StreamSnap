@@ -1,0 +1,144 @@
+'use strict';
+// Live TV learning from what happened: providers falling behind real time, copies passed over for a while by what went wrong, the
+// backup checked against what's playing (and swapped when it carries another broadcast), provider reliability, deeper cushions.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+process.env.STREAMSNAP_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'sslh-'));
+const livehistory = require('../src/lib/livehistory');
+const livesession = require('../src/lib/livesession');
+const providers = require('../src/lib/providers');
+const align = require('../src/lib/align');
+
+const cfg = { xtreamUrl: 'http://p1.invalid', xtreamUser: 'u', xtreamPass: 'p', xtream2Url: 'http://p2.invalid', xtream2User: 'u', xtream2Pass: 'p', xtreamName: 'One', xtream2Name: 'Two' };
+providers._limits.set(0, { max: 1, at: Date.now() }); providers._limits.set(1, { max: 1, at: Date.now() });
+const P2 = providers.OFFSET;
+
+function withClock(t) {
+  let now = 1_800_000_000_000;
+  t.mock.method(Date, 'now', () => now);
+  return { advance: (ms) => { now += ms; }, get now() { return now; } };
+}
+
+test('a provider falling behind real time is noticed (not a late segment, not the burst of backlog at the start)', (t) => {
+  const clock = withClock(t);
+  const s = new livesession.Source(cfg, 5); s.state = 'live';
+  // the backlog: 30 s of segments within 2 s, then one 10 s segment every 10 s
+  for (let i = 0; i < 3; i++) { s.noteMedia(10); clock.advance(700); }
+  for (let i = 0; i < 6; i++) { clock.advance(10000); s.noteMedia(10); }
+  assert.ok(s.lag < 1, `on time: lag ${s.lag}`);
+  // one late segment (3 s), then on time again: a hiccup, not slow
+  clock.advance(13000); s.noteMedia(10); clock.advance(7000); s.noteMedia(10);
+  assert.equal(s.slow(), false);
+  // now 10 s of broadcast every 12 s for a while: the player's cushion drains 2 s a segment
+  for (let i = 0; i < 3; i++) { clock.advance(12000); s.noteMedia(10); }
+  assert.ok(s.lag >= 6, `lag ${s.lag}`);
+  assert.equal(s.slow(), false, 'not for long enough yet');
+  for (let i = 0; i < 2; i++) { clock.advance(12000); s.noteMedia(10); }
+  assert.equal(s.slow(), true, `lag ${s.lag}`);
+  s.close();
+});
+
+function session(t, alts) {
+  const ss = new livesession.Session('t' + Math.random(), cfg, 1, { alts });
+  t.after(() => ss.close());
+  clearInterval(ss.timer);   // ticks by hand
+  return ss;
+}
+const fakeSource = (id, state = 'live') => { const s = new livesession.Source(cfg, id); s.state = state; s.lastData = s.firstData = Date.now(); s.release = () => {}; return s; };
+
+test('a copy that let the viewer down is passed over for a while, how long depending on what happened', (t) => {
+  const clock = withClock(t);
+  const ss = session(t, [P2 + 1, P2 + 2]);
+  ss.shun(P2 + 1, 'silent'); ss.shun(P2 + 2, 'failed'); ss.shun(3, 'placeholder'); ss.shun(4, 'recording');
+  assert.equal(ss.shunned(4), false, 'moved off for a recording: nothing wrong with it');
+  clock.advance(21000);
+  assert.equal(ss.shunned(P2 + 1), false, 'a moment of silence: back after 20 s');
+  assert.equal(ss.shunned(P2 + 2), true);
+  clock.advance(160000);
+  assert.equal(ss.shunned(P2 + 2), false, 'a failed connection: 3 min');
+  assert.equal(ss.shunned(3), true, 'a placeholder: an hour');
+});
+
+test('the backup: copies of the same broadcast first, one carrying another broadcast is swapped for one that lines up', async (t) => {
+  const ss = session(t, [P2 + 7, P2 + 8]);
+  ss.active = fakeSource(1);
+  assert.equal(await ss.pickStandby(), P2 + 7, 'unknown: the player\'s order');
+  ss.lineUp(P2 + 7, 1, false);
+  assert.equal(await ss.pickStandby(), P2 + 8, 'a copy known to carry another broadcast goes last');
+  ss.lineUp(P2 + 8, 1, false);
+  assert.equal(await ss.pickStandby(), P2 + 7, '...but is still better than no backup');
+
+  // the background check: the standby (P2+7) doesn't line up, twice: it's swapped for P2+8 (not known to differ)
+  ss.group = new Map([[1, true]]);
+  const sb = ss.standby = fakeSource(P2 + 7); sb.role = 'standby'; sb.firstData = Date.now() - 30000; sb.push(Buffer.alloc(10));
+  ss.pipe = { src: ss.active, lastSentAt: Date.now(), tailBytes: () => Buffer.alloc(2_000_000), finish() {}, kill() {} };
+  const results = [{ same: false }, { same: false }];
+  t.mock.method(align, 'lineup', async () => results.shift() || { same: true, score: 0.9, aheadBy: 5 });
+  const started = [];
+  t.mock.method(ss, 'startStandby', async function () { started.push(await this.pickStandby()); });
+  await ss.checkLineup();
+  assert.equal(ss.sameAsActive(P2 + 7), null, 'once isn\'t enough to tell');
+  ss.lines.get(P2 + 7).at -= 30000;
+  await ss.checkLineup();
+  assert.equal(ss.sameAsActive(P2 + 7), false);
+  assert.equal(sb.closed, true, 'the different broadcast was let go');
+  assert.deepEqual(started, [P2 + 8]);
+  assert.equal(ss.status().standby, null);
+});
+
+test('a switch to a copy known to carry another broadcast joins by the clock at once (no seconds spent searching)', async (t) => {
+  const ss = session(t, [P2 + 7]);
+  const a = ss.active = fakeSource(1), b = fakeSource(P2 + 7);
+  for (let i = 0; i < 5; i++) b.push(Buffer.alloc(200_000));
+  ss.lineUp(P2 + 7, 1, false);
+  ss.lastPipe = { src: a, epoch: a.epoch, cursor: { n: 0, off: 0 }, lastSentAt: Date.now(), tailBytes: () => Buffer.alloc(1_000_000) };
+  let searched = 0;
+  t.mock.method(align, 'joinPoint', async () => { searched++; return null; });
+  const t0 = Date.now(), at = await ss.joinAt(b);
+  assert.equal(at.how, 'clock'); assert.equal(searched, 0); assert.ok(Date.now() - t0 < 500);
+});
+
+test('provider reliability: the one with more trouble per hour watched ranks its copies a little lower', (t) => {
+  livehistory._reset();
+  assert.equal(livehistory.penalty(0), 0, 'nothing known yet');
+  for (let i = 0; i < 3600; i++) { livehistory.watched(0, 1000); livehistory.watched(1, 1000); }
+  livehistory.flush();
+  for (let i = 0; i < 6; i++) livehistory.incident(1, 'silent');
+  livehistory.incident(0, 'slow');
+  assert.equal(livehistory.penalty(0), 0);
+  assert.ok(livehistory.penalty(1) >= 8, String(livehistory.penalty(1)));
+  assert.equal(livehistory.penaltyFor(P2 + 3), livehistory.penalty(1));
+  const r = livehistory.reliability(1);
+  assert.ok(r.hours > 0.9 && r.incidents > 5.9, JSON.stringify(r));
+});
+
+test('a channel that stalls again and again starts with a deeper cushion; it fades after a quiet week', (t) => {
+  const clock = withClock(t);
+  assert.equal(livehistory.cushion(42), 0);
+  livehistory.stall(42); livehistory.stall(42);   // the same hiccup reported twice counts once
+  clock.advance(60000); livehistory.stall(42);
+  assert.equal(livehistory.cushion(42), 0);
+  clock.advance(60000); livehistory.stall(42);
+  assert.equal(livehistory.cushion(42), 10);
+  for (let i = 0; i < 3; i++) { clock.advance(60000); livehistory.stall(42); }
+  assert.equal(livehistory.cushion(42), 20);
+  clock.advance(8 * 86400000);
+  assert.equal(livehistory.cushion(42), 0);
+  const ss = session(t, []);
+  assert.equal(ss.extra, 0);
+});
+
+test('a provider falling behind: playing moves to a backup that keeps up, and the slow one stays ready behind it', async (t) => {
+  const ss = session(t, [P2 + 7]);
+  const a = ss.active = fakeSource(1), b = ss.standby = fakeSource(P2 + 7);
+  b.role = 'standby'; a.via = 'hls'; a.target = 10;
+  let finished = 0;
+  ss.pipe = { src: a, finishing: false, lastSentAt: Date.now(), tailBytes: () => null, finish() { finished++; }, kill() {} };
+  t.mock.method(a, 'slow', () => true); a.lag = 8;
+  await ss.tick();
+  assert.equal(ss.active, b); assert.equal(ss.standby, a, 'kept as the backup'); assert.equal(finished, 1);
+  assert.equal(ss.switchNote.reason, 'slow');
+});
