@@ -42,6 +42,7 @@ function PlaybackWatch(video, opts) {
       if (frames >= 50 && dropped / frames > 0.02) dlog('frames', { dropped, frames });
       if (frames >= o.minFrames && dropped / frames > o.dropRatio) return report('dropped');
     }
+    if (o.minStallMs) longEnough();   // (one still going counts once it's long enough)
     stalls = stalls.filter((t) => Date.now() - t < o.stallSpanMs);
     if (stalls.length >= o.stallCount) return report('stalls');
   }
@@ -92,8 +93,17 @@ function PlaybackWatch(video, opts) {
   video.addEventListener('playing', () => { endStall(); played = true; });
   video.addEventListener('seeking', () => { lastSeekAt = Date.now(); });
   video.addEventListener('emptied', () => { endStall({ closed: true }); played = false; });
-  // only stalls in the middle of playback count towards "keeps stalling": not the short waits right after a skip or a new stream
-  video.addEventListener('waiting', () => { if (video.currentTime > 0 && played && Date.now() - lastSeekAt > 4000 && Date.now() - startedAt >= o.warmupMs) stalls.push(Date.now()); });
+  // only stalls in the middle of playback count towards "keeps stalling": not the short waits right after a skip or a new stream.
+  // With `minStallMs`, only ones that lasted that long (Live TV: a hitch the player stepped over in a third of a second isn't one;
+  // three of those once restarted a channel, which cost three seconds of black for nothing)
+  let countFrom = 0;
+  video.addEventListener('waiting', () => {
+    if (!(video.currentTime > 0 && played && Date.now() - lastSeekAt > 4000 && Date.now() - startedAt >= o.warmupMs)) return;
+    if (!o.minStallMs) stalls.push(Date.now()); else countFrom = Date.now();
+  });
+  const longEnough = () => { if (countFrom && Date.now() - countFrom >= o.minStallMs) { stalls.push(countFrom); countFrom = 0; } };
+  video.addEventListener('playing', () => { longEnough(); countFrom = 0; });
+  video.addEventListener('seeking', () => { countFrom = 0; });   // (stepped over: not a stall of the stream)
   timer = setInterval(() => { check(); driftCheck(); }, 2000);
   reset(true);
   return { reset, check, driftCheck, _drift: drift, stop: () => clearInterval(timer), get strikes() { return strikes; } };

@@ -70,3 +70,16 @@ test('waits right after a skip are not counted as the stream stalling', () => {
   w.check();                                                     // four skips, four short waits: no restart
   w.stop();
 });
+
+test('live: only stalls that last count towards "keeps stalling" (minStallMs)', async () => {
+  const { PlaybackWatch } = require('../public/watch.js');
+  const ev = {}; let behind = 0;
+  const video = { paused: false, ended: false, readyState: 4, currentTime: 50, getVideoPlaybackQuality: () => ({ droppedVideoFrames: 0, totalVideoFrames: 1000 }),
+    addEventListener: (n, f) => { (ev[n] = ev[n] || []).push(f); } };
+  const fire = (n) => (ev[n] || []).forEach((f) => f());
+  const w = PlaybackWatch(video, { warmupMs: 0, minStallMs: 1500, onBehind: () => { behind++; } });
+  fire('playing');
+  for (let i = 0; i < 4; i++) { fire('waiting'); fire('seeking'); fire('playing'); }   // hitches stepped over at once: none count
+  w.check(); assert.equal(behind, 0);
+  w.stop();
+});

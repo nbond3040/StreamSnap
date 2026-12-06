@@ -30,10 +30,10 @@ const diag = require('./diag');
 const gpuenc = require('./gpu');
 const { PROVIDER_UA } = require('./xtream');
 
-// what each source keeps of what it received (the join is searched in this): 45 s, and at most 64 MB (45 s of a 10 Mbit/s channel;
-// a heavier one keeps a little less, still plenty to line up by sound)
-const RING_MS = 45000, RING_MAX = 64e6;
-const TAIL_MS = 25000, TAIL_MAX = 32e6;     // what a response remembers of what it sent (A's side of the join: its last 20 s are used)
+// what each source keeps of what it received (the join is searched in this): 45 s, at most 150 MB. (Cut to 64 MB once while looking
+// for a memory leak; the app process holding these stayed at ~250-290 MB in the reports, the leak was in the window: put back.)
+const RING_MS = 45000, RING_MAX = 150e6;
+const TAIL_MS = 25000, TAIL_MAX = 60e6;     // what a response remembers of what it sent (A's side of the join)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sessions = new Map();
 const PLACEHOLDER = 'This event isn’t on yet: the provider is showing a placeholder.';

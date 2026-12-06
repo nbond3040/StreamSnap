@@ -155,7 +155,7 @@ function LiveFeed(video, o) {
   const objectUrl = URL.createObjectURL(ms);
   let segSecs = 0;
   let sb = null, stopped = false, ac = null, reconnects = 0, refusals = 0, appendedSince = 0, timer = null;
-  let join = { overlap: 0 }, joinBase = null, curMime = '';
+  let join = { overlap: 0 }, joinBase = null, curMime = '', lastDataAt = Date.now();
   const sleep = (t) => new Promise((r) => setTimeout(r, t));
   const dlog = (type, f) => { if (typeof Diag !== 'undefined') Diag.log(type, f); };
   const bufEnd = () => { const b = sb && sb.buffered; return b && b.length ? b.end(b.length - 1) : 0; };
@@ -234,7 +234,7 @@ function LiveFeed(video, o) {
       try {
         for (;;) {
           const { value, done } = await reader.read();
-          lastData = Date.now();
+          lastData = lastDataAt = Date.now();
           if (stopped) { clearInterval(silence); reader.cancel().catch(() => {}); return; }
           if (done) break;
           pending.push(value); size += value.length;
@@ -300,7 +300,7 @@ function LiveFeed(video, o) {
     if (stopped || video.seeking || holding || !sb) return;
     if (bufEnd() - video.currentTime >= 0.5) {
       const at = video.currentTime;
-      const step = () => { const to = nextPlayable(at); dlog('live.nudge', { at: Math.round(at * 10) / 10, to: Math.round(to * 10) / 10, quick: true, gap: inGap(at), ranges: sb.buffered.length }); video.currentTime = to; };
+      const step = () => { const to = nextPlayable(at); dlog('live.nudge', { at: Math.round(at * 10) / 10, to: Math.round(to * 10) / 10, quick: true, gap: inGap(at), ranges: sb.buffered.length, ...rangeAround(at) }); video.currentTime = to; };
       // sitting in a hole between two loaded pieces: nothing will ever fill it (live data only arrives at the end), so step over now
       if (inGap(at)) { step(); return; }
       setTimeout(() => { if (!stopped && !video.seeking && video.currentTime === at && video.readyState < 3) step(); }, 300);
@@ -326,6 +326,11 @@ function LiveFeed(video, o) {
     if (holding) { release(); return; }
     if (stopped || !sb || video.paused || sb.updating) return;
     const lag = bufEnd() - video.currentTime;
+    aheadOfHole(t);
+    // getting low and the provider has gone quiet (a segment's length and more with nothing new): say so now, while there's still
+    // picture in hand, so the player can move to the other provider's copy before this one runs dry (not after: that's a stall)
+    const quiet = Date.now() - lastDataAt, lowAt = segSecs ? Math.max(4, segSecs * 0.6) : 4;
+    if (lag < lowAt && quiet > (segSecs ? segSecs * 1000 + 2000 : 4000) && Date.now() - lowSaid > 20000) { lowSaid = Date.now(); dlog('live.low', { ahead: Math.round(lag * 10) / 10, quietS: Math.round(quiet / 1000) }); o.onLow && o.onLow(); }
     // A segmented channel's cushion is a sawtooth: a whole segment lands every 10-12 s, then drains. Judged on the raw figure, the
     // speed flipped between 0.96 and 1 every few seconds forever (800 changes in a week, a hitch at some). Judge it on the top of
     // the last tooth instead: what was in hand when the latest segment arrived.
@@ -340,25 +345,51 @@ function LiveFeed(video, o) {
     else if ((rate < 1 && level >= CUSHION) || (rate > 1 && level <= CUSHION + 1)) setRate(1);
     if (++ticks % 3 === 0) trim();
   }, 1000);
-  let rate = 1, ticks = 0, rateAt = 0, lags = [];
+  let rate = 1, ticks = 0, rateAt = 0, lags = [], lowSaid = 0, holeTimer = null;
+  /** The loaded piece `t` is in, and the hole after it (for the log). */
+  function rangeAround(t) {
+    const b = sb.buffered;
+    for (let i = 0; i < b.length; i++) if (t >= b.start(i) - 0.05 && t <= b.end(i) + 0.05) return { left: Math.round((b.end(i) - t) * 100) / 100, hole: i < b.length - 1 ? Math.round((b.start(i + 1) - b.end(i)) * 100) / 100 : null };
+    return {};
+  }
+  /** A small hole coming up within a second (the joins between a provider's segments leave some): step over it just before it, to
+   *  the start of the next piece (a keyframe: quick), instead of running into it and waiting. */
+  function aheadOfHole(t) {
+    if (holeTimer) return;
+    const b = sb.buffered;
+    for (let i = 0; i < b.length - 1; i++) {
+      if (!(t >= b.start(i) && t < b.end(i))) continue;
+      const left = b.end(i) - t, hole = b.start(i + 1) - b.end(i);
+      if (left < 1.2 && hole > 0 && hole < 3) {
+        holeTimer = setTimeout(() => {
+          holeTimer = null;
+          const bb = sb && sb.buffered, now = video.currentTime;
+          if (stopped || !bb || video.paused || video.seeking) return;
+          for (let j = 0; j < bb.length - 1; j++) if (now >= bb.start(j) && now < bb.end(j) && bb.end(j) - now < 0.3) { dlog('live.hole', { at: Math.round(now * 10) / 10, hole: Math.round((bb.start(j + 1) - bb.end(j)) * 100) / 100 }); video.currentTime = bb.start(j + 1) + 0.01; return; }
+        }, Math.max(0, (left - 0.12) * 1000 / (video.playbackRate || 1)));
+      }
+      return;
+    }
+  }
   /** True when `t` sits in a hole: past the end of one loaded piece (or in its last moment) with another one later on. */
   function inGap(t) {
     const b = sb.buffered;
-    for (let i = 0; i < b.length - 1; i++) if (t >= b.end(i) - 0.05 && t < b.start(i + 1)) return true;
+    // (in its last half second counts too: waiting there is waiting for the hole; the old 300 ms wait + small step cost ~0.36 s a time)
+    for (let i = 0; i < b.length - 1; i++) if (t >= b.end(i) - 0.5 && t < b.start(i + 1)) return true;
     for (let i = 0; i < b.length; i++) if (t >= b.start(i) && t < b.end(i) - 0.05) return false;
     return b.length > 0 && t < b.start(0);
   }
   /** Where to resume when stuck at `t`: the start of the next loaded range if `t` sits in a gap, else a little further on. */
   function nextPlayable(t) {
     const b = sb.buffered;
-    for (let i = 0; i < b.length; i++) { if (t < b.start(i)) return b.start(i) + 0.05; if (t < b.end(i) - 0.3) return t + 0.25; }
+    for (let i = 0; i < b.length; i++) { if (t < b.start(i)) return b.start(i) + 0.05; if (t < b.end(i) - (i < b.length - 1 ? 0.5 : 0.3)) return t + 0.25; }
     return t + 0.25;
   }
   function setRate(r) { if (r === rate) return; rate = r; rateAt = Date.now(); video.preservesPitch = true; video.playbackRate = r; dlog('live.rate', { rate: r, ahead: Math.round((bufEnd() - video.currentTime) * 10) / 10 }); }
 
   ms.addEventListener('sourceopen', () => run(), { once: true });
   video.src = objectUrl;
-  return { stop() { stopped = true; clearInterval(timer); video.playbackRate = 1; if (ac) ac.abort(); video.removeEventListener('playing', onPlaying); video.removeEventListener('waiting', onWaiting); try { URL.revokeObjectURL(objectUrl); } catch { /* fine */ } } };
+  return { stop() { stopped = true; clearInterval(timer); clearTimeout(holeTimer); video.playbackRate = 1; if (ac) ac.abort(); video.removeEventListener('playing', onPlaying); video.removeEventListener('waiting', onWaiting); try { URL.revokeObjectURL(objectUrl); } catch { /* fine */ } } };
 }
 LiveFeed.concat = (list, size) => { if (list.length === 1) return list[0]; const b = new Uint8Array(size); let p = 0; for (const c of list) { b.set(c, p); p += c.length; } return b; };
 /** The MSE type of a fragmented MP4 from its header (ftyp + moov); null until the whole moov is there. */

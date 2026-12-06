@@ -536,7 +536,11 @@ const Live = (() => {
         }
       },
       // ran dry: if the other provider is ready, move to it rather than wait for this one (once in a while, not back and forth)
-      onDry: () => { if (current === mine && sess && sess.standby && sess.standby.state === 'ready' && Date.now() - switchedAt > 30000) switchSource('stalls'); },
+      // the order when a stream falters (see msefeed.js for the steps before these): low with the provider quiet -> the other
+      // provider's copy, if it's ready (no stall at all); ran dry -> the same; otherwise hold and refill, then reconnect (server);
+      // a restart of the channel only for stalls that keep coming with no copy to move to (onBehind below)
+      onLow: () => { if (current === mine && sess && sess.standby && sess.standby.state === 'ready' && Date.now() - switchedAt > 30000) { Diag.log('live.ladder', { step: 'backup-early' }); switchSource('stalls'); } },
+      onDry: () => { if (current === mine && sess && sess.standby && sess.standby.state === 'ready' && Date.now() - switchedAt > 30000) { Diag.log('live.ladder', { step: 'backup-dry' }); switchSource('stalls'); } },
       onFatal: (err) => {
         if (current !== mine || $('#livePlayer').hidden) return;
         feed = null;
@@ -813,7 +817,8 @@ const Live = (() => {
   }
   // playback health: restart the channel once on its own, then explain and offer the options
   const warn = $('#lpWarn');
-  const watch = PlaybackWatch(video, { diag: () => ({ key: current ? `live:${current.id}` : '', kind: 'live' }), onBehind: (reason, n) => {
+  // (minStallMs: only stalls of 1.5 s or more count towards "keeps stalling"; the feed steps over shorter hitches itself, msefeed.js)
+  const watch = PlaybackWatch(video, { minStallMs: 1500, diag: () => ({ key: current ? `live:${current.id}` : '', kind: 'live' }), onBehind: (reason, n) => {
     if ($('#livePlayer').hidden || !current) return;
     if (reason === 'dropped') {
       // Restarting never helped here: the same channel dropped as many frames after every restart, and each one cost a few seconds
@@ -829,7 +834,10 @@ const Live = (() => {
         return;
       }
       if (n < 3) return;   // a passing burst: say nothing until it keeps happening
-    } else if (n === 1) { toast('Picture was falling behind, so the channel was restarted.'); tune(true, current); return; }
+    } else if (sess && sess.standby && sess.standby.state === 'ready' && Date.now() - switchedAt > 30000) {
+      // real stalls, again and again, with the other provider's copy ready: move to it (seamless) before restarting anything
+      Diag.log('live.ladder', { step: 'backup', strike: n }); switchSource('stalls'); return;
+    } else if (n === 1) { Diag.log('live.ladder', { step: 'restart', strike: n }); toast('Picture kept stalling, so the channel was restarted.'); tune(true, current); return; }
     warn.replaceChildren(h('span', {}, `This channel keeps ${reason === 'dropped' ? 'dropping frames' : 'stalling'}; your computer may be struggling with it.`),
       h('button', { class: 'btn sm', onclick: () => { warn.hidden = true; refresh(); } }, 'Refresh'),
       playlist.length > 1 && h('button', { class: 'btn ghost sm', onclick: () => { warn.hidden = true; zap(1); } }, 'Next channel'),
