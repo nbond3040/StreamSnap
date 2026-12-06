@@ -14,7 +14,8 @@ const Player = (() => {
     const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60;
     return (h ? `${h}:${String(m).padStart(2, '0')}` : m) + `:${String(s).padStart(2, '0')}`;
   };
-  const cur = () => offset + (video.currentTime || 0);
+  let rest = null, restTimer = null;   // rest: { at } while a long pause has let go of the stream (see goToRest)
+  const cur = () => (rest ? rest.at : offset + (video.currentTime || 0));
   const total = () => duration || video.duration || 0;
   const resLabel = (r) => (r === '2160p' ? '4K' : r);
 
@@ -72,6 +73,7 @@ const Player = (() => {
    */
   async function setSource(at, play) {
     at = Math.max(0, at || 0);
+    rest = null;
     const seq = ++srcSeq;
     pendingSeek = 0; video.defaultPlaybackRate = 1;
     status('spin', mode === 'compat' ? 'Preparing stream (compatibility mode)…' : 'Buffering…');
@@ -283,12 +285,41 @@ const Player = (() => {
   } });
 
   // ---------- controls ----------
-  function toggle() { video.paused ? video.play().catch(() => {}) : video.pause(); }
+  function toggle() { if (rest) return wakeFromRest(); video.paused ? video.play().catch(() => {}) : video.pause(); }
+
+  // ---------- a long pause lets go of the stream ----------
+  // A paused episode once grew the window to gigabytes and took the computer down with it. Paused for two minutes, the player now
+  // keeps its place and the picture on screen (a still of the frame) and lets go of the stream: the loaded video, the decoder, the
+  // connection. Play (from anywhere: the button, a key, the phone) opens it again at the same spot, in a second or two.
+  const REST_MS = (() => { try { return Number(localStorage.getItem('ss.restMs')) || 2 * 60000; } catch { return 2 * 60000; } })();   // (the setting: testing)
+  video.addEventListener('pause', () => { clearTimeout(restTimer); restTimer = setTimeout(goToRest, REST_MS); });
+  video.addEventListener('play', () => { clearTimeout(restTimer); if (rest) wakeFromRest(); });
+  function goToRest() {
+    if (!stream || rest || !video.paused || video.ended || root.hidden || !video.getAttribute('src')) return;
+    const at = cur();
+    try {   // the frame on screen stays, as a still
+      const c = document.createElement('canvas'); c.width = video.videoWidth; c.height = video.videoHeight;
+      if (c.width && c.height) { c.getContext('2d').drawImage(video, 0, 0); video.poster = c.toDataURL('image/jpeg', 0.85); }
+    } catch { /* no still: a black screen until play */ }
+    Diag.log('player.rest', { key: `vod:${stream.ref}`, at: Math.round(at), mode });
+    srcSeq++; stopFeed();
+    video.removeAttribute('src'); video.load();   // gives back the loaded video and the decoder
+    rest = { at };
+    paintSeek(at);
+  }
+  function wakeFromRest() {
+    if (!rest) return;
+    const at = rest.at;
+    Diag.log('player.wake', { key: stream ? `vod:${stream.ref}` : '', at: Math.round(at) });
+    setSource(at, true);
+  }
+  video.addEventListener('playing', () => { if (video.hasAttribute('poster')) video.removeAttribute('poster'); });   // (the still from a rest)
   let lastSeek = { t: -1, at: 0 };
   function seekTo(t) {
     t = Math.min(Math.max(0, t), Math.max(0, total() - 1));
     if (Math.abs(t - lastSeek.t) < 0.5 && Date.now() - lastSeek.at < 400) return;   // one click can arrive twice: don't open two streams
     lastSeek = { t, at: Date.now() };
+    if (rest) { rest.at = t; paintSeek(t); return; }   // let go of the stream: the new spot is where play will open it
     Diag.log('seek', { key: stream ? `vod:${stream.ref}` : '', from: Math.round(cur()), to: Math.round(t), mode });
     if (mode === 'compat' && feed && feed.buffered(t - offset)) { video.currentTime = t - offset; return; }   // already loaded: instant
     if (mode === 'compat') setSource(t, true);          // otherwise a converted stream is re-opened there
@@ -476,9 +507,13 @@ const Player = (() => {
     if (wasPaused) video.pause();
   }
   $('#pAudio').onclick = switchAudio;
+  // Caption tracks made from script can never be taken off a video: every rebuild (a new episode, a reload, a refreshed list) used
+  // to add a new set, with all their caption lines (17 tracks on one video in a report). A pool of them is reused instead.
+  const trackPool = [];
+  const trackAt = (i) => { while (trackPool.length <= i) trackPool.push(video.addTextTrack('subtitles', '', '')); return trackPool[i]; };
   function buildSubs() {
-    for (const t of subTracks) { t.track.mode = 'disabled'; }
-    subTracks = allSubs().map((s) => ({ sub: s, track: video.addTextTrack('subtitles', s.label, s.lang), cues: null }));
+    for (const tr of trackPool) { tr.mode = 'disabled'; for (const c of [...(tr.cues || [])]) tr.removeCue(c); }
+    subTracks = allSubs().map((s, i) => ({ sub: s, track: trackAt(i), cues: null }));
     const m = $('#pCCMenu');
     m.replaceChildren(h('div', { class: 'mh' }, 'Captions'),
       h('button', { class: 'on', 'data-i': -1, onclick: () => setSub(-1) }, 'Off'),
@@ -660,6 +695,7 @@ const Player = (() => {
     if (root.hidden) return;
     markProgress(); nowPlaying(null); token++; cancelAutoplay();
     stopFeed(); video.pause(); video.removeAttribute('src'); video.load();
+    clearTimeout(restTimer); rest = null; video.removeAttribute('poster');
     for (const t of subTracks) t.track.mode = 'disabled';
     root.hidden = true; $('#pWarn').hidden = true; document.body.style.overflow = '';
     if (document.fullscreenElement) document.exitFullscreen();
