@@ -30,8 +30,10 @@ const diag = require('./diag');
 const gpuenc = require('./gpu');
 const { PROVIDER_UA } = require('./xtream');
 
-const RING_MS = 45000, RING_MAX = 150e6;    // what each source keeps of what it received (the join is searched in this)
-const TAIL_MS = 25000, TAIL_MAX = 60e6;     // what a response remembers of what it sent (A's side of the join)
+// what each source keeps of what it received (the join is searched in this): 45 s, and at most 64 MB (45 s of a 10 Mbit/s channel;
+// a heavier one keeps a little less, still plenty to line up by sound)
+const RING_MS = 45000, RING_MAX = 64e6;
+const TAIL_MS = 25000, TAIL_MAX = 32e6;     // what a response remembers of what it sent (A's side of the join: its last 20 s are used)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sessions = new Map();
 const PLACEHOLDER = 'This event isn’t on yet: the provider is showing a placeholder.';

@@ -530,7 +530,7 @@ function embeddedJob(ref, n, sample = null) {
   const job = { text: '', done: false, error: null, waiters: [] };
   const wake = () => { const w = job.waiters; job.waiters = []; w.forEach((f) => f()); };
   embeddedSubs.set(key, job);
-  while (embeddedSubs.size > 30) embeddedSubs.delete(embeddedSubs.keys().next().value);
+  while (embeddedSubs.size > 8) embeddedSubs.delete(embeddedSubs.keys().next().value);   // (each holds a whole subtitle track's text)
   (async () => {
     const url = await checkedUrl(ref);
     const raw = probes.has(ref) ? await probes.get(ref).catch(() => null) : null, st = streamsByRef.get(ref) || {};

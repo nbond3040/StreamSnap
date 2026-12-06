@@ -62,10 +62,17 @@ async function upstream(e, range, signal) {
   return r;
 }
 
-/** Pour a response body into a Fill. */
-async function pour(r, fill, e) {
-  try { for await (const c of Readable.fromWeb(r.body)) { fill.push(c); e.onBytes(c.length); } fill.finish(); }
-  catch (err) { fill.finish(err); }
+/** Pour a response body into a Fill, never more than `max` bytes (a server that ignored the range's end would otherwise have the
+ *  whole file poured into memory). */
+async function pour(r, fill, e, max = HEAD) {
+  try {
+    for await (const c of Readable.fromWeb(r.body)) {
+      const room = max - fill.len;
+      fill.push(c.length > room ? c.subarray(0, room) : c); e.onBytes(Math.min(c.length, room));
+      if (fill.len >= max) { r.body.cancel().catch(() => {}); break; }
+    }
+    fill.finish();
+  } catch (err) { fill.finish(err); }
 }
 
 /** Start fetching the start and the end of the file (if not already). Resolves when the size is known; null = can't be cached. */
@@ -90,7 +97,7 @@ function warm(key, { getUrl, onBytes = () => {}, label = '' }) {
       e.tail = new Fill(ts);
       const tt = Date.now();
       upstream(e, `bytes=${ts}-`, ac.signal)
-        .then((t) => { if (t.status !== 206) { t.body && t.body.cancel().catch(() => {}); throw new Error(`answered ${t.status}`); } return pour(t, e.tail, e); })
+        .then((t) => { if (t.status !== 206) { t.body && t.body.cancel().catch(() => {}); throw new Error(`answered ${t.status}`); } return pour(t, e.tail, e, total - ts); })
         .then(() => { if (!e.tail.error) diag.log('src.tail', { ref: key, ms: Date.now() - tt }); }, (err) => e.tail.finish(err));
     }
     diag.log('src.open', { ref: key, ms: Date.now() - t0, mb: Math.round(total / 1e6) });
