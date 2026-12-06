@@ -142,6 +142,12 @@ function summarize(events, sinceMs) {
     const tally = {}; crashes.forEach((c) => { const k = `${c.proc === 'window' ? 'the window' : c.proc} (${c.reason})`; tally[k] = (tally[k] || 0) + 1; });
     findings.push(`Something crashed ${crashes.length} time(s): ${Object.entries(tally).map(([k, n]) => `${k} ×${n}`).join(', ')}.`);
   }
+  // the window's memory (RAM + swap): how large it got, and whether it had to be reloaded for it (desktop/main.cjs, watchMemory)
+  const mem = ev.filter((e) => e.type === 'app.mem' || e.type === 'app.mem.high');
+  if (mem.some((e) => e.type === 'app.mem.high') || counts('app.mem.reload')) {
+    const top = mem.reduce((a, e) => ((e.windowMB || 0) > (a.windowMB || 0) ? e : a), {});
+    findings.push(`The window's memory grew large: up to ${top.windowMB} MB (JS ${top.heapMB ?? '?'} MB, ${top.nodes ?? '?'} page elements, on ${top.view || '?'}${top.video ? `, video ${top.paused ? 'paused' : 'playing'}, ${top.bufferedS} s loaded, ${top.cues} caption lines` : ''})${counts('app.mem.reload') ? `; reloaded ${counts('app.mem.reload')} time(s) to keep the computer from running out` : ''}.`);
+  }
   // captions: how often a file-matched track was found, and how often timing had to be fixed by hand (the last delay set per video)
   const lists = ev.filter((e) => e.type === 'subs.list');
   if (lists.length) findings.push(`Captions were looked up for ${lists.length} video(s); ${lists.filter((e) => e.forFile > 0).length} had a track made for that exact file${lists.some((e) => !e.hashed) ? ` (${lists.filter((e) => !e.hashed).length} couldn’t be fingerprinted)` : ''}.`);

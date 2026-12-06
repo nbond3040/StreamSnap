@@ -76,7 +76,8 @@ function watchForCrashes(url) {
     reloads.push(now);
     diag.log('app.recover', { why, done: true });
     // not from inside the crash event itself: a load started there is dropped
-    setTimeout(() => { if (!win.isDestroyed()) win.loadURL(url + '?recovered=1').catch(() => {}); }, 500);
+    // (after a memory reload the page offers to resume rather than playing by itself: the video may have been paused)
+    setTimeout(() => { if (!win.isDestroyed()) win.loadURL(url + (why === 'memory' ? '?recovered=memory' : '?recovered=1')).catch(() => {}); }, 500);
   };
   let lastGone = 0;
   win.webContents.on('render-process-gone', (_e, d) => {
@@ -85,6 +86,7 @@ function watchForCrashes(url) {
     diag.log('app.crash', { proc: 'window', reason: d.reason, exitCode: d.exitCode });
     if (d.reason !== 'clean-exit' && !win.isDestroyed()) reload('crash');
   });
+  watchMemory(diag, reload);
   let hung = 0, hungTimer = null;
   win.webContents.on('unresponsive', () => {
     hung = Date.now(); diag.log('app.hang', {});
@@ -107,6 +109,42 @@ function watchForCrashes(url) {
   const write = (clean) => { try { fs.writeFileSync(marker, JSON.stringify({ pid: process.pid, start: started, clean })); } catch { /* read-only */ } };
   write(false);
   app.on('will-quit', () => write(true));
+}
+/**
+ * The window once grew to about 7 GB (with 3.6 GB of it swapped out) over a paused episode, ran the computer out of memory, crashed,
+ * and took other apps (Steam's helper) down with it. Every 30 s: how much memory the window, the graphics process and the app hold
+ * (RAM plus swap, from /proc where there is one) is logged once it's large, with what the page was doing, so a report shows what
+ * grew; and a window past a limit is reloaded the way a crashed one is (it offers to carry on with what was playing).
+ */
+function watchMemory(diag, reload) {
+  const os = require('os');
+  const totalMB = os.totalmem() / 1048576;
+  const WARN = Number(process.env.STREAMSNAP_MEM_WARN_MB) || Math.max(1200, totalMB * 0.1), LIMIT = Number(process.env.STREAMSNAP_MEM_LIMIT_MB) || Math.max(2500, totalMB * 0.25);   // (the variables: testing)
+  const mbOf = (p) => {
+    try {
+      const st = fs.readFileSync(`/proc/${p.pid}/status`, 'utf8');
+      const kb = (k) => Number((new RegExp(`^${k}:\\s+(\\d+)`, 'm').exec(st) || [])[1] || 0);
+      return (kb('VmRSS') + kb('VmSwap')) / 1024;
+    } catch { return ((p.memory && p.memory.workingSetSize) || 0) / 1024; }
+  };
+  let last = 0, peak = 0;
+  setInterval(async () => {
+    if (!win || win.isDestroyed()) return;
+    const by = { window: 0, gpu: 0, app: 0, other: 0 };
+    for (const p of app.getAppMetrics()) by[{ Tab: 'window', GPU: 'gpu', Browser: 'app' }[p.type] || 'other'] += mbOf(p);
+    const now = Date.now(), w = by.window;
+    peak = Math.max(peak, w);
+    if (w < WARN && now - last < 10 * 60000) return;   // small: once every ten minutes, as a baseline
+    last = now;
+    // what the page was doing (a slow or frozen page answers nothing: the numbers above still go in)
+    const page = await Promise.race([win.webContents.executeJavaScript(`(() => { const v = [...document.querySelectorAll('video')].find((x) => x.src || x.currentSrc);
+      return { heapMB: Math.round(performance.memory.usedJSHeapSize / 1048576), nodes: document.getElementsByTagName('*').length, view: location.hash.split('/')[1] || 'home',
+        video: v ? (v.id || 'video') : '', paused: v ? v.paused : null, bufferedS: v && v.buffered.length ? Math.round(v.buffered.end(v.buffered.length - 1) - v.buffered.start(0)) : 0,
+        cues: v ? [...v.textTracks].reduce((n, t) => n + (t.cues ? t.cues.length : 0), 0) : 0, tracks: v ? v.textTracks.length : 0 }; })()`, true).catch(() => null), new Promise((r) => setTimeout(() => r(null), 3000))]);
+    const f = { windowMB: Math.round(w), gpuMB: Math.round(by.gpu), appMB: Math.round(by.app), otherMB: Math.round(by.other), peakMB: Math.round(peak), ...(page || { page: 'no answer' }) };
+    diag.log(w > WARN ? 'app.mem.high' : 'app.mem', f);
+    if (w > LIMIT) { diag.log('app.mem.reload', { windowMB: Math.round(w), limitMB: Math.round(LIMIT) }); peak = 0; reload('memory'); }
+  }, 30000).unref();
 }
 function dumpsSince(t) {
   let n = 0;
