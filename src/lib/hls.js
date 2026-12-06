@@ -21,7 +21,12 @@ function parse(text, base) {
     const l = lines[i];
     if (l.startsWith('#EXT-X-STREAM-INF')) {
       const next = lines[i + 1];
-      if (next && !next.startsWith('#')) { out.variants.push({ bw: Number((/BANDWIDTH=(\d+)/i.exec(l) || [])[1]) || 0, url: new URL(next, base).href }); i++; }
+      if (next && !next.startsWith('#')) {
+        const res = /RESOLUTION=(\d+)x(\d+)/i.exec(l), fr = /FRAME-RATE=([\d.]+)/i.exec(l), codecs = (/CODECS="([^"]*)"/i.exec(l) || [])[1] || '';
+        out.variants.push({ bw: Number((/[^-]BANDWIDTH=(\d+)/i.exec(',' + l) || [])[1]) || 0, width: res ? +res[1] : 0, height: res ? +res[2] : 0, fps: fr ? Math.round(+fr[1]) : 0,
+          video: /avc1/i.test(codecs) ? 'h264' : /hvc1|hev1/i.test(codecs) ? 'hevc' : '', url: new URL(next, base).href });
+        i++;
+      }
     } else if (l.startsWith('#EXT-X-MEDIA-SEQUENCE:')) { out.seq = Number(l.split(':')[1]) || 0; seqSet = true; }
     else if (l.startsWith('#EXT-X-TARGETDURATION:')) out.target = Number(l.split(':')[1]) || 6;
     else if (l.startsWith('#EXTINF:')) dur = parseFloat(l.slice(8)) || 0;
@@ -53,7 +58,11 @@ async function open(url, { signal, backlog = 0, key = '', ua = '', giveUpMs = 20
       const text = await r.text();
       const p = parse(text, r.url || u);
       if (!p) throw Object.assign(new Error('Not an HLS playlist'), { notHls: true });
-      if (p.variants.length) { u = p.variants.sort((a, b) => b.bw - a.bw)[0].url; continue; }   // master playlist: the best variant
+      if (p.variants.length) {   // master playlist: the best variant (and what the provider says it is: worth knowing whether they say)
+        const top = p.variants.sort((a, b) => b.bw - a.bw)[0];
+        if (!masterSeen.has(key)) { masterSeen.add(key); diag.log('hls.master', { key, variants: p.variants.length, height: top.height || null, fps: top.fps || null, kbps: Math.round(top.bw / 1000) || null }); }
+        u = top.url; continue;
+      }
       media = r.url || u;
       return p;
     }
@@ -136,4 +145,29 @@ async function open(url, { signal, backlog = 0, key = '', ua = '', giveUpMs = 20
   return { target: first.target, complete: !!first.end, read: () => it.next().then((r) => (r.done ? { done: true } : { done: false, value: r.value })), cancel: () => it.return().catch(() => {}) };
 }
 
-module.exports = { open, parse };
+const masterSeen = new Set();
+
+/**
+ * What a channel's playlist says without fetching any video: { height, fps, kbps, video } from a master playlist's best variant
+ * (when the provider lists them), whether it's finished (`complete`: a placeholder before an event), and whether it's a live list
+ * at all. A few kilobytes; null when the channel has no usable playlist.
+ */
+async function inspect(url, { signal, ua = '', key = '' } = {}) {
+  const get = (u) => fetch(u, { signal: AbortSignal.any([signal || new AbortController().signal, AbortSignal.timeout(6000)]), headers: { 'user-agent': ua }, redirect: 'follow' });
+  let u = url, best = null;
+  for (let hop = 0; hop < 3; hop++) {
+    const r = await get(u).catch(() => null);
+    if (!r || !r.ok) { r && r.body && r.body.cancel().catch(() => {}); return null; }
+    const p = parse(await r.text(), r.url || u);
+    if (!p) return null;
+    if (p.variants.length) {
+      best = p.variants.sort((a, b) => b.bw - a.bw)[0];
+      if (key && !masterSeen.has(key)) { masterSeen.add(key); diag.log('hls.master', { key, variants: p.variants.length, height: best.height || null, fps: best.fps || null, kbps: Math.round(best.bw / 1000) || null }); }
+      u = best.url; continue;
+    }
+    return { complete: p.end, segments: p.segments.length, target: p.target, height: best ? best.height : 0, fps: best ? best.fps : 0, kbps: best ? Math.round(best.bw / 1000) : 0, video: best ? best.video : '' };
+  }
+  return null;
+}
+
+module.exports = { open, parse, inspect };

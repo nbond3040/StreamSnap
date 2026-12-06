@@ -1,0 +1,63 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('http');
+const os = require('os');
+const fs = require('fs');
+const path = require('path');
+process.env.STREAMSNAP_HOME = process.env.STREAMSNAP_HOME || fs.mkdtempSync(path.join(os.tmpdir(), 'sssweep-'));
+const hls = require('../src/lib/hls');
+const cq = require('../src/lib/chanquality');
+const sweep = require('../src/lib/qualitysweep');
+const xtream = require('../src/lib/xtream');
+
+// a provider: channel 1 lists its versions, 2 is a "coming up" placeholder, 3 has a plain playlist (sampled instead)
+function provider() {
+  const seen = [];
+  const srv = http.createServer((req, res) => {
+    seen.push(req.url);
+    const m3u = (t) => { res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' }); res.end(t); };
+    if (req.url.endsWith('/1.m3u8')) return m3u('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1280x720\nlow.m3u8\n#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=7000000,BANDWIDTH=8000000,RESOLUTION=1920x1080,FRAME-RATE=59.940,CODECS="avc1.640028,mp4a.40.2"\nhigh.m3u8\n');
+    if (req.url.endsWith('/high.m3u8')) return m3u('#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:5\n#EXTINF:6.0,\na.ts\n');
+    if (req.url.endsWith('/2.m3u8')) return m3u('#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\ncard.ts\n#EXT-X-ENDLIST\n');
+    if (req.url.endsWith('/3.m3u8')) return m3u('#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:9\n#EXTINF:6.0,\nb.ts\n');
+    res.writeHead(404); res.end();
+  });
+  return { srv, seen };
+}
+
+test('hls.inspect: versions from a master playlist, a finished one is a placeholder', async (t) => {
+  const { srv } = provider(); await new Promise((r) => srv.listen(0, r)); t.after(() => srv.close());
+  const base = `http://127.0.0.1:${srv.address().port}/live/u/p`;
+  const a = await hls.inspect(`${base}/1.m3u8`);
+  assert.deepEqual([a.height, a.fps, a.kbps, a.video, a.complete], [1080, 60, 8000, 'h264', false]);
+  assert.equal((await hls.inspect(`${base}/2.m3u8`)).complete, true);
+  assert.equal((await hls.inspect(`${base}/3.m3u8`)).height, 0);
+});
+
+test('chanquality: a placeholder card is not kept as the channel\'s quality', () => {
+  cq.record(9001, { height: 1080, fps: 30, kbps: 194, video: 'h264' }, 'check');
+  assert.equal(cq.get(9001), null);
+  cq.record(9002, { height: 1080, fps: 60, kbps: 9000, video: 'h264' }, 'check');
+  assert.equal(cq.get(9002).height, 1080); assert.ok(cq.get(9002).at);
+});
+
+test('sweep: idle only, playlist first, placeholders noted, the stream sampled when the playlist says nothing', async (t) => {
+  const { srv, seen } = provider(); await new Promise((r) => srv.listen(0, r)); t.after(() => srv.close());
+  const real = xtream.clientFor;
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  xtream.clientFor = () => ({ liveUrl: (id, ext) => `${base}/live/u/p/${id}.${ext === 'm3u8' ? 'm3u8' : 'ts'}` });
+  t.after(() => { xtream.clientFor = real; sweep._reset(); });
+  const cfg = { xtreamUrl: base, xtreamUser: 'u', xtreamPass: 'p', liveFormat: 'auto' };
+  let busy = true;
+  const o = { cfg: () => cfg, busy: () => busy, wanted: async () => [1, 2, 3] };
+  sweep._reset();   // (as if started long ago: no wait)
+  await sweep._step(o);
+  assert.equal(seen.length, 0, 'not while the app uses the provider');
+  busy = false;
+  for (let i = 0; i < 3; i++) await sweep._step(o);
+  assert.equal(cq.get(1).height, 1080); assert.equal(cq.get(1).how, 'playlist');
+  assert.ok(sweep.placeholder(2), 'channel 2 is a placeholder');
+  assert.ok(seen.some((u) => u.endsWith('/3.ts')), 'channel 3: sampled (its playlist says nothing)');
+  assert.ok(!seen.some((u) => u.endsWith('/1.ts')), 'channel 1: no video fetched');
+});

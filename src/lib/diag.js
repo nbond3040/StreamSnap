@@ -170,6 +170,13 @@ function summarize(events, sinceMs) {
     const how = {}; for (const e of joins) how[e.how] = (how[e.how] || 0) + 1;
     findings.push(`Live TV with two providers: ${sess.length} channel(s) played; a backup came up ${sb.filter((e) => e.ok).length} time(s) (${sb.filter((e) => !e.ok).length} failed); moved to the backup ${sw.length} time(s)${sw.length ? ` (${Object.entries(why).map(([k, v]) => `${k} ${v}`).join(', ')})` : ''}; streams joined ${Object.entries(how).map(([k, v]) => `by ${k} ${v}`).join(', ') || 'never'}.`);
   }
+  // channel quality: how it was found out (watching, a game card's check, the idle sweep's playlist or sample), and whether the
+  // providers' playlists say what they carry
+  const cqs = ev.filter((e) => e.type === 'channel.quality'), masters = ev.filter((e) => e.type === 'hls.master');
+  if (cqs.length || masters.length) {
+    const how = {}; for (const e of cqs) how[e.how] = (how[e.how] || 0) + 1;
+    findings.push(`Channel quality measured ${cqs.length} time(s) (${Object.entries(how).map(([k, v]) => `${k} ${v}`).join(', ') || 'none'}); ${counts('channel.placeholder')} placeholder card(s) ignored; playlists listing their versions: ${masters.length}${masters.length ? ` (${masters.filter((e) => e.height).length} with resolution, ${masters.filter((e) => e.kbps).length} with bitrate)` : ''}.`);
+  }
   // live: 60 fps channels this computer couldn't show without dropping frames
   const cut = ev.filter((e) => e.type === 'live.fps30');
   if (cut.length) findings.push(`Live TV switched 60 fps channels to 30 fps after dropped frames (${cut.length} time(s)).`);

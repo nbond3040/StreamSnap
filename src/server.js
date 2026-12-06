@@ -15,6 +15,7 @@ const xtream = require('./lib/xtream');
 const providers = require('./lib/providers');
 const live = require('./lib/live');
 const livesession = require('./lib/livesession');
+const qualitySweep = require('./lib/qualitysweep');
 const health = require('./lib/health');
 const probecache = require('./lib/probecache');
 const player = require('./lib/player');
@@ -1149,6 +1150,22 @@ function createServer(port) {
   diag.start(() => health.active() > 0);
   diag.log('app.start', { port, pid: process.pid });
   const sampler = setInterval(() => health.sample(), 5000);
+  // while nothing plays or records: measure what the channels people choose between really send (lib/qualitysweep.js)
+  qualitySweep.start({
+    cfg: () => config.loadConfig(),
+    busy: () => livesession._sessions.size > 0 || health.activeKinds().includes('live') || [...offline.active.values()].some((a) => a.kind === 'rec'),
+    wanted: async (cfg) => {
+      const { categories, channels } = await providers.catalog(cfg);
+      const now = Date.now(), d = config.loadData();
+      // events on now or within three hours (on now first), then every Lineup network with more than one copy (sports first)
+      const evs = liveEvents.collect(categories, channels, { now, schedules: {}, hidden: d.liveHiddenCats || [] })
+        .filter((e) => e.start != null && e.start - now < 3 * 3600000 && (e.end == null || e.end > now))
+        .sort((a, b) => (a.start > now) - (b.start > now) || a.start - b.start);
+      const rows = lineupOf(categories, channels).lineup.filter((r) => r.ids.length > 1);
+      const ids = [...evs.flatMap((e) => e.feeds), ...rows.flatMap((r) => r.ids)];
+      return [...new Set(ids)].slice(0, 600);
+    },
+  });
   if (sampler.unref) sampler.unref();
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');

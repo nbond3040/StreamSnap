@@ -297,6 +297,7 @@ function feedScore(ch, catLeague, league) {
   if (league && catLeague === league) s += 15;                               // the league's own package before a generic PPV slot
   if (/\(ES\)|ESPA[NÑ]OL|DEPORTES|SPANISH|\bLATINO\b/i.test(ch.name) || OTHER_LANG.test(ch.name)) s -= 30;
   if (cq.failedRecently(ch.id)) s -= 100;
+  if (require('./qualitysweep').placeholder(ch.id)) s -= 60;   // its playlist was a "coming up" card within the hour: not on yet
   return s;
 }
 

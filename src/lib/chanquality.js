@@ -47,8 +47,11 @@ function analyze(buf) {
 /** Keep what a channel was measured at (from watching it or from a quick check). */
 function record(id, info, how) {
   if (!info || !info.height) return;
+  // a "coming up" card before an event: a still picture at a couple of hundred kbit/s, sized like a real feed (one was stored as
+  // "1080p30" and ranked like one): not what the channel will send, so nothing is kept
+  if (info.kbps && info.kbps < 400 && info.height >= 540) { diag.log('channel.placeholder', { key: String(id), height: info.height, kbps: info.kbps, how }); return; }
   const prev = store.get(String(id));
-  const v = { height: info.height, fps: info.fps || 0, interlaced: !!info.interlaced, kbps: info.kbps || (prev && prev.kbps) || 0, video: info.video || '' };
+  const v = { height: info.height, fps: info.fps || 0, interlaced: !!info.interlaced, kbps: info.kbps || (prev && prev.kbps) || 0, video: info.video || '', at: Date.now(), how };
   store.set(String(id), v);
   diag.log('channel.quality', { key: String(id), ...v, how });
 }
@@ -74,6 +77,7 @@ const played = (id) => failures.delete(String(id));
 // A quality check holds a connection to the provider, and a plan may allow only one: watching a channel cancels any check at once.
 const checks = new Set();
 function cancelChecks() { for (const ac of checks) ac.abort(); checks.clear(); }
+const checking = () => checks.size > 0;
 
 /** Check one channel without watching it: read its first couple of megabytes (or 6 s), then let go of the connection. */
 async function measure(id, url, { maxBytes = 2.5e6, maxMs = 6000 } = {}) {
@@ -96,4 +100,4 @@ async function measure(id, url, { maxBytes = 2.5e6, maxMs = 6000 } = {}) {
   return info.height ? get(id) : null;
 }
 
-module.exports = { analyze, record, get, points, label, measure, cancelChecks, failed, failedRecently, played, _store: store };
+module.exports = { analyze, record, get, points, label, measure, cancelChecks, checking, failed, failedRecently, played, _store: store };
