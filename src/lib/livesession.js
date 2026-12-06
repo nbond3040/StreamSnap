@@ -209,7 +209,8 @@ class Session {
     // viewer started on). `lines` keeps the latest check per standby: { vs, at, same, delta } (delta: how much later the standby
     // receives the same moment, ms, used to join by the clock more precisely when the sound can't be matched at the switch)
     this.group = new Map([[this.primary, true]]); this.lines = new Map(); this.differs = new Map(); this.lining = false;
-    this.slowAt = 0; this.rotatedAt = 0;
+    this.slowAt = 0; this.rotatedAt = 0; this.switchedAt = 0;
+    this.leftFor = new Map();        // channel id -> when playing moved off it because it was in trouble (not "better" back onto it)
     this.upgraded = false; this.detachedAt = 0; this.closed = false; this.standbyAt = 0;
     this.timer = setInterval(() => this.tick().catch(() => {}), 1000);
   }
@@ -325,7 +326,8 @@ class Session {
    *  connected as the new standby. */
   promote(reason, keepOld = false) {
     const old = this.active, next = this.standby;
-    this.active = next; this.active.role = 'active'; this.standby = null;
+    this.active = next; this.active.role = 'active'; this.standby = null; this.switchedAt = Date.now();
+    if (['stalls', 'slow', 'silent', 'ended', 'failed', 'placeholder'].includes(reason)) this.leftFor.set(old.id, Date.now());
     if (keepOld && old.healthy()) { old.role = 'standby'; this.standby = old; }
     else { old.close(); this.shun(old.id, reason === 'ended' && old.state === 'failed' ? 'failed' : reason); }   // (moved off for a recording: nothing wrong with it)
     this.standbyAt = Date.now() - 6000;   // a new standby in ~2 s (tick), not 8
@@ -424,7 +426,10 @@ class Session {
       if (this.standby && !this.lining) this.checkLineup().catch(() => {});
       if (!this.standby && a.firstData && now - a.firstData > 4000 && now - this.standbyAt > 8000) { this.standbyAt = now; this.startStandby().catch(() => {}); }
       // once per tune: a clearly better picture on the standby (measured from its own data) that lines up with this one
-      if (!this.upgraded && this.standby && this.standby.healthy() && now - this.standby.firstData > 20000) {
+      // (never back onto a copy just left because it was in trouble: the player asked to leave a stalling 1080p feed for a 720p
+      // one, and this moved it straight back in the same second, flipping the picture between the two)
+      const sb = this.standby;
+      if (!this.upgraded && sb && sb.healthy() && now - sb.firstData > 20000 && now - this.switchedAt > 60000 && !(now - (this.leftFor.get(sb.id) || 0) < 10 * 60000)) {
         const qa = chanquality.get(a.id), qs = chanquality.get(this.standby.id);
         if (qa && qs && chanquality.points(qs) - chanquality.points(qa) >= 15) {
           this.upgraded = true;

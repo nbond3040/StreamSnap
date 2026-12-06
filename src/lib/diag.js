@@ -162,6 +162,9 @@ function summarize(events, sinceMs) {
     const peak = (k) => Math.max(...cpu.map((e) => e[k] || 0)), avg = (k) => Math.round(cpu.reduce((n, e) => n + (e[k] || 0), 0) / cpu.length);
     findings.push(`Processor use by StreamSnap (% of one core; ${cpu[cpu.length - 1].cores || '?'} cores): window avg ${avg('window')} / peak ${peak('window')}, graphics avg ${avg('gpu')} / peak ${peak('gpu')}, app avg ${avg('app')} / peak ${peak('app')}, converters avg ${avg('ffmpeg')} / peak ${peak('ffmpeg')}.`);
   }
+  // how the window is drawn (desktop session, graphics driver, what Chromium turned on): flicker and white patches come from here
+  const gi = ev.filter((e) => e.type === 'gpu.info').slice(-1)[0];
+  if (gi) findings.push(`Window drawing: ${gi.session || 'unknown'} session${gi.wayland && gi.ozone.startsWith('x11') ? ' (the window runs through XWayland)' : ''}${gi.desktop ? `, ${gi.desktop}` : ''}; graphics ${gi.vendor === '0x10de' ? 'NVIDIA' : gi.vendor === '0x1002' ? 'AMD' : gi.vendor === '0x8086' ? 'Intel' : gi.vendor || 'unknown'} ${gi.driver || ''}; compositing ${gi.compositing}, rasterization ${gi.rasterization}, video decoding ${gi.video}.`);
   // two providers: how often the stand-by was there, how often playback moved to it and why, and how the joins lined up
   const sess = ev.filter((e) => e.type === 'live.session'), sw = ev.filter((e) => e.type === 'live.switch'), joins = ev.filter((e) => e.type === 'live.join');
   if (sess.some((e) => e.providers > 1) || sw.length) {

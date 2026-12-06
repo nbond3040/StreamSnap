@@ -142,3 +142,18 @@ test('a provider falling behind: playing moves to a backup that keeps up, and th
   assert.equal(ss.active, b); assert.equal(ss.standby, a, 'kept as the backup'); assert.equal(finished, 1);
   assert.equal(ss.switchNote.reason, 'slow');
 });
+
+test('never moved back onto a feed just left for stalling, even if its picture is better (the picture flipped between the two)', async (t) => {
+  const chanquality = require('../src/lib/chanquality');
+  const ss = session(t, [P2 + 7]);
+  const hd = fakeSource(1), sd = ss.standby = fakeSource(P2 + 7);
+  ss.active = hd; sd.role = 'standby'; hd.firstData = sd.firstData = Date.now() - 60000;
+  ss.pipe = { src: hd, finishing: false, lastSentAt: Date.now(), tailBytes: () => Buffer.alloc(300_000), finish() {}, kill() {} };
+  t.mock.method(chanquality, 'get', (id) => (id === 1 ? { height: 1080, fps: 60, kbps: 9800 } : { height: 720, fps: 30, kbps: 3500 }));
+  t.mock.method(align, 'joinPoint', async () => ({ pos: 0, overlap: 2, score: 1, aheadBy: 5 }));
+  assert.equal(ss.switchTo('stalls', true), true);   // the player: the 1080p one keeps stalling
+  assert.equal(ss.active, sd); assert.equal(ss.standby, hd);
+  ss.switchedAt -= 120000;   // even a while later
+  await ss.tick();
+  assert.equal(ss.active, sd, 'stays on the one that plays');
+});

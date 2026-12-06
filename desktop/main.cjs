@@ -61,6 +61,24 @@ async function start() {
 }
 
 /**
+ * How the window is drawn: the desktop session (X11, or Wayland, where an X11 app runs through XWayland), the graphics driver and
+ * what Chromium has turned on. Parts of the window flickering white (nothing drawn there) come from this layer, not the page: the
+ * report needs it to tell a driver problem from an app one.
+ */
+function logDrawing(diag) {
+  app.getGPUInfo('basic').then((info) => {
+    const dev = (info.gpuDevice || []).find((d) => d.active) || (info.gpuDevice || [])[0] || {};
+    const aux = info.auxAttributes || {};
+    const status = app.getGPUFeatureStatus(), off = Object.entries(status).filter(([, v]) => !/^enabled/.test(v)).map(([k, v]) => `${k}: ${v}`);
+    diag.log('gpu.info', { session: process.env.XDG_SESSION_TYPE || '', desktop: process.env.XDG_CURRENT_DESKTOP || '', wayland: !!process.env.WAYLAND_DISPLAY,
+      ozone: app.commandLine.getSwitchValue('ozone-platform') || app.commandLine.getSwitchValue('ozone-platform-hint') || 'x11 (default)',
+      vendor: dev.vendorId ? `0x${dev.vendorId.toString(16)}` : '', driver: dev.driverVersion || aux.driverVersion || '', gl: String(aux.glRenderer || '').slice(0, 80),
+      glVersion: String(aux.glVersion || '').slice(0, 60), compositing: status.gpu_compositing, rasterization: status.rasterization, video: status.video_decode,
+      notOn: off.join('; ').slice(0, 200), flags: process.argv.slice(2).filter((a) => a.startsWith('--')).join(' ').slice(0, 200) });
+  }).catch(() => {});
+}
+
+/**
  * A crashed or frozen window used to leave a blank or stuck StreamSnap with nothing in the diagnostics. Now every crash of the
  * window or of Chromium's helper processes (graphics, video decoding, network) is logged, a crashed window is reloaded by itself
  * (it then offers to carry on with whatever was playing), and a window that stays frozen is restarted the same way.
@@ -97,6 +115,7 @@ function watchForCrashes(url) {
   app.on('child-process-gone', (_e, d) => {
     if (d.reason !== 'clean-exit') diag.log('app.crash', { proc: d.type, name: d.name || d.serviceName || '', reason: d.reason, exitCode: d.exitCode });
   });
+  logDrawing(diag);
 
   // The last run ended without quitting (the whole app crashed, was killed, or the computer went down)?
   if (SMOKE) return;
