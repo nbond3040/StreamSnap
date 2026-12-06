@@ -44,12 +44,15 @@ function analyze(buf) {
   });
 }
 
+const placeholders = new Map();   // id -> when it was last seen showing a "coming up" card
+/** Was channel `id` showing a placeholder card within `ms`? */
+const placeholderSince = (id, ms) => Date.now() - (placeholders.get(String(id)) || 0) < ms;
 /** Keep what a channel was measured at (from watching it or from a quick check). */
 function record(id, info, how) {
   if (!info || !info.height) return;
   // a "coming up" card before an event: a still picture at a couple of hundred kbit/s, sized like a real feed (one was stored as
   // "1080p30" and ranked like one): not what the channel will send, so nothing is kept
-  if (info.kbps && info.kbps < 400 && info.height >= 540) { diag.log('channel.placeholder', { key: String(id), height: info.height, kbps: info.kbps, how }); return; }
+  if (info.kbps && info.kbps < 400 && info.height >= 540) { placeholders.set(String(id), Date.now()); diag.log('channel.placeholder', { key: String(id), height: info.height, kbps: info.kbps, how }); return; }
   const prev = store.get(String(id));
   const v = { height: info.height, fps: info.fps || 0, interlaced: !!info.interlaced, kbps: info.kbps || (prev && prev.kbps) || 0, video: info.video || '', at: Date.now(), how };
   store.set(String(id), v);
@@ -100,4 +103,4 @@ async function measure(id, url, { maxBytes = 2.5e6, maxMs = 6000 } = {}) {
   return info.height ? get(id) : null;
 }
 
-module.exports = { analyze, record, get, points, label, measure, cancelChecks, checking, failed, failedRecently, played, _store: store };
+module.exports = { analyze, record, get, placeholderSince, points, label, measure, cancelChecks, checking, failed, failedRecently, played, _store: store };

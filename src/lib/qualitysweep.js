@@ -1,5 +1,5 @@
 'use strict';
-/* While nothing plays or records: find out what the channels people choose between really send.
+/* While nothing plays or records (a movie or show playing counts: no checks competing with it for the computer): find out what the channels people choose between really send.
 
    Which copy of a network, which feed of a game, plays first is decided by measured quality (lib/chanquality.js) where it's known,
    and by the channel's name ("FHD", "4K") where it isn't, which is often wrong both ways. Measuring means connecting, and a plan
@@ -19,6 +19,7 @@ const { PROVIDER_UA } = require('./xtream');
 
 const TICK_MS = 15000, FRESH_MS = 24 * 3600000, NOT_ON_MS = 60 * 60000, PER_HOUR = 120, START_AFTER_MS = 2 * 60000;
 const notOn = new Map();     // channel id -> when its playlist was a placeholder
+const gaveNothing = new Map();   // channel id -> when a check got nothing usable (off air, refused): not tried again for 6 hours
 let queue = [], builtAt = 0, timer = null, running = false, done = [], startedAt = 0;
 const stats = { playlist: 0, measured: 0, placeholders: 0, failed: 0 };
 
@@ -48,7 +49,9 @@ async function step(o) {
       builtAt = now;
       queue = (await o.wanted(cfg)).filter((id) => {
         const q = chanquality.get(id);
-        return !(q && q.at && now - q.at < FRESH_MS) && !(now - (notOn.get(id) || 0) < NOT_ON_MS) && !chanquality.failedRecently(id);
+        // (a placeholder found by a stream check counts too: the same "coming up" slots were measured every 9 minutes, all day)
+        return !(q && q.at && now - q.at < FRESH_MS) && !(now - (notOn.get(id) || 0) < NOT_ON_MS) && !chanquality.placeholderSince(id, NOT_ON_MS)
+          && !(now - (gaveNothing.get(id) || 0) < 6 * 3600000) && !chanquality.failedRecently(id);
       });
       if (queue.length) diag.log('quality.sweep', { queued: queue.length, ...stats });
     }
@@ -72,10 +75,12 @@ async function one(cfg, id, o) {
   }
   // 2) the stream itself, briefly
   const q = await chanquality.measure(id, providers.liveUrl(cfg, id));
-  if (q) stats.measured++; else stats.failed++;
+  if (q) stats.measured++;
+  else if (chanquality.placeholderSince(id, 60000)) { notOn.set(id, Date.now()); stats.placeholders++; }
+  else if (!o.busy()) { gaveNothing.set(id, Date.now()); stats.failed++; }   // (not when it was cut short for something starting to play)
 }
 
 /** Is this slot showing a placeholder (its playlist was finished, within the last hour)? */
 const placeholder = (id) => Date.now() - (notOn.get(Number(id)) || 0) < NOT_ON_MS;
 
-module.exports = { start, stop, placeholder, _step: step, _stats: stats, _notOn: notOn, _reset() { queue = []; builtAt = 0; done = []; startedAt = 0; running = false; notOn.clear(); Object.assign(stats, { playlist: 0, measured: 0, placeholders: 0, failed: 0 }); } };
+module.exports = { start, stop, placeholder, _step: step, _stats: stats, _notOn: notOn, _reset() { queue = []; builtAt = 0; done = []; startedAt = 0; running = false; notOn.clear(); gaveNothing.clear(); Object.assign(stats, { playlist: 0, measured: 0, placeholders: 0, failed: 0 }); } };

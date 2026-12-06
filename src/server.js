@@ -1156,7 +1156,8 @@ function createServer(port) {
   // while nothing plays or records: measure what the channels people choose between really send (lib/qualitysweep.js)
   qualitySweep.start({
     cfg: () => config.loadConfig(),
-    busy: () => livesession._sessions.size > 0 || health.activeKinds().includes('live') || [...offline.active.values()].some((a) => a.kind === 'rec'),
+    // (anything playing counts, a movie too: the sweep's downloads and ffprobe runs ran under a whole episode)
+    busy: () => livesession._sessions.size > 0 || health.activeKinds().length > 0 || [...offline.active.values()].some((a) => a.kind === 'rec'),
     wanted: async (cfg) => {
       const { categories, channels } = await providers.catalog(cfg);
       const now = Date.now(), d = config.loadData();

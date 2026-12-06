@@ -27,6 +27,8 @@ export STREAMSNAP_NO_DESKTOP=1
 # Chromium's sandbox needs either the setuid helper or unprivileged user namespaces; without the helper set up, skip it.
 # (The window only ever loads StreamSnap's own local page; links open in your browser.)
 [ -u "$HERE/electron/chrome-sandbox" ] || set -- --no-sandbox "$@"
+# no system core dumps (Chromium's own small crash dump is kept): a crashed window stayed frozen while ~120 MB were written
+[ -n "$STREAMSNAP_COREDUMPS" ] || ulimit -c 0 2>/dev/null
 exec "$HERE/electron/electron" "$HERE/app/desktop/main.cjs" "$@"
 LAUNCH
 chmod 755 "$ROOT/streamsnap"

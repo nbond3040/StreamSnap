@@ -66,7 +66,8 @@ async function start() {
  * report needs it to tell a driver problem from an app one.
  */
 function logDrawing(diag) {
-  app.getGPUInfo('basic').then((info) => {
+  // (after the graphics process is up: read at once, it said "disabled" for everything)
+  setTimeout(() => app.getGPUInfo('complete').then((info) => {
     const dev = (info.gpuDevice || []).find((d) => d.active) || (info.gpuDevice || [])[0] || {};
     const aux = info.auxAttributes || {};
     const status = app.getGPUFeatureStatus(), off = Object.entries(status).filter(([, v]) => !/^enabled/.test(v)).map(([k, v]) => `${k}: ${v}`);
@@ -75,7 +76,7 @@ function logDrawing(diag) {
       vendor: dev.vendorId ? `0x${dev.vendorId.toString(16)}` : '', driver: dev.driverVersion || aux.driverVersion || '', gl: String(aux.glRenderer || '').slice(0, 80),
       glVersion: String(aux.glVersion || '').slice(0, 60), compositing: status.gpu_compositing, rasterization: status.rasterization, video: status.video_decode,
       notOn: off.join('; ').slice(0, 200), flags: process.argv.slice(2).filter((a) => a.startsWith('--')).join(' ').slice(0, 200) });
-  }).catch(() => {});
+  }).catch(() => {}), 20000).unref();
 }
 
 /**
@@ -124,6 +125,7 @@ function watchForCrashes(url) {
     const last = JSON.parse(fs.readFileSync(marker, 'utf8'));
     if (last && !last.clean) diag.log('app.unclean', { lastStart: last.start, dumps: dumpsSince(last.start) });
   } catch { /* first run */ }
+  reportDumps(diag);
   const started = Date.now();
   const write = (clean) => { try { fs.writeFileSync(marker, JSON.stringify({ pid: process.pid, start: started, clean })); } catch { /* read-only */ } };
   write(false);
@@ -165,6 +167,32 @@ function watchMemory(diag, reload) {
     if (w > LIMIT) { diag.log('app.mem.reload', { windowMB: Math.round(w), limitMB: Math.round(LIMIT) }); peak = 0; reload('memory'); }
   }, 30000).unref();
 }
+/** Each crash dump not reported yet (last 7 days): where it crashed, for the diagnostics (lib/minidump.js). */
+function reportDumps(diag) {
+  const minidump = require('../src/lib/minidump');
+  const seenFile = path.join(require('../src/lib/config').dir, 'crashes-seen.json');
+  let seen = [];
+  try { seen = JSON.parse(fs.readFileSync(seenFile, 'utf8')); } catch { /* none yet */ }
+  const found = [];
+  const walk = (d, depth) => {
+    let list = []; try { list = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+    for (const e of list) {
+      const f = path.join(d, e.name);
+      if (e.isDirectory() && depth < 3) walk(f, depth + 1);
+      else if (e.name.endsWith('.dmp') && !seen.includes(e.name)) { try { if (Date.now() - fs.statSync(f).mtimeMs < 7 * 86400000) found.push({ f, name: e.name }); } catch { /* gone */ } }
+    }
+  };
+  try { walk(app.getPath('crashDumps'), 0); } catch { return; }
+  for (const { f, name } of found.slice(0, 10)) {
+    const d = minidump.read(f);
+    seen.push(name);
+    if (!d) continue;
+    diag.log('app.crashdump', { proc: d.proc || '?', signal: d.signal, at: d.module + '+' + d.offset, when: d.at ? new Date(d.at).toISOString() : '', build: (d.buildId || '').slice(0, 40),
+      stack: d.frames.map((x) => (x.module === 'electron' ? '' : x.module + '+') + x.offset).join(' ').slice(0, 400) });
+  }
+  try { fs.writeFileSync(seenFile, JSON.stringify(seen.slice(-200))); } catch { /* read-only */ }
+}
+
 function dumpsSince(t) {
   let n = 0;
   const walk = (d, depth) => {
