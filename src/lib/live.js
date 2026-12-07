@@ -41,18 +41,52 @@ function ffmpegArgs(url, info, delayMs = 0, maxH = 1080, encoder = 'cpu', maxFps
   // ffmpeg went through each at full speed on every core: the processor jumped to 100% every few seconds. Decode on the graphics
   // card when converting there, and keep the processor's share to a few threads either way.
   const dec = copy ? [] : [...(encoder === 'nvenc' ? gpuenc.decodeArgs() : []), '-threads', String(LIVE_THREADS)];
-  // keep the sound locked to the stream's timestamps (fills gaps, trims overlaps), then apply the user's offset
+  const d = Math.max(-5000, Math.min(5000, Math.round(delayMs) || 0));
+  const audio = info.audio === 'opus' && !d ? ['-c:a', 'copy'] : opusArgs(delayMs);
+  return ['-v', 'error', '-nostats', '-progress', 'pipe:2', '-fflags', '+genpts+discardcorrupt', ...inputArgs(url, dec), '-map', '0:v:0?', '-map', '0:a:0?', '-sn', ...video, ...audio, ...MP4_OUT];
+}
+
+/** The sound as Opus, locked to the stream's timestamps (fills gaps, trims overlaps, starts at 0), with the user's offset applied. */
+function opusArgs(delayMs = 0) {
   const d = Math.max(-5000, Math.min(5000, Math.round(delayMs) || 0));
   const afilters = ['aresample=async=1000:first_pts=0', ...(d > 0 ? [`adelay=${d}:all=1`] : d < 0 ? [`atrim=start=${(-d / 1000).toFixed(3)}`, 'asetpts=PTS-STARTPTS'] : [])];
-  const audio = info.audio === 'opus' && !d ? ['-c:a', 'copy'] : ['-c:a', 'libopus', '-b:a', '128k', '-ac', '2', '-strict', '-2', '-af', afilters.join(',')];
-  const input = /^https?:/.test(url)
-    ? ['-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '4', '-rw_timeout', '15000000', '-user_agent', PROVIDER_UA, ...dec, '-i', url]
-    // the server feeds the stream in itself (url is 'pipe:0'). Up to 5 s / 5 MB to find each stream's set-up: a channel joined between
-    // two keyframes has no picture parameters (SPS/PPS) or audio format yet, and with half a second ffmpeg gave up ("non-existing PPS",
-    // "Error while filtering: Invalid argument") and the channel "didn't play". It stops looking as soon as it has them.
-    : ['-probesize', '5000000', '-analyzeduration', '5000000', '-f', 'mpegts', ...dec, '-i', url];
-  return ['-v', 'error', '-nostats', '-progress', 'pipe:2', '-fflags', '+genpts+discardcorrupt', ...input, '-map', '0:v:0?', '-map', '0:a:0?', '-sn', ...video, ...audio,
-    '-avoid_negative_ts', 'make_zero', '-flush_packets', '1', '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-frag_duration', '1000000', 'pipe:1'];
+  return ['-c:a', 'libopus', '-b:a', '128k', '-ac', '2', '-strict', '-2', '-af', afilters.join(',')];
+}
+
+/** ffmpeg's input options for the provider's stream (`dec`: decoding options, which go before -i). */
+const inputArgs = (url, dec = []) => (/^https?:/.test(url)
+  ? ['-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '4', '-rw_timeout', '15000000', '-user_agent', PROVIDER_UA, ...dec, '-i', url]
+  // the server feeds the stream in itself (url is 'pipe:0'). Up to 5 s / 5 MB to find each stream's set-up: a channel joined between
+  // two keyframes has no picture parameters (SPS/PPS) or audio format yet, and with half a second ffmpeg gave up ("non-existing PPS",
+  // "Error while filtering: Invalid argument") and the channel "didn't play". It stops looking as soon as it has them.
+  : ['-probesize', '5000000', '-analyzeduration', '5000000', '-f', 'mpegts', ...dec, '-i', url]);
+
+/** What the player gets: fragmented MP4, a fragment a second, on stdout. */
+const MP4_OUT = ['-avoid_negative_ts', 'make_zero', '-flush_packets', '1', '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-frag_duration', '1000000', 'pipe:1'];
+
+/**
+ * RTX Video Super Resolution (lib/vsr.js): the conversion in two ffmpeg runs with the AI model (src/vsr/worker.py) between them.
+ *   decode: the channel -> its picture at a steady frame rate from 0, as NV12 (the decoder's own YUV: the worker converts it on the
+ *           card), and its sound as Opus in NUT (straight to encode; NUT passes each packet on at once, Matroska held it back for seconds)
+ *   encode: the enlarged picture (NV12 from the worker, which NVENC takes as it is) + the sound -> NVENC -> fragmented MP4 (stdout)
+ * (Colour conversions in ffmpeg, to RGB on the processor and back with scale_cuda, took about six processor cores at 720p60.)
+ * The picture loses its timestamps on the way through the model, so both halves start at 0 (`fps=...:start_time=0` repeats the first
+ * frame over any gap before it, the sound's aresample first_pts=0 pads with silence) and the encoder counts frames at the same rate.
+ * @param plan  from vsr.plan(): { inW, inH, outW, outH, rate }
+ * @param io    the links between the parts (named pipes, lib/vsr.js chain): rgbOut/audioOut written by decode, rgbIn/audioIn read by encode
+ */
+function vsrArgs(url, info, delayMs, plan, io = { rgbOut: 'pipe:1', audioOut: 'pipe:3', rgbIn: 'pipe:3', audioIn: 'pipe:4' }) {
+  const deint = info.interlaced ? ['yadif=0:-1:1'] : [];
+  const decode = ['-v', 'error', '-nostats', '-fflags', '+genpts+discardcorrupt', ...inputArgs(url, [...gpuenc.decodeArgs(), '-threads', String(LIVE_THREADS)]),
+    '-map', '0:v:0', '-sn', '-an', '-vf', [...deint, `fps=fps=${plan.rate}:start_time=0`, `scale=${plan.inW}:${plan.inH}`, 'format=nv12'].join(','), '-y', '-f', 'rawvideo', io.rgbOut,
+    ...(info.audio ? ['-map', '0:a:0', '-vn', '-sn', ...opusArgs(delayMs), '-flush_packets', '1', '-y', '-f', 'nut', io.audioOut] : [])];
+  const encode = ['-v', 'error', '-nostats', '-progress', 'pipe:2',
+    '-f', 'rawvideo', '-pix_fmt', 'nv12', '-video_size', `${plan.outW}x${plan.outH}`, '-framerate', plan.rate, '-i', io.rgbIn,
+    ...(info.audio ? ['-f', 'nut', '-i', io.audioIn, '-map', '1:a', '-c:a', 'copy'] : []), '-map', '0:v',
+    // the worker writes BT.709: labelled as such on the frames (as output options instead, ffmpeg slipped in a whole-picture
+    // conversion from "unknown" that cost more than a processor core)
+    '-vf', 'setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv', ...gpuenc.nvencArgs(plan.outH), ...MP4_OUT];
+  return { decode, encode };
 }
 
 const failures = new Map(); // channel id -> why the last attempt failed (the page asks, since a <video> can't read error bodies)
@@ -261,4 +295,4 @@ const why = (key) => (failures.get(String(key)) || {}).reason || null;
 
 module.exports = { streamLive, ffmpegArgs, why, _hlsState: hlsState, _noteHlsEnd: noteHlsEnd,
   // for lib/livesession.js (the buffered player's sessions, with a stand-by on the other provider)
-  hlsState, hlsWorth, noteHlsEnd, reasonFrom, failures, probes, copiesVideo, probeBuffer, FIRST_BYTE_MS };
+  hlsState, hlsWorth, noteHlsEnd, reasonFrom, failures, probes, copiesVideo, probeBuffer, FIRST_BYTE_MS, vsrArgs };

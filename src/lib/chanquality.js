@@ -15,10 +15,10 @@ const store = require('./jsonstore').createStore('channel-quality', { max: 4000,
 /** Inspect a piece of MPEG-TS: codecs, size, frame rate, interlacing, and (when there's enough of it) the bitrate. */
 function analyze(buf) {
   return new Promise((resolve) => {
-    const info = { video: '', audio: '', interlaced: false, height: 0, fps: 0, kbps: 0 };
+    const info = { video: '', audio: '', interlaced: false, width: 0, height: 0, fps: 0, rate: '', kbps: 0 };
     if (!player.available().ffprobe) return resolve(info);
     const ps = spawn('ffprobe', ['-v', 'error', '-print_format', 'json', '-show_entries',
-      'stream=index,codec_type,codec_name,height,field_order,avg_frame_rate,r_frame_rate:packet=stream_index,pts_time', '-i', 'pipe:0'], { stdio: ['pipe', 'pipe', 'ignore'] });
+      'stream=index,codec_type,codec_name,width,height,field_order,avg_frame_rate,r_frame_rate:packet=stream_index,pts_time', '-i', 'pipe:0'], { stdio: ['pipe', 'pipe', 'ignore'] });
     let out = ''; const timer = setTimeout(() => ps.kill('SIGKILL'), 8000);
     ps.stdout.on('data', (d) => { out += d; });
     ps.stdin.on('error', () => {}); ps.stdin.end(buf);
@@ -31,8 +31,10 @@ function analyze(buf) {
         info.video = v ? v.codec_name : ''; info.audio = a ? a.codec_name : '';
         info.interlaced = !!v && !!v.field_order && !/progressive|unknown/.test(v.field_order);
         info.height = (v && Number(v.height)) || 0;
+        info.width = (v && Number(v.width)) || 0;
         const fr = String((v && (v.avg_frame_rate && v.avg_frame_rate !== '0/0' ? v.avg_frame_rate : v.r_frame_rate)) || '').split('/');
         info.fps = fr.length === 2 && +fr[1] ? Math.round(+fr[0] / +fr[1]) : 0;
+        if (info.fps) info.rate = `${+fr[0]}/${+fr[1]}`;   // exact (60000/1001), for converting at the channel's own steady rate
         if (v) {
           const pts = (j.packets || []).filter((p) => p.stream_index === v.index && p.pts_time != null).map((p) => Number(p.pts_time)).filter(Number.isFinite);
           const span = pts.length > 1 ? Math.max(...pts) - Math.min(...pts) : 0;

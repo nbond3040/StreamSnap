@@ -475,7 +475,61 @@ const Live = (() => {
   const cushion = () => ({ low: 4, balanced: 8, stable: 20 })[cfg.liveDelay] || 8;
   // 50/60 fps channels at 30 when this computer can't show 60 without dropping frames (Settings > Live TV frame rate)
   const fps30 = () => cfg.liveFps === '30' || (cfg.liveFps !== 'original' && cfg.liveFpsCut === true);
-  const streamUrl = () => `/api/live/stream/${current.id}?t=${Date.now()}` + (liveMaxH < 1080 ? `&q=${liveMaxH}` : '') + `&backlog=${cushion() + 4}` + (fps30() ? '&fps=30' : '');
+  const streamUrl = () => `/api/live/stream/${current.id}?t=${Date.now()}` + (liveMaxH < 1080 ? `&q=${liveMaxH}` : '') + `&backlog=${cushion() + 4}` + (fps30() ? '&fps=30' : '') + vsrParam();
+
+  // ---- RTX Video Super Resolution (server: lib/vsr.js): NVIDIA's AI model enlarges channels under 1080p to 1080p on the graphics
+  // card. The AI button (or Settings > Live TV) picks Off, Streaming ultra or Ultra; U turns it on and off. Shown only when the server
+  // found NVIDIA's VFX SDK working. ----
+  let vsrInfo = (window.APPINFO || {}).vsr || null;
+  let vsrNow = '', vsrSource = '';   // what the server does with the channel playing ("720>1080", "no"), and the channel's format ("720p60")
+  // channel formats where the card couldn't keep up even with the lighter models: those play as they are (kept on this computer)
+  const vsrSkip = (() => { try { return JSON.parse(localStorage.getItem('ss.live.vsrskip')) || {}; } catch { return {}; } })();
+  const saveVsrSkip = () => { try { localStorage.setItem('ss.live.vsrskip', JSON.stringify(vsrSkip)); } catch { /* fine */ } };
+  const VSR_NAMES = { streaming: 'Streaming ultra', ultra: 'Ultra' };
+  const vsrAvailable = () => !!(vsrInfo && vsrInfo.available);
+  const vsrMode = () => (cfg && cfg.liveVsrMode === 'ultra' ? 'ultra' : 'streaming');
+  // asked for before the server's check has finished too: the server waits for it and plays the channel as usual if VSR can't run
+  const vsrWanted = () => !!(cfg && cfg.liveVsr === true) && (!vsrInfo || !vsrInfo.checked || vsrAvailable());
+  const vsrActive = () => /^\d+>\d+$/.test(vsrNow);
+  function vsrParam() {
+    if (!vsrWanted()) return '';
+    const skip = Object.keys(vsrSkip);
+    return `&vsr=${vsrMode()}` + (skip.length ? `&vsrskip=${encodeURIComponent(skip.join(','))}` : '');
+  }
+  function refreshVsrInfo() { api('/vsr').then((r) => { vsrInfo = r; paintVsr(); }).catch(() => {}); }
+  function paintVsr() {
+    $('#lpVsrWrap').hidden = !vsrAvailable();
+    const b = $('#lpVsr'), on = vsrWanted(), [from, to] = vsrNow.split('>');
+    b.classList.toggle('on', on && vsrActive());
+    b.classList.toggle('idle', on && !vsrActive());
+    b.title = !on ? 'RTX Video Super Resolution: off. Click to choose (U turns it on)'
+      : vsrActive() ? `RTX Video Super Resolution, ${VSR_NAMES[vsrMode()]}: ${from}p enlarged to ${to}p on your graphics card (U turns it off)`
+      : vsrSource && vsrSkip[vsrSource] ? `RTX Video Super Resolution is on, but stopped for ${vsrSource} channels: your graphics card couldn’t keep up. Choose a model in this menu to try again.`
+      : vsrNow === 'no' ? `RTX Video Super Resolution is on (${VSR_NAMES[vsrMode()]}). This channel already has 1080 lines, so it plays as it is.`
+      : `RTX Video Super Resolution is on (${VSR_NAMES[vsrMode()]})`;
+  }
+  function setVsr(on, mode = vsrMode()) {
+    const retry = on && !!vsrSource && !!vsrSkip[vsrSource];
+    if (retry) { delete vsrSkip[vsrSource]; saveVsrSkip(); }   // chosen again: give this kind of channel another go
+    if (on === vsrWanted() && mode === vsrMode() && !retry) return;
+    cfg.liveVsr = on; cfg.liveVsrMode = mode;
+    api('/config', { liveVsr: on, liveVsrMode: mode }).catch((err) => toast(err.message));
+    Diag.log('vsr.toggle', { on, mode });
+    toast(on ? `RTX Video Super Resolution: ${VSR_NAMES[mode]}` : 'RTX Video Super Resolution off');
+    paintVsr();
+    if (current && !$('#livePlayer').hidden) tune(true, current);
+  }
+  function buildVsrMenu() {
+    const menu = $('#lpVsrMenu'), on = vsrWanted();
+    const item = (label, sel, fn, small) => h('button', { class: sel ? 'on' : '', onclick: (e) => { e.stopPropagation(); menu.hidden = true; fn(); } }, h('span', {}, label, small && h('small', { class: 'subtle' }, small)));
+    menu.replaceChildren(h('div', { class: 'mh' }, 'RTX Video Super Resolution'),
+      item('Off', !on, () => setVsr(false)),
+      item('Streaming ultra', on && vsrMode() === 'streaming', () => setVsr(true, 'streaming'), 'Made for compressed streams: crisper text and edges'),
+      item('Ultra', on && vsrMode() === 'ultra', () => setVsr(true, 'ultra'), 'Stays closer to the original picture'),
+      h('div', { class: 'subtle note' }, 'Channels under 1080p are enlarged to 1080p by NVIDIA’s AI model on your graphics card. 1080p channels play as they are.'));
+  }
+  $('#lpVsr').onclick = (e) => { e.stopPropagation(); const m = $('#lpVsrMenu'); if (m.hidden) buildVsrMenu(); m.hidden = !m.hidden; };
+  document.addEventListener('click', () => { $('#lpVsrMenu').hidden = true; });
   // ---- two providers: the server keeps the same channel (or game) ready on the other one, and switches to it (lib/livesession.js) ----
   let sid = '', sess = null, switchedAt = 0;
   /** What could stand in for the channel playing: a game's other feeds or the game card's other channels (best first), else the
@@ -518,6 +572,9 @@ const Live = (() => {
   /** Start the current channel: through the buffered feed, or (if this browser can't) by handing the video element the URL. */
   function startFeed() {
     stopFeed();
+    vsrNow = ''; vsrSource = '';
+    if (!vsrInfo || !vsrInfo.checked) refreshVsrInfo();
+    paintVsr();
     if (mseOff || !window.MediaSource || typeof LiveFeed === 'undefined') { video.src = streamUrl(); return; }
     const mine = current;
     srcInfo = { fps: 0, capped: false };
@@ -532,6 +589,7 @@ const Live = (() => {
         if (current !== mine) return;
         if (i.switched || i.channel !== (sess && sess.channel)) { sess = null; setTimeout(pollSession, 1500); }   // what stood by has changed
         srcInfo = i; showSource(i);
+        vsrNow = i.vsr || ''; vsrSource = i.source || ''; paintVsr();
         if (i.switched) {
           const why = { silent: 'stopped sending', ended: 'dropped the channel', failed: 'dropped the channel', stalls: 'kept stalling', better: 'has a better picture', placeholder: 'was only showing a placeholder', slow: 'was falling behind' }[i.switched];
           toast(i.switched === 'manual' ? `Now on ${i.provider}` : i.switched === 'recording' ? `Moved to ${i.provider}: the other provider’s connection is needed for a recording` : i.switched === 'better' ? `Moved to ${i.provider}: it has a better picture` : `Switched to ${i.provider}: the other stream ${why || 'stopped'}`);
@@ -865,7 +923,15 @@ const Live = (() => {
   let localStrikes = 0;
   const watchBuffering = () => BufferInfo.start(() => current && `live:${current.id}`, (r) => {
     if (r.verdict === 'provider') bufferNote(r.text);
-    else if (r.verdict === 'local' && ++localStrikes >= 2 && liveMaxH > 480) {
+    else if (r.verdict === 'local' && localStrikes + 1 >= 2 && vsrActive() && vsrSource) {
+      // the card couldn't keep up with RTX Video Super Resolution even after the server stepped its model down: this kind of
+      // channel plays as it is from now on (before any lowering of the quality), other channels keep it
+      localStrikes = 0;
+      vsrSkip[vsrSource] = Date.now(); saveVsrSkip();
+      Diag.log('vsr.tooSlow', { key: current && `live:${current.id}`, was: vsrNow, source: vsrSource, mode: vsrMode() });
+      toast(`Stopped RTX Video Super Resolution for ${vsrSource} channels: your graphics card couldn’t keep up. Other channels still use it.`);
+      tune(true, current);
+    } else if (r.verdict === 'local' && ++localStrikes >= 2 && liveMaxH > 480) {
       liveMaxH = liveMaxH > 720 ? 720 : 480; localStrikes = 0;
       toast(`Lowered the quality to ${liveMaxH}p because this computer couldn’t keep up.`);
       tune(true, current);
@@ -959,6 +1025,7 @@ const Live = (() => {
     else if (e.key.toLowerCase() === 'r') refresh();
     else if (e.key.toLowerCase() === 'b' && !$('#lpSwap').hidden) switchSource('manual');
     else if (e.key.toLowerCase() === 'p') pip();
+    else if (e.key.toLowerCase() === 'u' && vsrAvailable()) setVsr(!vsrWanted());
     else if (e.key === 'Escape' && !document.fullscreenElement) close();
   });
   addEventListener('hashchange', () => { if (!lpPip) close(); });   // browsing with the channel in picture in picture keeps it playing

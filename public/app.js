@@ -753,7 +753,7 @@ function encoderNote(e) {
 }
 
 async function settings() {
-  const [cfg, info] = await Promise.all([api('/config'), api('/info')]);
+  const [cfg, info, vsr] = await Promise.all([api('/config'), api('/info'), api('/vsr').catch(() => null)]);
   const f = h('form', { class: 'settings' });
   const field = (label, input, hint) => h('label', { class: 'field' }, h('span', {}, label), input, hint && h('small', {}, hint));
   const text = (name, type = 'text', ph = '') => h('input', { name, type, value: type === 'password' ? '' : cfg[name] || '', placeholder: ph, autocomplete: 'off' });
@@ -835,6 +835,16 @@ async function settings() {
         cfg.liveFps === 'auto' && cfg.liveFpsCut ? h('span', {}, 'On now: this computer dropped frames on a 60 fps channel, so those play at 30. ',
           h('button', { type: 'button', class: 'btn ghost sm', onclick: (e) => { cfg.liveFpsCut = false; api('/config', { liveFpsCut: false }).then(() => { e.target.closest('small').textContent = 'It will check again the next time a 60 fps channel plays.'; }).catch((err) => toast(err.message)); } }, 'Try 60 fps again'))
           : 'Sports channels often run at 60 fps. A computer that can’t show that many drops frames, which looks like stutter; an even 30 looks smoother.'),
+      // RTX Video Super Resolution (lib/vsr.js): only when NVIDIA's VFX SDK works here. Saved at once (two settings in one choice).
+      vsr && vsr.available && field('RTX Video Super Resolution', (() => {
+        const sel = h('select', { name: 'liveVsrChoice' }, Object.entries({ off: 'Off', streaming: 'Streaming ultra: made for compressed streams, crisper text and edges', ultra: 'Ultra: stays closer to the original picture' })
+          .map(([v, t]) => h('option', { value: v, selected: v === (cfg.liveVsr ? (cfg.liveVsrMode === 'ultra' ? 'ultra' : 'streaming') : 'off') }, t)));
+        sel.addEventListener('change', () => {
+          const patch = sel.value === 'off' ? { liveVsr: false } : { liveVsr: true, liveVsrMode: sel.value };
+          Object.assign(cfg, patch); api('/config', patch).catch((err) => toast(err.message));
+        });
+        return sel; })(),
+        'NVIDIA’s AI model enlarges channels under 1080p to 1080p on your graphics card. 1080p channels play as they are. Also in the player: the AI button, or U to turn it on and off.'),
       field('Stream format', select('liveFormat', { auto: 'Automatic: segmented (HLS) when the provider offers it', ts: 'Continuous stream (.ts) only' }),
         'Segmented streams pick up exactly where they left off when the provider drops the connection. Channels without them use the continuous stream.'),
       h('div', { class: 'row2' }, h('span', {}, 'Text size'), sizeSeg),

@@ -36,6 +36,7 @@ const anime = require('./lib/anime');
 const franchise = require('./lib/franchise');
 const diag = require('./lib/diag');
 const gpuenc = require('./lib/gpu');
+const vsr = require('./lib/vsr');
 const chanquality = require('./lib/chanquality');
 const lineup = require('./lib/lineup');
 const liveEvents = require('./lib/events');
@@ -602,7 +603,7 @@ async function diagEnvironment() {
     app: version, node: process.versions.node, electron: process.versions.electron || null, chrome: process.versions.chrome || null,
     os: `${os.type()} ${os.release()} ${os.arch()}`, cpus: os.cpus().length, cpuModel: (os.cpus()[0] || {}).model, ramGB: Math.round(os.totalmem() / 1e9), ffmpeg: ffmpegVersion,
     display: { session: process.env.XDG_SESSION_TYPE || null, desktop: process.env.XDG_CURRENT_DESKTOP || null },
-    players: player.available(), throughputKbps: Math.round(health.throughput()) || null, gpu: await gpuReport(), encoder: (await gpuenc.detect(), gpuenc.report()),
+    players: player.available(), throughputKbps: Math.round(health.throughput()) || null, gpu: await gpuReport(), encoder: (await gpuenc.detect(), gpuenc.report()), vsr: vsr.report(),
     settings: { player: cfg.player, preferredResolution: cfg.preferredResolution, resolutions: cfg.resolutions, verifyAudio: cfg.verifyAudio, allowUncached: cfg.allowUncached, hdrPolicy: cfg.hdrPolicy, liveTv: !!cfg.xtreamUrl, animeAudio: cfg.animeAudio, customTorrentio: !!cfg.torrentioUrl, videoEncoder: cfg.videoEncoder },
   };
 }
@@ -612,6 +613,7 @@ function createServer(port) {
   // A failure in one request (a dead link, a dropped connection) must never take the whole app down.
   if (!guarded) { guarded = true; process.on('unhandledRejection', (e) => console.error('unhandled:', e && e.message ? e.message : e)); }
   gpuenc.detect();   // in the background: the first conversion waits for it only if it hasn't finished yet
+  vsr.detect();      // the same (it waits for the encoder check, then loads NVIDIA's VFX SDK once if it's installed)
   if (config.loadConfig().remoteEnabled) remote.start(() => selfPort || port).catch((e) => diag.log('remote.fail', { error: String(e.message).slice(0, 120) }));
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   const routes = {
@@ -627,9 +629,11 @@ function createServer(port) {
       delete body.keepKey; delete body.clearTmdbKey;
       return redacted(config.saveConfig(body));
     },
+    // RTX Video Super Resolution for Live TV: waits for the startup test (the player asks once, in the background)
+    async 'GET /api/vsr'() { await vsr.detect(); return vsr.report(); },
     async 'GET /api/info'() {
       await gpuenc.detect();
-      return { players: player.available(), encoder: gpuenc.report(), languages: Object.fromEntries(Object.entries(LANGS).map(([k, v]) => [k, v.name])) };
+      return { players: player.available(), encoder: gpuenc.report(), vsr: vsr.report(), languages: Object.fromEntries(Object.entries(LANGS).map(([k, v]) => [k, v.name])) };
     },
     async 'GET /api/catalog'(req, q) {
       return cinemeta.catalog(q.get('type'), { search: q.get('q') || '', genre: q.get('genre') || '', skip: q.get('skip') || 0 });
@@ -1199,7 +1203,10 @@ function createServer(port) {
         const sp = url.searchParams;
         const opts = { delayMs: parseInt(sp.get('a'), 10) || 0, maxH: [1080, 720, 480].includes(Number(sp.get('q'))) ? Number(sp.get('q')) : 1080,
           backlog: Math.max(0, Math.min(60, Number(sp.get('backlog')) || 0)),   // seconds back from live (Live delay)
-          maxFps: sp.get('fps') === '30' ? 30 : 0 };                            // 50/60 fps channels converted to 25/30 (a computer that drops frames)
+          maxFps: sp.get('fps') === '30' ? 30 : 0,                              // 50/60 fps channels converted to 25/30 (a computer that drops frames)
+          vsr: ['ultra', 'streaming'].includes(sp.get('vsr')) ? sp.get('vsr') : '',   // RTX Video Super Resolution (lib/vsr.js), the buffered player only
+          // channel formats ("720p60") the player found the card can't enlarge in real time: those play as they are
+          vsrSkip: String(sp.get('vsrskip') || '').split(',').filter((k) => /^\d{3,4}[ip]\d{0,3}$/.test(k)).slice(0, 30) };
         // The buffered player: a session per tune (lib/livesession.js), with the same channel or game kept ready on the other provider
         // (`alts`: the other copies of a network, the other feeds of a game, the game card's other channels, best first)
         if (sp.get('mse') === '1' && /^[\w-]{6,40}$/.test(sp.get('sid') || '')) {

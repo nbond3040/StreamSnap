@@ -237,6 +237,10 @@ video::-internal-media-controls-overlay-cast-button { display:none; }
 #pVol, #lpVol { -webkit-appearance:none; appearance:none; width:96px; height:4px; border-radius:2px; background:rgba(255,255,255,.3); outline:0; cursor:pointer; }
 #pVol::-webkit-slider-thumb, #lpVol::-webkit-slider-thumb { -webkit-appearance:none; width:13px; height:13px; border-radius:50%; background:#fff; border:0; }
 #pVol::-moz-range-thumb, #lpVol::-moz-range-thumb { width:13px; height:13px; border-radius:50%; background:#fff; border:0; }
+#lpVsr { font-weight:800; letter-spacing:.05em; font-size:13px; padding:6px 12px; border:1px solid rgba(255,255,255,.45); border-radius:8px; color:rgba(255,255,255,.75); }
+#lpVsr.on { color:#7ee0a8; border-color:currentColor; box-shadow:0 0 12px rgba(126,224,168,.35); }
+#lpVsr.idle { color:#7ee0a8; border-color:rgba(126,224,168,.5); }
+#lpVsrMenu { min-width:280px; } #lpVsrMenu button small { display:block; font-size:12px; margin-top:2px; } #lpVsrMenu .note { padding:6px 12px; font-size:12px; max-width:280px; }
 .menu .sync { display:flex; align-items:center; justify-content:space-between; padding:6px 12px; gap:10px; font-size:14px; }
 .menu .sync .st { display:flex; align-items:center; gap:4px; }
 .menu .sync button { width:30px; height:30px; padding:0; justify-content:center; border:1px solid var(--line); }

@@ -191,7 +191,8 @@ function LiveFeed(video, o) {
     if (join.switched) reconnects = 0;   // a planned move to the other stream, not a drop
     o.onInfo && o.onInfo({ fps: Number(res.headers.get('x-source-fps')) || 0, capped: res.headers.get('x-fps-capped') === '1',
       provider: hd('x-provider'), providerIdx: Number(res.headers.get('x-provider-idx')) || 0, channel: Number(res.headers.get('x-channel')) || 0,
-      standby: hd('x-standby'), switched: join.switched, join: join.how });
+      standby: hd('x-standby'), switched: join.switched, join: join.how,
+      vsr: hd('x-vsr'), source: hd('x-source') });   // RTX Video Super Resolution: "720>1080" when enlarging, "no" when asked but not needed
     const seg = Number(res.headers.get('x-segment-seconds'));
     segSecs = seg > 0 ? seg : 0;
     if (seg > 0 && CUSHION < seg * 2 + 3) { dlog('live.cushion', { segment: seg, from: CUSHION, to: Math.ceil(seg * 2 + 3) }); setCushion(Math.ceil(seg * 2 + 3)); holdMax = HOLD_MAX_MS; }

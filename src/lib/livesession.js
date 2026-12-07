@@ -35,6 +35,7 @@ const chanquality = require('./chanquality');
 const health = require('./health');
 const diag = require('./diag');
 const gpuenc = require('./gpu');
+const vsr = require('./vsr');
 const livehistory = require('./livehistory');
 const { PROVIDER_UA } = require('./xtream');
 
@@ -198,11 +199,11 @@ class Source {
 
 // ---------------------------------------------------------------------------------------------------------------------------
 class Session {
-  constructor(sid, cfg, id, { alts = [], backlog = 0, delayMs = 0, maxH = 1080, maxFps = 0 } = {}) {
+  constructor(sid, cfg, id, { alts = [], backlog = 0, delayMs = 0, maxH = 1080, maxFps = 0, vsr = '', vsrSkip = [] } = {}) {
     this.sid = sid; this.cfg = cfg; this.primary = Number(id); this.alts = alts.filter((x) => x !== this.primary);
     // a channel that has stalled again and again this week starts further behind live (lib/livehistory.js)
     this.extra = livehistory.cushion(this.primary);
-    this.opts = { backlog, delayMs, maxH, maxFps };
+    this.opts = { backlog, delayMs, maxH, maxFps, vsr, vsrSkip };   // vsr: '' | 'ultra' | 'streaming' (RTX Video Super Resolution, lib/vsr.js)
     this.active = null; this.standby = null; this.pipe = null; this.lastPipe = null; this.switchNote = null;
     this.bad = new Map();            // channel id -> until when it's passed over here (SHUN_MS)
     // which copies carry the broadcast being watched (compared by sound while both play): channel id -> group (true: the one the
@@ -273,7 +274,8 @@ class Session {
   }
   refuse(res, err) {
     const { code = 502, reason = 'Couldn’t play this channel.' } = err || {};
-    if (!res.headersSent) { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: reason })); } else res.end();
+    // retry: the player tunes again at once (e.g. without RTX Video Super Resolution after it failed to start)
+    if (!res.headersSent) { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: reason, ...(err && err.retry ? { retry: true } : {}) })); } else res.end();
   }
 
   /** Where in `src` the next response should start: lined up by sound with what the player got last, else by the clock. */
@@ -504,14 +506,25 @@ class Pipe {
     while (this.tail.length > 1 && (now - this.tail[0].t > TAIL_MS || this.tailSize > TAIL_MAX)) this.tailSize -= this.tail.shift().buf.length;
   }
   async start(at, note) {
-    const { src, res, session } = this, { delayMs, maxH, maxFps } = session.opts;
+    const { src, res, session } = this, { delayMs, maxH, maxFps, vsr: vsrMode, vsrSkip } = session.opts;
     const info = await src.info();
     if (this.stopped) return;
     await gpuenc.detect();
-    const copy = live.copiesVideo(info, maxFps);
-    const encoder = !copy && gpuenc.useGpu() ? 'nvenc' : 'cpu';
-    const entry = this.entry = health.track(`live:${src.id}`, { kind: 'live', mode: copy ? 'copy' : encoder === 'nvenc' ? 'gpu' : 'transcode' });
-    const ff = this.ff = spawn('ffmpeg', live.ffmpegArgs('pipe:0', info, delayMs, maxH, encoder, maxFps), { stdio: ['pipe', 'pipe', 'pipe'] });
+    if (vsrMode) await vsr.detect();
+    // RTX Video Super Resolution (lib/vsr.js), when the player asks for it and this channel has fewer lines than it can be enlarged to
+    const up = vsrMode ? vsr.plan(info, { mode: vsrMode, maxH, maxFps, skip: vsrSkip }) : null;
+    const copy = !up && live.copiesVideo(info, maxFps);
+    const encoder = up || (!copy && gpuenc.useGpu()) ? 'nvenc' : 'cpu';
+    const entry = this.entry = health.track(`live:${src.id}`, { kind: 'live', mode: up ? 'vsr' : copy ? 'copy' : encoder === 'nvenc' ? 'gpu' : 'transcode' });
+    if (up) diag.log('vsr.start', { key: src.key, from: `${info.width}x${info.height}`, to: `${up.outW}x${up.outH}`, rate: up.rate, mode: up.mode, video: info.video, interlaced: info.interlaced });
+    const ff = this.ff = up
+      ? vsr.chain((io) => live.vsrArgs('pipe:0', info, delayMs, up, io), up, (ev) => {
+        // the worker's reports: the model it started with, each step down because the card fell behind, and the end
+        if (ev.vsr === 'step') { this.vsrQuality = ev.quality; diag.log('vsr.step', { key: src.key, ...ev }); }
+        else if (ev.vsr === 'start') this.vsrQuality = ev.quality;
+        else if (ev.vsr === 'end') diag.log('vsr.end', { key: src.key, frames: ev.frames, quality: ev.quality });
+      })
+      : spawn('ffmpeg', live.ffmpegArgs('pipe:0', info, delayMs, maxH, encoder, maxFps), { stdio: ['pipe', 'pipe', 'pipe'] });
     health.watchFfmpeg(entry, ff);
     ff.stdin.on('error', () => {});
     let got = false;
@@ -522,7 +535,7 @@ class Pipe {
       if (encoder === 'nvenc') gpuenc.worked();
       if (src.via === 'hls') { live.hlsState.worked = true; live.hlsState.bad.delete(src.key); }
       chanquality.played(src.id);
-      diag.log('live.firstbyte', { key: src.key, ms: Date.now() - tf, mode: entry.mode, via: src.via, video: info.video || '', audio: info.audio || '', fps: info.fps || null, provider: src.p + 1, join: at.how || 'start', ...(maxFps && !copy ? { fpsCap: maxFps } : {}) });
+      diag.log('live.firstbyte', { key: src.key, ms: Date.now() - tf, mode: entry.mode, via: src.via, video: info.video || '', audio: info.audio || '', fps: info.fps || null, provider: src.p + 1, join: at.how || 'start', ...(maxFps && !copy ? { fpsCap: maxFps } : {}), ...(up ? { vsr: `${up.mode} ${info.height}>${up.outH}` } : {}) });
       if (this.stopped || res.destroyed) return;
       const st = session.status();
       res.writeHead(200, { 'content-type': 'video/mp4', 'cache-control': 'no-store',
@@ -531,11 +544,18 @@ class Pipe {
         'x-join-overlap': at.overlap ? String(at.overlap) : '', 'x-join': at.how || '',
         'x-provider': encodeURIComponent(src.label), 'x-provider-idx': String(src.p), 'x-channel': String(src.id),
         'x-switched': note ? encodeURIComponent(note.reason) : '', 'x-standby': st.standby ? encodeURIComponent(st.standby.label) : '',
-        'x-cushion': session.extra ? String(session.extra) : '' });
+        'x-cushion': session.extra ? String(session.extra) : '',
+        // RTX Video Super Resolution: what it does with this channel ("720>1080"), or "no" when it was asked for and the channel doesn't need it
+        'x-vsr': up ? `${info.height}>${up.outH}` : vsrMode ? 'no' : '', 'x-source': vsr.formatKey(info) });
       res.write(first); ff.stdout.pipe(res);
     });
     ff.on('close', () => {
       clearTimeout(deadline);
+      if (!got && up && !this.stopped && vsr.vsrError(entry.errors)) {   // VSR itself failed: off until the app restarts, the player tunes again without it
+        vsr.broke(entry.errors.trim().split('\n').filter((l) => /^vsr:|Error|error/.test(l)).slice(-1)[0] || entry.errors.trim().split('\n').slice(-1)[0]);
+        health.untrack(entry);
+        return session.refuse(res, { code: 502, reason: 'RTX Video Super Resolution couldn’t start on this computer, so it has been turned off.', retry: true });
+      }
       if (!got && encoder === 'nvenc' && gpuenc.gpuError(entry.errors)) {
         gpuenc.failed(entry.errors.trim().split('\n').slice(-1)[0], { key: src.key, live: true });
         return session.refuse(res, { code: 502, reason: 'The graphics card couldn’t convert this channel. Try it again: it will be converted on the processor.' });
