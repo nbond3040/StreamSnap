@@ -46,13 +46,18 @@ const COLORS = {
   rose: { name: 'Rose', h: 336, sat: 22, ah: 338 },
   graphite: { name: 'Graphite', h: 240, sat: 4, ah: 222 },
 };
-let appearance = { color: 'violet', mode: 'dark', black: false };
+let appearance = { color: 'violet', mode: 'dark', black: false, hue: 200, tint: true };
 const lightQuery = matchMedia('(prefers-color-scheme: light)');
 function applyAppearance(next) {
   appearance = { ...appearance, ...next };
-  if (!COLORS[appearance.color]) appearance.color = 'violet';
-  const d = document.documentElement.dataset;
+  if (!COLORS[appearance.color] && appearance.color !== 'custom') appearance.color = 'violet';
+  const d = document.documentElement.dataset, st = document.documentElement.style;
   d.color = appearance.color;
+  // a custom colour (Settings > General): its hue for the accent and, tinted or not, the surfaces
+  if (appearance.color === 'custom') {
+    const hue = ((Math.round(Number(appearance.hue)) % 360) + 360) % 360 || 0;
+    st.setProperty('--h', hue); st.setProperty('--ah', hue); st.setProperty('--sat', appearance.tint === false ? '4%' : '20%');
+  } else ['--h', '--ah', '--sat'].forEach((v) => st.removeProperty(v));
   d.black = appearance.black ? '1' : '0';
   d.mode = appearance.mode === 'system' ? (lightQuery.matches ? 'light' : 'dark') : appearance.mode === 'light' ? 'light' : 'dark';
   try { localStorage.setItem('ss.appearance', JSON.stringify(appearance)); } catch { /* optional */ }
@@ -119,7 +124,7 @@ async function home() {
   const hero = await heroSlides(lib.continueWatching || [], movies);
   if (hero) out.push(hero);
   if (!cfg.hasRealDebridKey && !cfg.torrentioUrl) {
-    out.push(h('div', { class: 'notice' }, 'Add your Real-Debrid API key in ', h('a', { href: '#/settings' }, 'Settings'), ' to start streaming.'));
+    out.push(h('div', { class: 'notice' }, 'Add your Real-Debrid API key in ', h('a', { href: '#/settings/accounts/realDebridKey' }, 'Settings'), ' to start streaming.'));
   }
   if (lib.continueWatching.length) {
     const byId = new Map(lib.continueWatching.map((c) => [c.id, c]));
@@ -396,7 +401,7 @@ async function personView(name, from) {
       h('div', { class: 'subtle' }, [out.department, out.born && 'Born ' + out.born].filter(Boolean).join(' · ')),
       out.bio && h('p', { class: 'pbio' }, out.bio)));
   const notes = [];
-  if (out.needsKey) notes.push(h('div', { class: 'notice' }, 'This only shows the best-known credits. For complete filmographies add a free TMDB API key in ', h('a', { href: '#/settings' }, 'Settings'), '.'));
+  if (out.needsKey) notes.push(h('div', { class: 'notice' }, 'This only shows the best-known credits. For complete filmographies add a free TMDB API key in ', h('a', { href: '#/settings/accounts/tmdbKey' }, 'Settings'), '.'));
   else if (out.notice) notes.push(h('div', { class: 'notice warn' }, 'Couldn’t load the full filmography (' + out.notice + '), showing the best-known credits instead.'));
   view.replaceChildren(h('div', { class: 'backbar' }, h('button', { class: 'btn ghost sm', onclick: goBack }, '← Back')), head, ...notes, h('div', { class: 'filters' }, seg), body);
   render();
@@ -681,35 +686,8 @@ async function detail(type, id) {
 
 // ---------- settings ----------
 /** Settings > Diagnostics: what the log saw in the last day, and the report to send when playback misbehaves. */
-function diagCard(check) {
-  const sum = h('div', { class: 'subtle', style: 'margin:6px 0 10px' }, 'Loading…');
-  const where = h('small', { class: 'subtle' });
-  api('/diagnostics').then((d) => {
-    const s = d.last24h;
-    where.textContent = `Log file: ${d.file}`;
-    sum.replaceChildren(h('div', {}, `Last 24 hours: ${s.stalls.count} stall${s.stalls.count === 1 ? '' : 's'} (${s.stalls.seconds} s)` + (s.stalls.afterSkips ? `, plus ${s.stalls.afterSkips} short wait${s.stalls.afterSkips === 1 ? '' : 's'} after skipping` : '') + (s.provider.medianKbps ? ` · provider delivered a median ${(s.provider.medianKbps / 1000).toFixed(1)} Mbit/s` : '')),
-      h('ul', { class: 'diag-findings' }, s.findings.map((f) => h('li', {}, f))));
-  }).catch(() => { sum.textContent = 'Couldn’t read the log.'; });
-  const save = async () => {
-    try {
-      const r = await fetch('/api/diagnostics/report?days=7');
-      if (!r.ok) throw new Error('The report couldn’t be made.');
-      const blob = new Blob([JSON.stringify(await r.json(), null, 1)], { type: 'application/json' });
-      const a = h('a', { href: URL.createObjectURL(blob), download: `streamsnap-diagnostics-${new Date().toISOString().slice(0, 10)}.json` });
-      document.body.append(a); a.click(); a.remove();
-      toast('Report saved. Send that file back to have the buffering looked at.');
-    } catch (e) { toast(e.message); }
-  };
-  const clear = async () => { await api('/diagnostics/clear', {}).catch(() => {}); toast('Diagnostics log cleared'); sum.textContent = 'Nothing recorded yet.'; };
-  return h('div', { class: 'card2' }, h('h2', {}, 'Diagnostics'),
-    check('diagnostics', 'Keep a diagnostics log', 'Records stalls, how fast your provider delivers, and what the app was doing at the time. No web addresses, keys or passwords are recorded.'),
-    sum,
-    h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn', onclick: save }, 'Save diagnostics report'), h('button', { type: 'button', class: 'btn ghost', onclick: clear }, 'Clear log')),
-    where);
-}
-
 /** Settings > Phone remote: switch it on, scan the code with the phone's camera, and see (or forget) the paired phones. */
-function remoteCard() {
+function remoteCard({ title = true } = {}) {
   const body = h('div', {});
   let timer = null;
   const qrSvg = (text) => { try { const q = qrcode(0, 'M'); q.addData(text); q.make(); const box = h('div', { class: 'rm-qr' }); box.innerHTML = q.createSvgTag({ cellSize: 5, margin: 3, scalable: true }); return box; } catch { return null; } };
@@ -739,7 +717,7 @@ function remoteCard() {
     }
   }
   api('/remote/info').then(draw).catch((e) => body.replaceChildren(h('p', { class: 'subtle' }, e.message)));
-  return h('div', { class: 'card2' }, h('h2', {}, 'Phone remote'), body);
+  return title ? h('div', { class: 'card2' }, h('h2', {}, 'Phone remote'), body) : body;
 }
 
 /** What the Video conversion setting says about this computer's graphics card. */
@@ -750,134 +728,6 @@ function encoderNote(e) {
   if (e.nvenc && e.resting) return 'A conversion just failed on the graphics card, so the processor is used for the next few minutes.';
   if (e.nvenc) return `NVIDIA graphics card found: videos this app window can't play directly are converted on it${e.cudaDecode ? ' (decoding and encoding)' : ''}, leaving the processor free. If one ever fails there, it's converted on the processor instead.`;
   return `No graphics card encoder this ffmpeg can use (${e.detail || 'not found'}), so conversions run on the processor.`;
-}
-
-async function settings() {
-  const [cfg, info, vsr] = await Promise.all([api('/config'), api('/info'), api('/vsr').catch(() => null)]);
-  const f = h('form', { class: 'settings' });
-  const field = (label, input, hint) => h('label', { class: 'field' }, h('span', {}, label), input, hint && h('small', {}, hint));
-  const text = (name, type = 'text', ph = '') => h('input', { name, type, value: type === 'password' ? '' : cfg[name] || '', placeholder: ph, autocomplete: 'off' });
-  const check = (name, label, hint) => h('label', { class: 'check' }, h('input', { type: 'checkbox', name, checked: !!cfg[name] }), h('div', {}, h('div', {}, label), hint && h('small', { class: 'subtle' }, hint)));
-  const select = (name, opts) => h('select', { name }, Object.entries(opts).map(([v, t]) => h('option', { value: v, selected: v === cfg[name] }, t)));
-  const p = info.players;
-  const liveTest = h('span', { class: 'subtle' });
-  const liveTest2 = h('span', { class: 'subtle' });
-  async function testLive(second) {
-    const v = (n) => f.elements[n].value, k = second ? 'xtream2' : 'xtream', out = second ? liveTest2 : liveTest;
-    out.className = 'subtle'; out.textContent = 'Testing…';
-    try {
-      const r = await api('/live/test', { url: v(`${k}Url`), user: v(`${k}User`), pass: v(`${k}Pass`), second: !!second });
-      out.className = 'subtle ok';
-      out.textContent = `✓ Connected · ${r.status}` + (r.expires ? ` · expires ${new Date(r.expires).toLocaleDateString()}` : '') + (r.maxConnections ? ` · ${r.maxConnections} connection${r.maxConnections > 1 ? 's' : ''}` : '');
-    } catch (e) { out.className = 'subtle bad'; out.textContent = e.message; }
-  }
-  const save = (patch) => api('/config', patch).catch((e) => toast(e.message));
-  const modeSeg = h('div', { class: 'seg' });
-  const swatches = h('div', { class: 'themes' });
-  // Live TV display options apply immediately and are saved as you click
-  const liveOpts = { size: cfg.liveTextSize || 'large', layout: cfg.liveLayout || 'dropdowns' };
-  const sizeSeg = h('div', { class: 'seg' }), layoutSeg = h('div', { class: 'seg' });
-  function drawLiveOpts() {
-    const seg = (el, pairs, key, field, after) => el.replaceChildren(...pairs.map(([v, label]) =>
-      h('button', { type: 'button', class: liveOpts[key] === v ? 'on' : '', onclick: () => { liveOpts[key] = v; api('/config', { [field]: v }).catch((e) => toast(e.message)); after && after(v); drawLiveOpts(); } }, label)));
-    seg(sizeSeg, [['standard', 'Standard'], ['large', 'Large'], ['xlarge', 'Extra large']], 'size', 'liveTextSize', (v) => { document.documentElement.dataset.livesize = v; });
-    seg(layoutSeg, [['dropdowns', 'Top bar'], ['grouped', 'Sidebar'], ['drilldown', 'Drill-down']], 'layout', 'liveLayout');
-  }
-  drawLiveOpts();
-  const blackBox = h('input', { type: 'checkbox', checked: appearance.black, onchange: () => { applyAppearance({ black: blackBox.checked }); save({ pureBlack: blackBox.checked }); drawAppearance(); } });
-  const blackRow = h('label', { class: 'check' }, blackBox, h('div', {}, h('div', {}, 'True black background'), h('small', { class: 'subtle' }, 'Dark mode only. Saves power on OLED screens.')));
-  function drawAppearance() {
-    const dark = document.documentElement.dataset.mode === 'dark';
-    modeSeg.replaceChildren(...[['dark', 'Dark'], ['light', 'Light'], ['system', 'System']].map(([m, label]) =>
-      h('button', { type: 'button', class: appearance.mode === m ? 'on' : '', onclick: () => { applyAppearance({ mode: m }); save({ themeMode: m }); drawAppearance(); } }, label)));
-    blackRow.hidden = !dark;
-    swatches.replaceChildren(...Object.entries(COLORS).map(([id, c]) => {
-      const bg = dark ? (appearance.black ? '#000' : `hsl(${c.h} ${c.sat}% 5.5%)`) : `hsl(${c.h} ${c.sat * 1.5}% 96%)`;
-      const bar = dark ? `hsl(${c.h} ${c.sat}% ${appearance.black ? 12 : 18.5}%)` : `hsl(${c.h} ${c.sat * 1.2}% 88%)`;
-      const accent = dark ? `hsl(${c.ah} 100% 68%)` : `hsl(${c.ah} 78% 54%)`;
-      return h('button', { type: 'button', class: 'theme' + (appearance.color === id ? ' on' : ''), onclick: () => { applyAppearance({ color: id }); save({ themeColor: id }); drawAppearance(); } },
-        h('span', { class: 'sw', style: `background:${bg}` }, h('i', { style: `top:10px;right:28px;background:${bar}` }), h('i', { style: `top:24px;right:50px;background:${bar}` }), h('b', { style: `background:${accent}` })), h('span', {}, c.name));
-    }));
-  }
-  drawAppearance();
-  f.append(
-    h('div', { class: 'card2' }, h('h2', {}, 'Appearance'),
-      h('div', { class: 'row2' }, h('span', {}, 'Mode'), modeSeg), blackRow,
-      h('div', { class: 'field' }, h('span', {}, 'Color'), swatches)),
-    h('div', { class: 'card2' }, h('h2', {}, 'Accounts'),
-      field(`Real-Debrid API key${cfg.hasRealDebridKey ? ` — saved (ends ${cfg.realDebridKeyHint})` : ''}`, text('realDebridKey', 'password', cfg.hasRealDebridKey ? 'Leave blank to keep the saved key' : 'real-debrid.com/apitoken'), 'Stored only on this computer.'),
-      field(`TMDB API key (optional)${cfg.hasTmdbKey ? ' — saved' : ''}`, text('tmdbKey', 'password', cfg.hasTmdbKey ? 'Leave blank to keep the saved key' : 'themoviedb.org/settings/api'),
-        'Adds a "collection" row to movie pages linking sequels, prequels and spin-offs. A free TMDB account gives you a key.'),
-      cfg.hasTmdbKey && check('clearTmdbKey', 'Remove the saved TMDB key'),
-      field('Torrentio config URL (optional)', text('torrentioUrl', 'text', 'https://torrentio.strem.fun/…/manifest.json'), 'Torrentio has no separate API key. Leave blank to use the defaults.')),
-    h('div', { class: 'card2' }, h('h2', {}, 'Live TV'),
-      h('p', { class: 'subtle', style: 'margin:0' }, 'Connect an Xtream Codes IPTV service to watch live channels. Leave the server blank to turn Live TV off.'),
-      field('Server URL', text('xtreamUrl', 'text', 'http://example.com:8080')),
-      field('Username', text('xtreamUser', 'text', '')),
-      field(`Password${cfg.hasXtreamPass ? ' — saved' : ''}`, text('xtreamPass', 'password', cfg.hasXtreamPass ? 'Leave blank to keep the saved password' : '')),
-      h('div', { class: 'row2' }, h('button', { type: 'button', class: 'btn ghost sm', onclick: () => testLive(false) }, 'Test connection'), liveTest),
-      // a second provider: both providers' channels in one list; the best copy plays and the other provider's stands by
-      h('details', { class: 'prov2', open: !!cfg.xtream2Url },
-        h('summary', {}, cfg.xtream2Url ? `Second provider — ${cfg.xtream2Name || 'Provider 2'}` : 'Add a second provider'),
-        h('p', { class: 'subtle', style: 'margin:.4em 0' }, 'Channels from both providers show up together, and the Lineup, Events and NBA games pick the best copy from either. While you watch, the same channel or game is kept ready on the other provider, and playback moves over to it, at the same moment, if the one you’re watching stops or stalls.'),
-        field('Server URL', text('xtream2Url', 'text', 'http://example.org:8080')),
-        field('Username', text('xtream2User', 'text', '')),
-        field(`Password${cfg.hasXtream2Pass ? ' — saved' : ''}`, text('xtream2Pass', 'password', cfg.hasXtream2Pass ? 'Leave blank to keep the saved password' : '')),
-        h('div', { class: 'row2' }, h('button', { type: 'button', class: 'btn ghost sm', onclick: () => testLive(true) }, 'Test connection'), liveTest2),
-        field('Names (optional)', h('div', { class: 'row2' }, text('xtreamName', 'text', 'Provider 1'), text('xtream2Name', 'text', 'Provider 2')), 'Shown on categories and in the player, to tell the two apart.'),
-        field('Backup stream', select('liveBackup', { on: 'Keep the other provider’s copy ready (uses twice the data)', off: 'Off: only the stream you’re watching is connected (no switching mid-stream)' }),
-          'Ready means the switch is instant and lands on the same moment. Each provider’s plan needs one connection free for it.')),
-      field('Live delay', select('liveDelay', { low: 'Low: about 4 s behind live', balanced: 'Balanced: about 8 s behind (recommended)', stable: 'Extra stable: about 20 s behind' }),
-        'How much of the channel is kept ready ahead of what you see. More rides out longer pauses at the provider; less keeps you closer to live.'),
-      field('Frame rate', (() => { const sel = select('liveFps', { auto: 'Automatic: 30 fps if this computer drops frames at 60 (recommended)', 30: 'Always 30 fps on 50/60 fps channels', original: 'Always the channel’s own frame rate' });
-        sel.addEventListener('change', () => { cfg.liveFps = sel.value; cfg.liveFpsCut = false; api('/config', { liveFps: sel.value, liveFpsCut: false }).catch((err) => toast(err.message)); });
-        return sel; })(),
-        cfg.liveFps === 'auto' && cfg.liveFpsCut ? h('span', {}, 'On now: this computer dropped frames on a 60 fps channel, so those play at 30. ',
-          h('button', { type: 'button', class: 'btn ghost sm', onclick: (e) => { cfg.liveFpsCut = false; api('/config', { liveFpsCut: false }).then(() => { e.target.closest('small').textContent = 'It will check again the next time a 60 fps channel plays.'; }).catch((err) => toast(err.message)); } }, 'Try 60 fps again'))
-          : 'Sports channels often run at 60 fps. A computer that can’t show that many drops frames, which looks like stutter; an even 30 looks smoother.'),
-      // RTX Video Super Resolution (lib/vsr.js): only when NVIDIA's VFX SDK works here. Saved at once (two settings in one choice).
-      vsr && vsr.available && field('RTX Video Super Resolution', (() => {
-        const sel = h('select', { name: 'liveVsrChoice' }, Object.entries({ off: 'Off', streaming: 'Streaming ultra: made for compressed streams, crisper text and edges', ultra: 'Ultra: stays closer to the original picture' })
-          .map(([v, t]) => h('option', { value: v, selected: v === (cfg.liveVsr ? (cfg.liveVsrMode === 'ultra' ? 'ultra' : 'streaming') : 'off') }, t)));
-        sel.addEventListener('change', () => {
-          const patch = sel.value === 'off' ? { liveVsr: false } : { liveVsr: true, liveVsrMode: sel.value };
-          Object.assign(cfg, patch); api('/config', patch).catch((err) => toast(err.message));
-        });
-        return sel; })(),
-        'NVIDIA’s AI model enlarges channels under 1080p to 1080p on your graphics card. 1080p channels play as they are. Also in the player: the AI button, or U to turn it on and off.'),
-      field('Stream format', select('liveFormat', { auto: 'Automatic: segmented (HLS) when the provider offers it', ts: 'Continuous stream (.ts) only' }),
-        'Segmented streams pick up exactly where they left off when the provider drops the connection. Channels without them use the continuous stream.'),
-      h('div', { class: 'row2' }, h('span', {}, 'Text size'), sizeSeg),
-      h('div', { class: 'row2' }, h('span', {}, 'Category list'), layoutSeg),
-      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: cfg.liveTidyNames !== false, onchange: (e) => api('/config', { liveTidyNames: e.target.checked }).catch((err) => toast(err.message)) }),
-        h('div', {}, h('div', {}, 'Tidy channel names'), h('small', { class: 'subtle' }, 'Remove country prefixes like “US|” (the category already shows the country).')))),
-    h('div', { class: 'card2' }, h('h2', {}, 'Streams'),
-      field('Native language', select('nativeLanguage', info.languages), 'Only streams with this audio are chosen.'),
-      field('Starting quality', select('preferredResolution', { '2160p': '4K', '1080p': '1080p', '720p': '720p', '480p': '480p' }), 'Used by the Play button. You can change it any time in the player.'),
-      check('includeMultiAudio', 'Accept multi-audio releases that include my language'),
-      check('assumeUntaggedNative', 'English: treat releases with no language tag as English'),
-      check('verifyAudio', 'Verify audio language by inspecting the files', 'Uses ffmpeg to read each candidate’s audio tracks, so releases without your language are never picked. Slightly slower.'),
-      check('allowUncached', 'Allow streams not cached on Real-Debrid', 'Slow: Real-Debrid has to download them first.'),
-      field('HDR / Dolby Vision', select('hdrPolicy', { allow: 'Allow', avoid: 'Avoid when an SDR option exists', only: 'HDR only' })),
-      field('Downloads & recordings folder', text('downloadDir', 'text', '~/Videos/StreamSnap'), 'Absolute path. Leave blank for ~/Videos/StreamSnap.'),
-      field('Anime audio', select('animeAudio', { sub: 'Subbed: Japanese audio with subtitles', dub: 'Dubbed: audio in my language' }), 'What Play starts with for anime. You can switch while watching.'),
-      check('autoplayNext', 'Autoplay next episode', 'When an episode ends, the next one starts after a short countdown. You can cancel it.'),
-      check('subtitles', 'Fetch captions in my language', 'Captions are always off until you turn them on in the player.')),
-    remoteCard(),
-    diagCard(check),
-    h('div', { class: 'card2' }, h('h2', {}, 'Playback'),
-      field('Player', select('player', { browser: 'Built-in player (quality switching, captions, next episode)', auto: 'External: mpv → VLC', mpv: 'External: mpv', vlc: 'External: VLC' }),
-        `Detected: ${[p.mpv && 'mpv', p.vlc && 'VLC', p.ffmpeg && 'ffmpeg'].filter(Boolean).join(', ') || 'nothing'}.` + (p.ffmpeg ? '' : ' Install ffmpeg (sudo apt install ffmpeg) so the built-in player can convert unsupported audio/video formats.')),
-      p.ffmpeg && field('Video conversion', select('videoEncoder', { auto: 'Automatic: graphics card when available', cpu: 'Processor only' }), encoderNote(info.encoder))),
-    h('div', {}, h('button', { class: 'btn', type: 'submit' }, 'Save settings')));
-  f.onsubmit = async (e) => {
-    e.preventDefault();
-    const body = { resolutions: cfg.resolutions };
-    for (const el of f.elements) if (el.name) body[el.name] = el.type === 'checkbox' ? el.checked : el.value;
-    if (!body.realDebridKey) body.keepKey = true;
-    try { await api('/config', body); Anime.setPref(''); toast('Settings saved'); } catch (err) { toast(err.message); }
-  };
-  view.replaceChildren(f);
 }
 
 // ---------- downloads & recordings ----------
@@ -964,7 +814,7 @@ async function route() {
     else if (page === 'library') await libraryView();
     else if (page === 'live') await Live.view();
     else if (page === 'detail') await detail(a, b);
-    else if (page === 'settings') await settings();
+    else if (page === 'settings') await settings(a, b && decodeURIComponent(b));
     else if (page === 'downloads') await offlineView();
     else if (page === 'nba') await NBAView.view(a, b);
     else if (page === 'calendar') location.replace('#/nba');   // the calendar became the NBA tab
@@ -1057,7 +907,7 @@ function hevcFailed() {
 Promise.allSettled([api('/info'), api('/library'), api('/config')]).then(([info, lib, cfg]) => {
   if (info.status === 'fulfilled') APPINFO = info.value;
   if (lib.status === 'fulfilled') lib.value.library.forEach((m) => libraryIds.add(m.id));
-  if (cfg.status === 'fulfilled') applyAppearance({ color: cfg.value.themeColor, mode: cfg.value.themeMode, black: cfg.value.pureBlack });
+  if (cfg.status === 'fulfilled') applyAppearance({ color: cfg.value.themeColor, mode: cfg.value.themeMode, black: cfg.value.pureBlack, hue: cfg.value.themeCustomHue, tint: cfg.value.themeCustomTint });
 }).finally(() => { route(); offerRecovery(); });
 
 /**

@@ -10,6 +10,7 @@
 <script>try {
   var a = JSON.parse(localStorage.getItem("ss.appearance") || "{}"), d = document.documentElement.dataset;
   d.color = a.color || "violet"; d.black = a.black ? "1" : "0";
+  if (a.color === "custom") { var r = document.documentElement.style, hu = Number(a.hue) || 0; r.setProperty("--h", hu); r.setProperty("--ah", hu); r.setProperty("--sat", a.tint === false ? "4%" : "20%"); }
   d.mode = a.mode === "system" ? (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark") : (a.mode || "dark");
 } catch (e) {}</script>
 <link rel="stylesheet" href="/style.css">
@@ -108,6 +109,7 @@
 <script src="/live.js"></script>
 <script src="/nba.js"></script>
 <script src="/anime.js"></script>
+<script src="/settings.js"></script>
 <script src="/app.js"></script>
 <script src="/padnav.js"></script>
 <script src="/gamepad.js"></script>

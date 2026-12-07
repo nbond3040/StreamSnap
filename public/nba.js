@@ -224,7 +224,7 @@ const NBAView = (() => {
       if (g.state === 'final') return h('div', { class: 'gm-streams' }, h('button', { class: 'btn', onclick: () => openBox(g) }, 'Box score'));
       if (g.postponed) return h('div', { class: 'gm-streams' });
       if (!info) return h('div', { class: 'gm-streams' }, h('div', { class: 'subtle' }, 'Finding the best channel…'));
-      if (!info.hasLive) return h('div', { class: 'gm-streams' }, h('div', { class: 'subtle' }, 'Add your Live TV provider in '), h('a', { class: 'btn', href: '#/settings', onclick: closeModal }, 'Settings'));
+      if (!info.hasLive) return h('div', { class: 'gm-streams' }, h('div', { class: 'subtle' }, 'Add your Live TV provider in '), h('a', { class: 'btn', href: '#/settings/live/providers', onclick: closeModal }, 'Settings'));
       if (!info.streams.length) return h('div', { class: 'gm-streams' }, h('div', { class: 'subtle' }, `No channel in your Live TV list looks like it carries this game${g.broadcasts.length ? ' (' + g.broadcasts.join(', ') + ')' : ''}.`));
       const [best, ...rest] = info.streams;
       const pick = (c) => ({ id: c.id, num: c.num, name: c.name, logo: c.logo });
