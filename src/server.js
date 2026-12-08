@@ -631,9 +631,15 @@ function createServer(port) {
     },
     // RTX Video Super Resolution for Live TV: waits for the startup test (the player asks once, in the background)
     async 'GET /api/vsr'() { await vsr.detect(); return vsr.report(); },
+    // Settings' "Restart now" (drawing settings take effect on a restart): only in the app window
+    async 'POST /api/app/restart'() {
+      if (typeof global.streamsnapRestart !== 'function') throw new HttpError(400, 'Restart StreamSnap yourself to apply this.');
+      setTimeout(() => global.streamsnapRestart(), 300);
+      return { ok: true };
+    },
     async 'GET /api/info'() {
       await gpuenc.detect();
-      return { players: player.available(), encoder: gpuenc.report(), vsr: vsr.report(), languages: Object.fromEntries(Object.entries(LANGS).map(([k, v]) => [k, v.name])) };
+      return { players: player.available(), encoder: gpuenc.report(), vsr: vsr.report(), desktop: { app: !!process.versions.electron, linux: process.platform === 'linux', wayland: !!process.env.WAYLAND_DISPLAY }, languages: Object.fromEntries(Object.entries(LANGS).map(([k, v]) => [k, v.name])) };
     },
     async 'GET /api/catalog'(req, q) {
       return cinemeta.catalog(q.get('type'), { search: q.get('q') || '', genre: q.get('genre') || '', skip: q.get('skip') || 0 });

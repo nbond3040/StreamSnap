@@ -172,12 +172,21 @@ async function settings(sectionId, focusId) {
   const fpsNote = () => (cfg.liveFps === 'auto' && cfg.liveFpsCut
     ? h('span', {}, 'On now: this computer dropped frames on a 60 fps channel, so those play at 30. ', h('button', { type: 'button', class: 'btn ghost sm', onclick: async (e) => { if (await save({ liveFpsCut: false })) e.target.parentNode.textContent = 'It will check again the next time a 60 fps channel plays.'; } }, 'Try 60 fps again'))
     : 'Automatic plays 60 fps channels at 30 once this computer is seen dropping frames (an even 30 looks smoother than a stuttering 60).');
+  const restartBtn = () => h('button', { type: 'button', class: 'btn ghost sm', onclick: async () => {
+    try { await api('/app/restart', {}); toast('Restarting StreamSnap…'); } catch (e) { toast(e.message); }
+  } }, 'Restart now');
   const nProv = () => ['xtreamUrl', 'xtream2Url'].filter((k) => cfg[k]).length;
   const S = [
     // General
     { id: 'themeMode', sec: 'general', group: 'Appearance', label: 'Mode', keys: 'dark light system theme night',
       render: () => seg('themeMode', [['dark', 'Dark'], ['light', 'Light'], ['system', 'System']], { value: () => appearance.mode, onSet: async (v) => { applyAppearance({ mode: v }); await save({ themeMode: v }); render(); } }) },
     { id: 'themeColor', sec: 'general', group: 'Appearance', label: 'Colour', wide: true, keys: 'color colour theme accent custom picker hue hex palette', render: colorPicker },
+    { id: 'uiRaster', sec: 'general', adv: true, short: 'interface drawing', label: 'Interface drawing', keys: 'flicker flash white bars glitch crash gpu rasterization drawing graphics processor amd',
+      hint: () => h('span', {}, 'Processor: steadier (pages flashed white and the window crashed on an AMD laptop chip). Video uses the graphics card either way. Applies after a restart. ', restartBtn()),
+      when: () => info.desktop && info.desktop.app && info.desktop.linux, render: () => seg('uiRaster', [['cpu', 'Processor'], ['gpu', 'Graphics card']]) },
+    { id: 'windowSystem', sec: 'general', adv: true, short: 'window system', label: 'Window system', keys: 'wayland x11 xwayland flicker scaling blurry window',
+      hint: () => h('span', {}, 'Native Wayland can be sharper with display scaling and avoid flicker some desktops show with XWayland. Applies after a restart. ', restartBtn()),
+      when: () => info.desktop && info.desktop.app && info.desktop.wayland, render: () => seg('windowSystem', [['x11', 'X11 (XWayland)'], ['wayland', 'Native Wayland']]) },
     { id: 'pureBlack', sec: 'general', group: 'Appearance', label: 'True black background', hint: 'Dark mode only. Saves power on OLED screens.', keys: 'oled amoled black dark',
       when: () => document.documentElement.dataset.mode === 'dark',
       render: () => { const b = toggle('pureBlack', 'True black background'); b.addEventListener('click', () => applyAppearance({ black: !appearance.black })); return b; } },

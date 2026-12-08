@@ -59,6 +59,8 @@ const DEFAULTS = {
   themeCustomTint: true,       // custom colour: tint the background too (false: neutral grey surfaces)
   themeMode: 'dark',           // dark | light | system
   pureBlack: false,            // true-black backgrounds in dark mode
+  uiRaster: 'cpu',             // Linux: the app's pages drawn on the processor (cpu) or the graphics card (gpu); video uses the graphics card either way
+  windowSystem: 'x11',         // Linux on Wayland: x11 (through XWayland, Electron's default) | wayland (native)
 };
 
 function readJson(file, fallback) {

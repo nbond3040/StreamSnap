@@ -50,7 +50,9 @@ function runElectron() {
     // stayed frozen for a minute or more while the system wrote ~120 MB of it, before StreamSnap could reload it.
     // STREAMSNAP_COREDUMPS=1 keeps them.
     const cmd = process.env.STREAMSNAP_COREDUMPS ? [electron, []] : ['/bin/sh', ['-c', 'ulimit -c 0 2>/dev/null; exec "$0" "$@"', electron]];
-    const child = spawn(cmd[0], [...cmd[1], '--class=streamsnap', ...extra, main], { stdio: process.stdout.isTTY || process.env.STREAMSNAP_LOG ? 'inherit' : ['ignore', 'inherit', 'inherit'], env: { ...process.env, STREAMSNAP_PORT: String(port) } });
+    // native Wayland when Settings asks for it (it has to be given before Chromium starts)
+    const cfg = config.loadConfig(), ozone = process.platform === 'linux' && process.env.WAYLAND_DISPLAY && cfg.windowSystem === 'wayland' ? ['--ozone-platform=wayland'] : [];
+    const child = spawn(cmd[0], [...cmd[1], '--class=streamsnap', ...ozone, ...extra, main], { stdio: process.stdout.isTTY || process.env.STREAMSNAP_LOG ? 'inherit' : ['ignore', 'inherit', 'inherit'], env: { ...process.env, STREAMSNAP_PORT: String(port) } });
     child.on('exit', (code, signal) => {
       if ((code || signal) && Date.now() - started < 8000 && !extra.length) return launch(['--no-sandbox']); // userns/SUID sandbox unavailable
       process.exit(code || 0);

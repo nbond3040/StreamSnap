@@ -21,6 +21,18 @@ app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 // (Chromium has renamed the Linux decode switch over time: both names are given, an unknown one is ignored.)
 app.commandLine.appendSwitch('enable-features', 'VaapiVideoDecoder,VaapiVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxGL,VaapiIgnoreDriverChecks,PlatformHEVCDecoderSupport');
 app.commandLine.appendSwitch('ignore-gpu-blocklist');
+// The pages (not the video) drawn on the processor: drawn on the graphics card (an AMD laptop chip), parts of the window flashed white
+// and the window crashed three times in Chromium's graphics-card image decoder. A still page costs the processor next to nothing.
+// Settings > General > Advanced switches it back (uiRaster).
+const startCfg = (() => { try { return require('../src/lib/config').loadConfig(); } catch { return {}; } })();
+if (process.platform === 'linux' && startCfg.uiRaster !== 'gpu') app.commandLine.appendSwitch('disable-gpu-rasterization');
+// Native Wayland instead of XWayland (Settings > General > Advanced): picked before Chromium starts, so the launcher passes it; a
+// start without it (the packaged launcher) restarts once with it
+const ozoneArgs = (cfg) => (process.platform === 'linux' && process.env.WAYLAND_DISPLAY && cfg.windowSystem === 'wayland' ? ['--ozone-platform=wayland'] : []);
+const relaunchArgs = (cfg) => [...process.argv.slice(1).filter((a) => !a.startsWith('--ozone-platform')), ...ozoneArgs(cfg)];
+if (!SMOKE && ozoneArgs(startCfg).length && !process.argv.some((a) => a.startsWith('--ozone-platform'))) { app.relaunch({ args: relaunchArgs(startCfg) }); app.exit(0); }
+/** Settings' "Restart now": StreamSnap again, with the drawing settings as they are now. */
+global.streamsnapRestart = () => { app.relaunch({ args: relaunchArgs(require('../src/lib/config').loadConfig()) }); app.exit(0); };
 
 if (!SMOKE && !app.requestSingleInstanceLock()) app.quit();
 // Crash reports stay on this computer (nothing is uploaded): the diagnostics only count new ones, so a crash that takes the
