@@ -150,6 +150,8 @@ async function home() {
 /** The home banner: what you're in the middle of first (Resume, time left), then popular titles; up to five slides, cross-fading
  *  every 9 s (paused while the pointer is on it), with dots to jump. Artwork for the titles you're watching comes from their details
  *  (cached by the server); a slow answer is skipped rather than waited for. */
+let lastInput = Date.now();
+for (const ev of ['pointermove', 'pointerdown', 'keydown', 'wheel']) addEventListener(ev, () => { lastInput = Date.now(); }, { passive: true, capture: true });
 async function heroSlides(cont, movies) {
   const withArt = await Promise.all(cont.slice(0, 3).map((c) => Promise.race([api(`/meta?type=${c.type}&id=${c.id}`).catch(() => null), new Promise((r) => setTimeout(() => r(null), 1500))])
     .then((m) => (m && m.background ? { c, m } : null))));
@@ -166,7 +168,11 @@ async function heroSlides(cont, movies) {
   }
   if (!slides.length) return null;
   let i = 0, timer = null, hover = false;
-  const els = slides.map((sl, k) => h('div', { class: 'hero hero-slide' + (k ? '' : ' on'), style: `background-image:url("${encodeURI(sl.bg)}")`, 'aria-hidden': k ? 'true' : 'false' },
+  // Only the slide showing and the next one carry their picture: each is a full-screen image, and all five decoded at once (every
+  // turn, for hours with Home left open, and all over again when the computer woke from sleep) is what ran the window out of
+  // image memory: it crashed in Chromium's image decoder three times.
+  const pic = (k) => `url("${encodeURI(slides[k].bg)}")`;
+  const els = slides.map((sl, k) => h('div', { class: 'hero hero-slide' + (k ? '' : ' on'), style: k <= 1 ? `background-image:${pic(k)}` : '', 'aria-hidden': k ? 'true' : 'false' },
     h('div', {}, h('span', { class: 'hero-label' }, sl.label), h('h1', {}, sl.title),
       h('div', { class: 'meta' }, sl.meta.filter(Boolean).map((x) => h('span', { class: 'dot' }, x))),
       sl.progress > 0 && h('div', { class: 'hero-prog' }, h('i', { style: `width:${Math.round(sl.progress * 100)}%` })),
@@ -176,11 +182,19 @@ async function heroSlides(cont, movies) {
   const box = h('div', { class: 'hero-car', onmouseenter: () => (hover = true), onmouseleave: () => (hover = false) }, ...els, slides.length > 1 ? dots : null);
   function go(k) {
     i = (k + slides.length) % slides.length;
+    const next = (i + 1) % slides.length;
+    els[i].style.backgroundImage = pic(i); els[next].style.backgroundImage = pic(next);
     els.forEach((e, n) => { e.classList.toggle('on', n === i); e.setAttribute('aria-hidden', n === i ? 'false' : 'true'); });
     [...dots.children].forEach((d, n) => d.classList.toggle('on', n === i));
+    // the others let go of theirs once the cross-fade (0.8 s) is over
+    setTimeout(() => els.forEach((e, n) => { if (n !== i && n !== (i + 1) % slides.length) e.style.backgroundImage = ''; }), 1000);
   }
-  // (not while a player covers it: each turn decodes a full-screen picture, and under a playing show that went on for an hour)
-  if (slides.length > 1) timer = setInterval(() => { if (!document.body.contains(box)) return clearInterval(timer); if (!hover && !document.hidden && !document.body.classList.contains('playing')) go(i + 1); }, 9000);
+  // Turns only while someone could be looking: not under a player, not while the window is in the background or minimised, and not
+  // after 10 minutes without anyone touching the mouse or keyboard (Home left open all day).
+  if (slides.length > 1) timer = setInterval(() => {
+    if (!document.body.contains(box)) return clearInterval(timer);
+    if (!hover && !document.hidden && document.hasFocus() && Date.now() - lastInput < 10 * 60000 && !document.body.classList.contains('playing')) go(i + 1);
+  }, 9000);
   return box;
 }
 

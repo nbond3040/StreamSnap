@@ -4,7 +4,7 @@
  * app icon. Used automatically by `streamsnap` when Electron is installed (`npm install`).
  *   --smoke-test   load the UI, print SMOKE OK and exit
  */
-const { app, BrowserWindow, Menu, shell, crashReporter } = require('electron');
+const { app, BrowserWindow, Menu, shell, crashReporter, powerMonitor } = require('electron');
 const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
@@ -117,6 +117,10 @@ function watchForCrashes(url) {
     if (d.reason !== 'clean-exit') diag.log('app.crash', { proc: d.type, name: d.name || d.serviceName || '', reason: d.reason, exitCode: d.exitCode });
   });
   logDrawing(diag);
+  // sleep and wake: the window crashed 20 s after the computer woke once (redrawing everything at once); the report needs to show it
+  let sleptAt = 0;
+  powerMonitor.on('suspend', () => { sleptAt = Date.now(); diag.log('app.suspend', {}); });
+  powerMonitor.on('resume', () => diag.log('app.resume', sleptAt ? { asleepMin: Math.round((Date.now() - sleptAt) / 60000) } : {}));
 
   // The last run ended without quitting (the whole app crashed, was killed, or the computer went down)?
   if (SMOKE) return;
