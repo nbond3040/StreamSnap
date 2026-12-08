@@ -1217,7 +1217,8 @@ function createServer(port) {
         // (`alts`: the other copies of a network, the other feeds of a game, the game card's other channels, best first)
         if (sp.get('mse') === '1' && /^[\w-]{6,40}$/.test(sp.get('sid') || '')) {
           const alts = (sp.get('alts') || '').split(',').map(Number).filter((x) => Number.isInteger(x) && x > 0).slice(0, 12);
-          return await livesession.serve(res, cfg, Number(m[1]), sp.get('sid'), { ...opts, alts });
+          // ahead: the seconds the player still has buffered (a reconnect): how long a join may search
+          return await livesession.serve(res, cfg, Number(m[1]), sp.get('sid'), { ...opts, alts }, { ahead: Math.max(0, Math.min(120, Number(sp.get('ahead')) || 0)) });
         }
         livesession.closeAll();
         return await live.streamLive(res, providers.liveUrl(cfg, m[1]), m[1], opts.delayMs, opts.maxH,

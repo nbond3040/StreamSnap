@@ -178,7 +178,8 @@ function LiveFeed(video, o) {
 
   async function connect() {
     ac = new AbortController();
-    const res = await fetch(o.url(), { signal: ac.signal });
+    // (a reconnect says how much is still buffered: the server never searches for a join point longer than that lasts)
+    const res = await fetch(o.url({ ahead: sb ? Math.max(0, bufEnd() - video.currentTime) : 0 }), { signal: ac.signal });
     if (!res.ok || !res.body) {
       let body = null; try { body = await res.json(); } catch { /* not JSON */ }
       const err = new Error((body && body.error) || `The channel answered ${res.status}`); err.body = body; err.status = res.status;

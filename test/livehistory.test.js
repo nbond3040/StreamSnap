@@ -157,3 +157,45 @@ test('never moved back onto a feed just left for stalling, even if its picture i
   await ss.tick();
   assert.equal(ss.active, sd, 'stays on the one that plays');
 });
+
+test('a standby that stopped receiving too is not switched to; another feed of the game rescues instead', async (t) => {
+  const clock = withClock(t);
+  const ss = session(t, [P2 + 7, 5]);   // P2+7: the same broadcast on provider 2; 5: another network's feed on provider 1
+  const a = ss.active = fakeSource(1), b = ss.standby = fakeSource(P2 + 7);
+  for (const s of [a, b]) { s.via = 'hls'; s.target = 11; s.lastSegDur = 11; }
+  b.role = 'standby'; ss.lineUp(P2 + 7, 1, true); ss.lineUp(5, 1, false);
+  let finished = 0;
+  ss.pipe = { src: a, finishing: false, lastSentAt: Date.now(), tailBytes: () => null, finish() { finished++; }, kill() {} };
+  // the feed stalls at its source: the active's last segment 17 s ago, the standby's 12 s ago (and it was falling behind)
+  a.lastData = Date.now() - 18000; b.lastData = Date.now() - 12000; b.lag = 6;
+  assert.equal(b.healthy(), true, '"healthy" by the old measure');
+  assert.equal(b.fresh(), false, 'but not receiving');
+  const opened = [];
+  t.mock.method(livesession.Source.prototype, 'open', async function () { opened.push(this.id); this.state = 'live'; this.lastData = Date.now(); return true; });
+  const p = ss.tick(); clock.advance(1500); await p;
+  assert.equal(ss.active.id, 5, 'the other feed plays');
+  assert.equal(ss.standby, b, 'the standby stays (it may come back)');
+  assert.deepEqual(opened, [5]); assert.equal(finished, 1);
+  assert.equal(ss.switchNote.reason, 'rescue');
+  // a standby that is receiving: an ordinary switch
+  const ss2 = session(t, [P2 + 7]);
+  const a2 = ss2.active = fakeSource(1), b2 = ss2.standby = fakeSource(P2 + 7);
+  for (const s of [a2, b2]) { s.via = 'hls'; s.target = 11; s.lastSegDur = 11; }
+  ss2.pipe = { src: a2, finishing: false, lastSentAt: Date.now(), tailBytes: () => null, finish() {}, kill() {} };
+  a2.lastData = Date.now() - 18000; b2.lastData = Date.now() - 4000;
+  await ss2.tick();
+  assert.equal(ss2.active, b2); assert.equal(ss2.switchNote.reason, 'silent');
+});
+
+test('a join never searches longer than the player has left buffered', async (t) => {
+  const ss = session(t, [P2 + 7]);
+  const a = ss.active = fakeSource(1), b = fakeSource(P2 + 7);
+  for (let i = 0; i < 5; i++) b.push(Buffer.alloc(200_000));
+  b.via = 'hls'; b.target = 11; b.lastSegDur = 11;
+  ss.lastPipe = { src: a, epoch: a.epoch, cursor: { n: 0, off: 0 }, lastSentAt: Date.now(), tailBytes: () => Buffer.alloc(1_000_000) };
+  // the new copy hasn't reached where the old one left off (it would be waited for)
+  t.mock.method(align, 'joinPoint', async () => ({ pos: 0, overlap: 0, score: 0.9, aheadBy: -3 }));
+  const t0 = Date.now(), at = await ss.joinAt(b, 6.5);
+  assert.equal(at.how, 'clock');
+  assert.ok(Date.now() - t0 < 2500, `${Date.now() - t0} ms`);
+});

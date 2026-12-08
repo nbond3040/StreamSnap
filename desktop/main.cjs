@@ -87,6 +87,7 @@ function logDrawing(diag) {
       ozone: app.commandLine.getSwitchValue('ozone-platform') || app.commandLine.getSwitchValue('ozone-platform-hint') || 'x11 (default)',
       vendor: dev.vendorId ? `0x${dev.vendorId.toString(16)}` : '', driver: dev.driverVersion || aux.driverVersion || '', gl: String(aux.glRenderer || '').slice(0, 80),
       glVersion: String(aux.glVersion || '').slice(0, 60), compositing: status.gpu_compositing, rasterization: status.rasterization, video: status.video_decode,
+      pagesOn: app.commandLine.hasSwitch('disable-gpu-rasterization') ? 'processor' : 'graphics card', windowSystem: startCfg.windowSystem || 'x11',
       notOn: off.join('; ').slice(0, 200), flags: process.argv.slice(2).filter((a) => a.startsWith('--')).join(' ').slice(0, 200) });
   }).catch(() => {}), 20000).unref();
 }

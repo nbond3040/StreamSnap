@@ -70,12 +70,22 @@ class Source {
     const now = Date.now();
     if (!this.media) this.media = { t0: now, sum: 0, marks: [], slowSince: 0 };
     const m = this.media;
-    m.sum += dur;
+    m.sum += dur; this.lastSegDur = dur;
     const lead = m.sum - (now - m.t0) / 1000;
     m.marks.push({ t: now, lead });
     while (m.marks.length > 1 && now - m.marks[0].t > 120000) m.marks.shift();
     this.lag = Math.round((Math.max(...m.marks.map((x) => x.lead)) - lead) * 10) / 10;
     if (this.lag >= 4) m.slowSince = m.slowSince || now; else if (this.lag < 2) m.slowSince = 0;
+  }
+  /** Receiving right now, not just lately: the next HLS segment isn't overdue (one whose last segment came 15 s ago, with 11 s
+   *  segments, has stopped too), it isn't falling behind real time, and a .ts stream sent something in the last 4 s. When the
+   *  playing copy goes quiet, a standby that is only "healthy" (data within a segment and 5 s) may be going quiet with it: both
+   *  providers carry the same feed, and it twice stalled at its source on both at once. */
+  fresh() {
+    if (this.state !== 'live' || !this.lastData) return false;
+    const quiet = Date.now() - this.lastData;
+    if (this.via !== 'hls') return quiet < 4000;
+    return quiet < ((this.lastSegDur || this.target || 6) + 3) * 1000 && this.lag < 4;
   }
   /** Falling behind real time for a while now (not a single late segment). */
   slow() { return this.state === 'live' && !!this.media && this.lag >= SLOW_LAG && !!this.media.slowSince && Date.now() - this.media.slowSince >= SLOW_FOR_MS; }
@@ -243,7 +253,7 @@ class Session {
   }
 
   /** The player asks for (more of) this tune's stream. */
-  async serve(res) {
+  async serve(res, req = {}) {
     this.detachedAt = 0;
     if (this.pipe) { this.pipe.kill(); this.pipe = null; }
     // first request: connect the channel the player picked
@@ -261,14 +271,15 @@ class Session {
     if (!src.healthy() && src.state !== 'connecting') {
       // a backup still connecting is worth a few seconds' wait when this one is only showing a placeholder
       if (src.placeholder && this.standby && this.standby.state === 'connecting') { const t0 = Date.now(); while (this.standby && this.standby.state === 'connecting' && Date.now() - t0 < 8000) await this.standby.wait(1000); }
-      if (this.standby && this.standby.healthy()) this.promote(src.placeholder ? 'placeholder' : 'ended');
+      // (receiving now, not only lately: one going quiet with it would just stop too; reconnecting this one is the better bet then)
+      if (this.standby && (this.standby.fresh() || (src.placeholder && this.standby.healthy()))) this.promote(src.placeholder ? 'placeholder' : 'ended');
       // only a placeholder here, and nothing else ready: say so (the player moves on to the game's next feed)
       else if (src.placeholder) { diag.log('live.placeholder.giveup', { key: src.key }); return this.refuse(res, { code: 504, reason: PLACEHOLDER }); }
       else { diag.log('live.reopen', { key: src.key, was: src.state }); if (!(await src.open())) return this.refuse(res, src.error); }
       src = this.active;
     }
     if (src.state === 'connecting') await src.wait(live.FIRST_BYTE_MS());
-    const at = await this.joinAt(src);
+    const at = await this.joinAt(src, req.ahead);
     if (this.closed) return res.destroy();
     return this.startPipe(res, src, at);
   }
@@ -279,15 +290,18 @@ class Session {
   }
 
   /** Where in `src` the next response should start: lined up by sound with what the player got last, else by the clock. */
-  async joinAt(src) {
+  async joinAt(src, ahead) {
     const prev = this.lastPipe;
+    // never search longer than the player's cushion lasts (it said how much it has left): a search waiting for a standby that had
+    // stopped too took 8.7 s while the cushion went from 11 s to under 1
+    const budget = ahead > 0 ? Math.max(1500, (ahead - 5) * 1000) : 20000;
     const tail = prev && prev.tailBytes();
     if (!tail || tail.length < 200_000) return { n: src.epochBytes().first, off: 0, overlap: 0, how: 'start' };
     const t0 = Date.now();
     let alignMs = 0, tries = 0;
     // known to carry a different broadcast: searching would only cost seconds of the player's cushion (7.7 s once)
     const known = prev.src !== src ? this.sameAs(src.id, prev.src.id) : null;
-    for (; tries < 6 && !this.closed && known !== false; tries++) {
+    for (; tries < 6 && !this.closed && known !== false && Date.now() - t0 < budget; tries++) {
       const { first, buf } = src.epochBytes();
       const ta = Date.now();
       const j = buf.length > 400_000 ? await align.joinPoint(tail, buf).catch(() => null) : null;
@@ -299,8 +313,10 @@ class Session {
         return { ...at, overlap: j.overlap, how: 'sound' };
       }
       // the new source hasn't reached where the old one left off yet (it runs further behind live): wait for it to
-      if (j && Date.now() - t0 < 20000) { await src.wait(Math.min(5000, (0.6 - j.aheadBy) * 1000 + 500)); continue; }
-      if (!j && tries < 1 && src.state === 'live' && buf.length < 2_000_000) { await src.wait(3000); continue; }   // too little yet
+      // (only while it's receiving: one that has stopped never gets there)
+      const left = budget - (Date.now() - t0);
+      if (j && left > 500 && src.fresh()) { await src.wait(Math.min(5000, left, (0.6 - j.aheadBy) * 1000 + 500)); continue; }
+      if (!j && tries < 1 && src.state === 'live' && buf.length < 2_000_000 && left > 3000) { await src.wait(3000); continue; }   // too little yet
       break;
     }
     // No match: the same connection carries on from the byte after the last one sent; another source joins by the clock.
@@ -404,9 +420,11 @@ class Session {
       // next request reconnects this one (and joins on where it left off)
       if (a.state === 'live') livehistory.watched(a.p, 1000);
       if (a.state === 'live' && now - a.lastData > a.silentMs()) {
-        diag.log('live.source.silent', { key: a.key, secs: Math.round((now - a.lastData) / 1000), via: a.via, standby: this.standby ? this.standby.healthy() : null });
+        const sb = this.standby, fresh = !!(sb && sb.fresh());
+        diag.log('live.source.silent', { key: a.key, secs: Math.round((now - a.lastData) / 1000), via: a.via, standby: sb ? (fresh ? 'receiving' : sb.healthy() ? 'quiet too' : sb.state) : null });
         livehistory.incident(a.p, 'silent');
-        if (!this.switchTo('silent')) { a.drop(); this.pipe.finish(); }
+        if (fresh) this.switchTo('silent');
+        else if (!(await this.rescue(a))) { a.drop(); this.pipe.finish(); }
       } else if ((a.state === 'ended' || a.state === 'failed') && this.pipe && !this.pipe.finishing) {
         if (a.state === 'ended') livehistory.incident(a.p, 'silent');
         if (!this.switchTo(a.state)) this.pipe.finish();
@@ -415,7 +433,8 @@ class Session {
         // A standby known to carry a different broadcast only once it's getting serious (the jump in the game is worth it then).
         const s = this.standby, ok = s && s.healthy() && s.lag < 3 && (this.sameAsActive(s.id) !== false || a.lag >= 12);
         this.slowAt = now;
-        diag.log('live.slow', { key: a.key, lag: a.lag, via: a.via, standby: s ? s.key : null, switching: !!ok });
+        diag.log('live.slow', { key: a.key, lag: a.lag, via: a.via, standby: s ? s.key : null, switching: !!ok,
+          ...(s && !ok ? { why: !s.healthy() ? 'standby not receiving' : s.lag >= 3 ? `standby behind too (${s.lag} s)` : 'standby is a different broadcast' } : {}) });
         livehistory.incident(a.p, 'slow');
         if (ok) this.switchTo('slow', true);
       }
@@ -442,6 +461,37 @@ class Session {
         }
       }
     } finally { this.busy = false; }
+  }
+
+  /** The copy playing went quiet and the standby isn't receiving either: the feed both providers carry stalled at its source.
+   *  Another feed of the channel or game (another network's broadcast of the game, another slot) plays instead: on the playing
+   *  copy's provider, whose connection is freed for it, or one with a connection to spare. A different broadcast first (it doesn't
+   *  share the stalled source), then unknown ones; at most once a minute. The player joins it by the clock. */
+  async rescue(a) {
+    if (Date.now() - (this.rescuedAt || 0) < 60000 || this.cfg.liveBackup === 'off') return false;
+    const configured = new Set(providers.list(this.cfg).map((p) => p.idx));
+    const offline = require('./offline');
+    const recs = [...offline.active.values()].filter((x) => x.kind === 'rec' && x.channelId != null).map((x) => providers.providerOf(x.channelId));
+    const spare = async (p) => (await providers.maxConnections(this.cfg, p)) - providers.holding(p) - recs.filter((x) => x === p).length + (p === a.p && a.release ? 1 : 0);
+    const rank = (id) => ({ false: 0, null: 1, true: 2 })[String(this.sameAs(id, a.id))];
+    const cands = [...this.alts, this.primary].filter((id, i, l) => l.indexOf(id) === i && id !== a.id && !(this.standby && id === this.standby.id)
+      && configured.has(providers.providerOf(id)) && !this.shunned(id) && !chanquality.failedRecently(id))
+      .map((id, i) => ({ id, i })).sort((x, y) => rank(x.id) - rank(y.id) || x.i - y.i).map((x) => x.id);
+    let id = null;
+    for (const c of cands) if ((await spare(providers.providerOf(c))) >= 1) { id = c; break; }
+    if (id == null || this.closed) return false;
+    this.rescuedAt = Date.now();
+    diag.log('live.rescue', { from: a.key, to: String(id), standby: this.standby ? this.standby.key : null, same: this.sameAs(id, a.id) });
+    const samep = providers.providerOf(id) === a.p;
+    a.close(); this.shun(a.id, 'silent'); this.leftFor.set(a.id, Date.now());
+    const next = this.active = new Source(this.cfg, id, { backlog: this.opts.backlog, extra: this.extra });
+    this.switchedAt = Date.now();
+    this.switchNote = { reason: 'rescue', from: a.label, to: next.label };
+    diag.log('live.switch', { reason: 'rescue', from: `live:${a.id}`, to: `live:${id}`, fromProvider: a.p + 1, toProvider: next.p + 1, oldWas: 'closed' });
+    if (samep) await sleep(1000);   // (providers count a just-closed connection for a moment)
+    next.open().catch(() => {});      // the player's next request waits for it to connect (serve)
+    if (this.pipe) this.pipe.finish();
+    return true;
   }
 
   /** Does the standby carry the same broadcast as what the viewer gets? Checked every 20 s until known, then every minute. A
@@ -599,7 +649,7 @@ class Pipe {
 // ---------------------------------------------------------------------------------------------------------------------------
 /** GET /api/live/stream/:id?sid=…&mse=1 — the buffered player's stream for this tune. A new tune ends every other one first
  *  (their connections are freed for it: plans often allow one each). */
-async function serve(res, cfg, id, sid, opts) {
+async function serve(res, cfg, id, sid, opts, req = {}) {
   let s = sessions.get(sid);
   if (!s) {
     for (const o of [...sessions.values()]) o.close();
@@ -609,7 +659,7 @@ async function serve(res, cfg, id, sid, opts) {
       // how dependable each provider has been lately: trouble per hour watched (lib/livehistory.js)
       reliability: providers.list(cfg).map((p) => { const r = livehistory.reliability(p.idx); return `${p.label}: ${r.perHour == null ? 'new' : `${r.perHour}/h over ${r.hours} h`}${livehistory.penalty(p.idx, providers.list(cfg).map((x) => x.idx)) ? ' (ranked lower)' : ''}`; }).join('; ') });
   }
-  return s.serve(res);
+  return s.serve(res, req);
 }
 const get = (sid) => sessions.get(sid) || null;
 /** The channel actually playing for a tune of channel `id` (the player names the channel it tuned; a switch may have moved it). */
