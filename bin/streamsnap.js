@@ -44,17 +44,21 @@ function runElectron() {
   try { electron = require('electron'); } catch { return false; }
   if (typeof electron !== 'string' || args.includes('--browser')) return false;
   const main = path.join(__dirname, '..', 'desktop', 'main.cjs');
-  const launch = (extra) => {
+  const launch = (extra, x11 = false) => {
     const started = Date.now();
     // No system core dumps (Chromium's own crash dump, a few MB, is still written and read into the diagnostics): a crashed window
     // stayed frozen for a minute or more while the system wrote ~120 MB of it, before StreamSnap could reload it.
     // STREAMSNAP_COREDUMPS=1 keeps them.
     const cmd = process.env.STREAMSNAP_COREDUMPS ? [electron, []] : ['/bin/sh', ['-c', 'ulimit -c 0 2>/dev/null; exec "$0" "$@"', electron]];
     // native Wayland when Settings asks for it (it has to be given before Chromium starts)
-    const cfg = config.loadConfig(), ozone = process.platform === 'linux' && process.env.WAYLAND_DISPLAY && cfg.windowSystem === 'wayland' ? ['--ozone-platform=wayland'] : [];
+    // (x11: native Wayland failed to start here, so XWayland, named explicitly so the app doesn't switch itself back)
+    const cfg = config.loadConfig(), wl = process.platform === 'linux' && process.env.WAYLAND_DISPLAY && cfg.windowSystem === 'wayland';
+    const ozone = !wl ? [] : x11 ? ['--ozone-platform=x11'] : ['--ozone-platform=wayland'];
     const child = spawn(cmd[0], [...cmd[1], '--class=streamsnap', ...ozone, ...extra, main], { stdio: process.stdout.isTTY || process.env.STREAMSNAP_LOG ? 'inherit' : ['ignore', 'inherit', 'inherit'], env: { ...process.env, STREAMSNAP_PORT: String(port) } });
     child.on('exit', (code, signal) => {
-      if ((code || signal) && Date.now() - started < 8000 && !extra.length) return launch(['--no-sandbox']); // userns/SUID sandbox unavailable
+      const early = (code || signal) && Date.now() - started < 8000;
+      if (early && !extra.length) return launch(['--no-sandbox'], x11); // userns/SUID sandbox unavailable
+      if (early && wl && !x11) { console.error('StreamSnap: native Wayland failed to start; using XWayland'); return launch(extra, true); }
       process.exit(code || 0);
     });
   };

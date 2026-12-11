@@ -27,7 +27,7 @@ function flush() {
   for (const [p, ms] of pending) {
     const rec = provRec(p), day = Math.floor(Date.now() / DAY) * DAY;
     const d = rec.days.find((x) => x.day === day);
-    if (d) d.ms += ms; else rec.days.push({ day, ms });
+    if (d) { d.ms += ms; d.at = Date.now(); } else rec.days.push({ day, ms, at: Date.now() });   // (at: when it was last added to)
     saveProv(p, rec);
   }
   pending.clear();
@@ -48,7 +48,8 @@ function incident(p, kind) {
 /** { hours, incidents, perHour } with recent ones weighted more. */
 function reliability(p) {
   const now = Date.now(), rec = provRec(p);
-  const ms = rec.days.reduce((s, d) => s + d.ms * weight(now - d.day - DAY / 2), 0) + (pending.get(p) || 0);
+  // aged from when each day's watching was last added to (from its noon, an hour just watched at 11 pm counted as 11 hours old)
+  const ms = rec.days.reduce((s, d) => s + d.ms * weight(Math.max(0, now - (d.at || d.day + DAY / 2))), 0) + (pending.get(p) || 0);
   const n = rec.incidents.reduce((s, i) => s + weight(now - i.t), 0);
   const hours = ms / 3600000;
   return { hours: Math.round(hours * 10) / 10, incidents: Math.round(n * 10) / 10, perHour: hours > 0 ? Math.round((n / hours) * 10) / 10 : null };

@@ -60,7 +60,8 @@ const DEFAULTS = {
   themeMode: 'dark',           // dark | light | system
   pureBlack: false,            // true-black backgrounds in dark mode
   uiRaster: 'cpu',             // Linux: the app's pages drawn on the processor (cpu) or the graphics card (gpu); video uses the graphics card either way
-  windowSystem: 'x11',         // Linux on Wayland: x11 (through XWayland, Electron's default) | wayland (native)
+  windowSystem: 'wayland',     // Linux on Wayland: wayland (native: XWayland flashed white on a KDE laptop with two graphics chips) | x11 (XWayland)
+  windowSystemSet: false,      // chosen in Settings: until then the default above applies (older configs saved 'x11' as theirs)
 };
 
 function readJson(file, fallback) {
@@ -75,7 +76,9 @@ function writeJson(file, value) {
 }
 
 function loadConfig() {
-  return { ...DEFAULTS, ...readJson(configFile, {}) };
+  const cfg = { ...DEFAULTS, ...readJson(configFile, {}) };
+  if (!cfg.windowSystemSet) cfg.windowSystem = DEFAULTS.windowSystem;   // never chosen: the current default, not one saved along the way
+  return cfg;
 }
 
 function saveConfig(patch) {
