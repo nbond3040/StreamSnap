@@ -54,7 +54,13 @@ function runElectron() {
     // (x11: native Wayland failed to start here, so XWayland, named explicitly so the app doesn't switch itself back)
     const cfg = config.loadConfig(), wl = process.platform === 'linux' && process.env.WAYLAND_DISPLAY && cfg.windowSystem === 'wayland';
     const ozone = !wl ? [] : x11 ? ['--ozone-platform=x11'] : ['--ozone-platform=wayland'];
-    const child = spawn(cmd[0], [...cmd[1], '--class=streamsnap', ...ozone, ...extra, main], { stdio: process.stdout.isTTY || process.env.STREAMSNAP_LOG ? 'inherit' : ['ignore', 'inherit', 'inherit'], env: { ...process.env, STREAMSNAP_PORT: String(port) } });
+    // Chromium's messages also go to chromium.log (the app counts the ones that matter into its diagnostics); started fresh each launch
+    const clog = path.join(config.dir, 'chromium.log');
+    let logOut = null; try { require('fs').mkdirSync(config.dir, { recursive: true }); logOut = require('fs').createWriteStream(clog, { flags: 'w' }); } catch { /* read-only */ }
+    const tty = process.stdout.isTTY || process.env.STREAMSNAP_LOG;
+    const child = spawn(cmd[0], [...cmd[1], '--class=streamsnap', ...ozone, ...extra, main], { stdio: [tty ? 'inherit' : 'ignore', 'inherit', 'pipe'], env: { ...process.env, STREAMSNAP_PORT: String(port), ...(logOut ? { STREAMSNAP_CHROMIUM_LOG: clog } : {}) } });
+    let logged = 0;
+    child.stderr.on('data', (d) => { process.stderr.write(d); if (logOut && logged < 20e6) { logged += d.length; logOut.write(d); } });
     child.on('exit', (code, signal) => {
       const early = (code || signal) && Date.now() - started < 8000;
       if (early && !extra.length) return launch(['--no-sandbox'], x11); // userns/SUID sandbox unavailable

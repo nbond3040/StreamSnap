@@ -26,6 +26,22 @@ app.commandLine.appendSwitch('ignore-gpu-blocklist');
 // Settings > General > Advanced switches it back (uiRaster).
 const startCfg = (() => { try { return require('../src/lib/config').loadConfig(); } catch { return {}; } })();
 if (process.platform === 'linux' && startCfg.uiRaster !== 'gpu') app.commandLine.appendSwitch('disable-gpu-rasterization');
+// Two graphics chips (a laptop: AMD drives the screen, NVIDIA converts video): Chromium's buffers and its video decoding on the chip
+// that drives the display (the one the computer started its screen on). On native Wayland it made them on the other one:
+// "Cannot create bo ... SCANOUT", the graphics process restarting, pages failing to upload (drawn white).
+const renderNodes = (() => {
+  if (process.platform !== 'linux') return { nodes: [], pick: null };
+  try {
+    const base = '/sys/class/drm';
+    const nodes = fs.readdirSync(base).filter((n) => /^renderD\d+$/.test(n)).sort().map((n) => {
+      const dev = fs.realpathSync(path.join(base, n, 'device'));
+      const read = (f) => { try { return fs.readFileSync(path.join(dev, f), 'utf8').trim(); } catch { return ''; } };
+      return { node: `/dev/dri/${n}`, vendor: read('vendor'), bootVga: read('boot_vga') === '1' };
+    });
+    return { nodes, pick: nodes.length > 1 ? (nodes.find((x) => x.bootVga) || null) : null };
+  } catch { return { nodes: [], pick: null }; }
+})();
+if (renderNodes.pick && !process.env.STREAMSNAP_NO_RENDER_NODE) app.commandLine.appendSwitch('render-node-override', renderNodes.pick.node);
 // Native Wayland instead of XWayland (Settings > General > Advanced): picked before Chromium starts, so the launcher passes it; a
 // start without it (the packaged launcher) restarts once with it
 const ozoneArgs = (cfg) => (process.platform === 'linux' && process.env.WAYLAND_DISPLAY && cfg.windowSystem === 'wayland' ? ['--ozone-platform=wayland'] : []);
@@ -94,9 +110,37 @@ function logDrawing(diag) {
       ozone: app.commandLine.getSwitchValue('ozone-platform') || app.commandLine.getSwitchValue('ozone-platform-hint') || 'x11 (default)',
       vendor: dev.vendorId ? `0x${dev.vendorId.toString(16)}` : '', driver: dev.driverVersion || aux.driverVersion || '', gl: String(aux.glRenderer || '').slice(0, 80),
       glVersion: String(aux.glVersion || '').slice(0, 60), compositing: status.gpu_compositing, rasterization: status.rasterization, video: status.video_decode,
-      pagesOn: app.commandLine.hasSwitch('disable-gpu-rasterization') ? 'processor' : 'graphics card', windowSystem: process.argv.some((a) => a === '--ozone-platform=wayland') ? 'wayland' : 'x11',
+      pagesOn: app.commandLine.hasSwitch('disable-gpu-rasterization') ? 'processor' : 'graphics card',
+      renderNode: renderNodes.pick ? `${renderNodes.pick.node} (${renderNodes.pick.vendor})` : '', renderNodes: renderNodes.nodes.map((x) => `${x.node.slice(9)}=${x.vendor}${x.bootVga ? '*' : ''}`).join(' '), windowSystem: process.argv.some((a) => a === '--ozone-platform=wayland') ? 'wayland' : 'x11',
       notOn: off.join('; ').slice(0, 200), flags: process.argv.slice(2).filter((a) => a.startsWith('--')).join(' ').slice(0, 200) });
   }).catch(() => {}), 20000).unref();
+}
+
+/**
+ * Chromium's own error messages (the launcher keeps them in chromium.log, STREAMSNAP_CHROMIUM_LOG): once a minute, how many of the
+ * ones behind blank (white) patches and graphics restarts there were. They used to reach only the terminal.
+ */
+function watchChromiumLog(diag) {
+  const file = process.env.STREAMSNAP_CHROMIUM_LOG;
+  if (!file) return;
+  const SIGNS = { buffers: /Cannot create bo|could not create backing|Buffer handle is null/, uploads: /SharedImage failed|non-existent mailbox/,
+    gpuExit: /Exiting GPU process|GPU process exited unexpectedly/, contextLost: /context lost|ContextLost|lost context/i, vaapi: /vaapi|VA-API|libva/i };
+  let pos = 0;
+  setInterval(() => {
+    let st; try { st = fs.statSync(file); } catch { return; }
+    if (st.size < pos) pos = 0;
+    if (st.size === pos) return;
+    const len = Math.min(st.size - pos, 4e6), buf = Buffer.alloc(len);
+    try { const fd = fs.openSync(file, 'r'); fs.readSync(fd, buf, 0, len, pos); fs.closeSync(fd); } catch { return; }
+    pos += len;
+    const counts = {}; let other = 0, sample = '';
+    for (const line of buf.toString('utf8').split('\n')) {
+      if (!/:ERROR:|:FATAL:/.test(line)) continue;
+      const k = Object.keys(SIGNS).find((s) => SIGNS[s].test(line));
+      if (k) { counts[k] = (counts[k] || 0) + 1; if (!sample) sample = line.replace(/^\[[^\]]*\]\s*/, '').slice(0, 160); } else other++;
+    }
+    if (Object.keys(counts).length) diag.log('chromium.errors', { ...counts, other, sample });
+  }, 60000).unref();
 }
 
 /**
@@ -135,8 +179,11 @@ function watchForCrashes(url) {
   win.webContents.on('responsive', () => { if (hung) diag.log('app.hang.end', { ms: Date.now() - hung }); hung = 0; clearTimeout(hungTimer); });
   app.on('child-process-gone', (_e, d) => {
     if (d.reason !== 'clean-exit') diag.log('app.crash', { proc: d.type, name: d.name || d.serviceName || '', reason: d.reason, exitCode: d.exitCode });
+    // the graphics process restarting (even "cleanly": it exits on purpose after a driver error): the window goes blank meanwhile
+    else if (d.type === 'GPU') diag.log('app.gpu.restart', { reason: d.reason, exitCode: d.exitCode });
   });
   logDrawing(diag);
+  watchChromiumLog(diag);
   // sleep and wake: the window crashed 20 s after the computer woke once (redrawing everything at once); the report needs to show it
   let sleptAt = 0;
   powerMonitor.on('suspend', () => { sleptAt = Date.now(); diag.log('app.suspend', {}); });
