@@ -172,7 +172,7 @@ test('a standby that stopped receiving too is not switched to; another feed of t
   assert.equal(b.fresh(), false, 'but not receiving');
   const opened = [];
   t.mock.method(livesession.Source.prototype, 'open', async function () { opened.push(this.id); this.state = 'live'; this.lastData = Date.now(); return true; });
-  const p = ss.tick(); clock.advance(1500); await p;
+  await ss.tick();
   assert.equal(ss.active.id, 5, 'the other feed plays');
   assert.equal(ss.standby, b, 'the standby stays (it may come back)');
   assert.deepEqual(opened, [5]); assert.equal(finished, 1);
@@ -198,4 +198,40 @@ test('a join never searches longer than the player has left buffered', async (t)
   const t0 = Date.now(), at = await ss.joinAt(b, 6.5);
   assert.equal(at.how, 'clock');
   assert.ok(Date.now() - t0 < 2500, `${Date.now() - t0} ms`);
+});
+
+test('a source reconnecting drops its earlier connection first (two at once: the provider answered 509, too many)', async (t) => {
+  const s = new livesession.Source(cfg, 77);
+  t.after(() => s.close());
+  s.open().catch(() => {});
+  const first = s.ac;
+  s.open().catch(() => {});
+  assert.notEqual(s.ac, first);
+  assert.equal(first.signal.aborted, true, 'the first connection was cut');
+  assert.equal(s.state, 'connecting');
+});
+
+test('a rescue opens its new feed at once (the player reconnecting in the meantime found it unopened and opened it again)', async (t) => {
+  const ss = session(t, [5]);
+  const a = ss.active = fakeSource(1);
+  a.via = 'hls'; a.target = 11; a.lastData = Date.now() - 18000;
+  ss.pipe = { src: a, finishing: false, lastSentAt: Date.now(), tailBytes: () => null, finish() {}, kill() {} };
+  const opened = [];
+  t.mock.method(livesession.Source.prototype, 'open', function () { opened.push(this.id); this.state = 'connecting'; return new Promise(() => {}); });
+  await ss.tick();
+  assert.equal(ss.active.id, 5);
+  assert.equal(ss.active.state, 'connecting', 'already connecting when the player asks again');
+  assert.deepEqual(opened, [5]);
+});
+
+test('RTX Video Super Resolution in trouble: off for the rest of the tune, the same response carries on without it', () => {
+  const started = [];
+  const session = { closed: false, startPipe: (...a) => started.push(a) };
+  let killed = 0;
+  const pipe = Object.assign(Object.create(livesession.Pipe.prototype), { session, res: { destroyed: false }, src: { key: '5' }, kill() { killed++; }, finish() {} });
+  pipe.vsrGiveUp('no picture after 5 s', false, { n: 3, off: 0 }, { reason: 'silent' });
+  assert.equal(session.vsrOff, 'no picture after 5 s');
+  assert.equal(pipe.replaced, true); assert.equal(killed, 1);
+  assert.equal(started.length, 1);
+  assert.deepEqual(started[0].slice(2), [{ n: 3, off: 0 }, { reason: 'silent' }], 'from the same point, with the same note');
 });

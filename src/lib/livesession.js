@@ -118,14 +118,19 @@ class Source {
    *  flows (true) or it failed to start (false, with this.error = { code, reason }). */
   open() {
     if (this.closed) return Promise.resolve(false);
-    this.epoch++; this.state = 'connecting'; this.error = null; this.media = null; this.lag = 0;
+    // One connection at a time: a second open() (the rescue and the player's reconnect both opened the same source once) aborts
+    // the first, whose reader then stops touching this source (`ep`). The provider counted both, answered 509 (too many
+    // connections) to every playlist after, and the first went on polling for minutes after the player had moved on.
+    if (this.ac) this.ac.abort();
+    const ep = ++this.epoch; this.state = 'connecting'; this.error = null; this.media = null; this.lag = 0;
     const ac = this.ac = new AbortController();
+    const mine = () => ep === this.epoch && !this.closed;
     if (!this.release) this.release = providers.hold(this.p);
     chanquality.cancelChecks();
     const tc = Date.now(), key = this.key;
     let resolveReady; const ready = new Promise((r) => { resolveReady = r; });
     const fail = (code, reason) => {
-      if (this.state === 'failed' || this.closed) return;
+      if (this.state === 'failed' || !mine()) { resolveReady(false); return; }
       this.state = 'failed'; this.error = { code, reason };
       if (!this.firstData) chanquality.failed(this.id, reason);
       diag.log('live.fail', { key, code, reason: String(reason || '').slice(0, 160), role: this.role, provider: this.p + 1 });
@@ -136,14 +141,15 @@ class Source {
       let reader = null, silent = false;
       const hlsUrl = this.cfg.liveFormat === 'ts' ? '' : providers.liveUrl(this.cfg, this.id, 'm3u8');
       if (hlsUrl && live.hlsWorth(key)) {
-        try { reader = await hls.open(hlsUrl, { signal: ac.signal, backlog: this.backlog, extra: this.extra, key, ua: PROVIDER_UA, onSegment: (d) => { if (!this.closed) this.noteMedia(d); } }); this.via = 'hls'; this.target = reader.target || 0; diag.log('live.connect', { key, ms: Date.now() - tc, via: 'hls', role: this.role }); }
+        try { reader = await hls.open(hlsUrl, { signal: ac.signal, backlog: this.backlog, extra: this.extra, key, ua: PROVIDER_UA, onSegment: (d) => { if (mine()) this.noteMedia(d); } }); this.via = 'hls'; this.target = reader.target || 0; diag.log('live.connect', { key, ms: Date.now() - tc, via: 'hls', role: this.role }); }
         catch (e) {
-          if (this.closed || ac.signal.aborted) return;
+          if (!mine() || ac.signal.aborted) return resolveReady(false);
           live.hlsState.bad.set(key, Date.now()); if (!live.hlsState.worked) live.hlsState.failedChannels++;
           diag.log('hls.unavailable', { key, status: e.status || null, error: String(e.message || e).slice(0, 100) });
         }
       }
       // a finished playlist is a placeholder clip, not the channel (it played, ended and was reconnected every 2 s, for good)
+      if (!mine()) { if (reader) reader.cancel(); return resolveReady(false); }
       if (reader && reader.complete) { reader.cancel(); this.placeholder = true; diag.log('live.placeholder', { key, role: this.role, how: 'finished playlist' }); fail(504, PLACEHOLDER); return; }
       if (!reader) {
         this.via = 'ts'; this.target = 0;
@@ -155,7 +161,7 @@ class Source {
           if (resp.ok || attempt >= 3 || this.closed || resp.status === 404) break;
           resp.body && resp.body.cancel().catch(() => {});
           await sleep(1500 * (attempt + 1));
-          if (this.closed) return;
+          if (!mine()) return resolveReady(false);
         }
         if (!resp.ok) { fail(502, live.reasonFrom(String(resp.status))); return; }
         reader = resp.body.getReader();
@@ -167,12 +173,12 @@ class Source {
           const r = got ? await reader.read() : await Promise.race([reader.read(), sleep(live.FIRST_BYTE_MS()).then(() => ({ timeout: true }))]);
           if (r.timeout) { fail(504, "This channel isn't broadcasting right now. Event and pay-per-view channels only work while the event is on."); return; }
           if (r.done) break;
-          if (this.closed) return;
+          if (!mine()) { try { reader.cancel(); } catch { /* gone */ } return resolveReady(false); }
           if (!got) { got = true; this.state = 'live'; resolveReady(true); }
           this.push(Buffer.from(r.value));
         }
       } catch { /* dropped */ }
-      if (this.closed) return;
+      if (!mine()) return resolveReady(false);
       if (!got) { fail(504, live.reasonFrom('')); return; }
       if (this.via === 'hls') live.noteHlsEnd(key, Date.now() - tc);
       // ended within seconds of connecting, again and again: a short clip on a loop (a placeholder), not a live channel
@@ -333,8 +339,8 @@ class Session {
     return { n: e ? e.n : src.n, off: 0, overlap: 0, how: 'clock' };
   }
 
-  startPipe(res, src, at) {
-    const note = this.switchNote; this.switchNote = null;
+  startPipe(res, src, at, carried) {
+    const note = carried !== undefined ? carried : this.switchNote; this.switchNote = null;
     this.pipe = new Pipe(this, res, src, at, note);
     this.lastPipe = this.pipe;
     res.on('close', () => { if (this.pipe === null || this.pipe.res === res) this.detachedAt = Date.now(); });
@@ -482,13 +488,13 @@ class Session {
     if (id == null || this.closed) return false;
     this.rescuedAt = Date.now();
     diag.log('live.rescue', { from: a.key, to: String(id), standby: this.standby ? this.standby.key : null, same: this.sameAs(id, a.id) });
-    const samep = providers.providerOf(id) === a.p;
-    a.close(); this.shun(a.id, 'silent'); this.leftFor.set(a.id, Date.now());
+        a.close(); this.shun(a.id, 'silent'); this.leftFor.set(a.id, Date.now());
     const next = this.active = new Source(this.cfg, id, { backlog: this.opts.backlog, extra: this.extra });
     this.switchedAt = Date.now();
     this.switchNote = { reason: 'rescue', from: a.label, to: next.label };
     diag.log('live.switch', { reason: 'rescue', from: `live:${a.id}`, to: `live:${id}`, fromProvider: a.p + 1, toProvider: next.p + 1, oldWas: 'closed' });
-    if (samep) await sleep(1000);   // (providers count a just-closed connection for a moment)
+    // opened at once, before anything can wait: the player's reconnect found it not yet opened and opened it too. (A provider still
+    // counting the just-closed connection is ridden out by the connect's own retries.)
     next.open().catch(() => {});      // the player's next request waits for it to connect (serve)
     if (this.pipe) this.pipe.finish();
     return true;
@@ -562,7 +568,7 @@ class Pipe {
     await gpuenc.detect();
     if (vsrMode) await vsr.detect();
     // RTX Video Super Resolution (lib/vsr.js), when the player asks for it and this channel has fewer lines than it can be enlarged to
-    const up = vsrMode ? vsr.plan(info, { mode: vsrMode, maxH, maxFps, skip: vsrSkip }) : null;
+    const up = vsrMode && !session.vsrOff ? vsr.plan(info, { mode: vsrMode, maxH, maxFps, skip: vsrSkip }) : null;
     const copy = !up && live.copiesVideo(info, maxFps);
     const encoder = up || (!copy && gpuenc.useGpu()) ? 'nvenc' : 'cpu';
     const entry = this.entry = health.track(`live:${src.id}`, { kind: 'live', mode: up ? 'vsr' : copy ? 'copy' : encoder === 'nvenc' ? 'gpu' : 'transcode' });
@@ -570,7 +576,12 @@ class Pipe {
     const ff = this.ff = up
       ? vsr.chain((io) => live.vsrArgs('pipe:0', info, delayMs, up, io), up, (ev) => {
         // the worker's reports: the model it started with, each step down because the card fell behind, and the end
-        if (ev.vsr === 'step') { this.vsrQuality = ev.quality; diag.log('vsr.step', { key: src.key, ...ev }); }
+        if (ev.vsr === 'step') {
+          this.vsrQuality = ev.quality; diag.log('vsr.step', { key: src.key, ...ev });
+          // a frame taking several times its budget (283 ms of 33 once): the card is in trouble, not just busy. The picture comes first:
+          // the rest of this tune plays without it, from where it is (the player rejoins on the same connection)
+          if (ev.ms > (ev.budget_ms || 33) * 3 && !session.vsrOff) this.vsrGiveUp(`a frame took ${Math.round(ev.ms)} ms (budget ${Math.round(ev.budget_ms || 33)})`, true);
+        }
         else if (ev.vsr === 'start') this.vsrQuality = ev.quality;
         else if (ev.vsr === 'end') diag.log('vsr.end', { key: src.key, frames: ev.frames, quality: ev.quality });
       })
@@ -580,8 +591,11 @@ class Pipe {
     let got = false;
     const tf = Date.now();
     const deadline = setTimeout(() => { if (!got) { this.kill(); session.refuse(res, { code: 504, reason: "This channel's video couldn't be read. It may use a format StreamSnap can't convert." }); } }, 25000);
+    // RTX Video Super Resolution normally has its first picture out in under a second; with the card in trouble it took 5-12 s, every
+    // time, while the player waited with nothing left (stalls of 50 and 85 s). 5 s without one: this response carries on without it.
+    const vsrSlow = up && setTimeout(() => { if (!got && !this.stopped) this.vsrGiveUp('no picture after 5 s', false, at, note); }, 5000);
     ff.stdout.once('data', (first) => {
-      got = true; clearTimeout(deadline);
+      got = true; clearTimeout(deadline); clearTimeout(vsrSlow);
       if (encoder === 'nvenc') gpuenc.worked();
       if (src.via === 'hls') { live.hlsState.worked = true; live.hlsState.bad.delete(src.key); }
       chanquality.played(src.id);
@@ -596,11 +610,12 @@ class Pipe {
         'x-switched': note ? encodeURIComponent(note.reason) : '', 'x-standby': st.standby ? encodeURIComponent(st.standby.label) : '',
         'x-cushion': session.extra ? String(session.extra) : '',
         // RTX Video Super Resolution: what it does with this channel ("720>1080"), or "no" when it was asked for and the channel doesn't need it
-        'x-vsr': up ? `${info.height}>${up.outH}` : vsrMode ? 'no' : '', 'x-source': vsr.formatKey(info) });
+        'x-vsr': up ? `${info.height}>${up.outH}` : vsrMode && session.vsrOff ? 'off' : vsrMode ? 'no' : '', 'x-source': vsr.formatKey(info) });
       res.write(first); ff.stdout.pipe(res);
     });
     ff.on('close', () => {
-      clearTimeout(deadline);
+      clearTimeout(deadline); clearTimeout(vsrSlow);
+      if (this.replaced) { health.untrack(entry); return; }   // (the response carries on in the pipe that replaced this one)
       if (!got && up && !this.stopped && vsr.vsrError(entry.errors)) {   // VSR itself failed: off until the app restarts, the player tunes again without it
         vsr.broke(entry.errors.trim().split('\n').filter((l) => /^vsr:|Error|error/.test(l)).slice(-1)[0] || entry.errors.trim().split('\n').slice(-1)[0]);
         health.untrack(entry);
@@ -640,6 +655,18 @@ class Pipe {
       }
     } catch { /* ffmpeg went away */ }
     try { ff.stdin.end(); } catch { /* closed */ }
+  }
+  /** RTX Video Super Resolution off for the rest of this tune. started: end this response (the player rejoins, without it);
+   *  else, before anything was sent: carry on in a new pipe on the same response, from the same point, without it. */
+  vsrGiveUp(why, started, at, note) {
+    const session = this.session;
+    session.vsrOff = why;
+    diag.log('vsr.giveup', { key: this.src.key, why, started });
+    if (started) { this.finish(); setTimeout(() => this.kill(), 3000); return; }
+    this.replaced = true;
+    this.kill();
+    if (session.closed || this.res.destroyed) return;
+    session.startPipe(this.res, this.src, at, note);
   }
   /** End cleanly: ffmpeg gets the end of its input, sends what it has, and the response ends. */
   finish() { this.finishing = true; this.stopped = true; this.src.wake(); }
@@ -691,4 +718,4 @@ async function moveOff(p) {
   return true;
 }
 
-module.exports = { serve, get, playing, closeAll, activeProviders, reserve, moveOff, Source, Session, _sessions: sessions };
+module.exports = { Pipe, serve, get, playing, closeAll, activeProviders, reserve, moveOff, Source, Session, _sessions: sessions };

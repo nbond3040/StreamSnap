@@ -505,6 +505,7 @@ const Live = (() => {
     b.title = !on ? 'RTX Video Super Resolution: off. Click to choose (U turns it on)'
       : vsrActive() ? `RTX Video Super Resolution, ${VSR_NAMES[vsrMode()]}: ${from}p enlarged to ${to}p on your graphics card (U turns it off)`
       : vsrSource && vsrSkip[vsrSource] ? `RTX Video Super Resolution is on, but stopped for ${vsrSource} channels: your graphics card couldn’t keep up. Choose a model in this menu to try again.`
+      : vsrNow === 'off' ? `RTX Video Super Resolution is on, but paused for this channel: the graphics card fell behind. Tune in again to retry it.`
       : vsrNow === 'no' ? `RTX Video Super Resolution is on (${VSR_NAMES[vsrMode()]}). This channel already has 1080 lines, so it plays as it is.`
       : `RTX Video Super Resolution is on (${VSR_NAMES[vsrMode()]})`;
   }
@@ -589,6 +590,8 @@ const Live = (() => {
         if (current !== mine) return;
         if (i.switched || i.channel !== (sess && sess.channel)) { sess = null; setTimeout(pollSession, 1500); }   // what stood by has changed
         srcInfo = i; showSource(i);
+        // "off": the server stopped it for the rest of this tune, the graphics card having fallen far behind (the picture comes first)
+        if (i.vsr === 'off' && vsrNow !== 'off') toast('RTX Video Super Resolution paused for this channel: the graphics card fell behind. Tune in again to retry it.');
         vsrNow = i.vsr || ''; vsrSource = i.source || ''; paintVsr();
         if (i.switched) {
           const why = { silent: 'stopped sending', ended: 'dropped the channel', failed: 'dropped the channel', stalls: 'kept stalling', better: 'has a better picture', placeholder: 'was only showing a placeholder', slow: 'was falling behind', rescue: 'stopped on both providers' }[i.switched];
