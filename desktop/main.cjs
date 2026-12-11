@@ -56,10 +56,17 @@ async function start() {
   Menu.setApplicationMenu(null);
   win = new BrowserWindow({
     width: 1360, height: 860, minWidth: 900, minHeight: 600, title: 'StreamSnap', icon: ICON,
-    backgroundColor: '#0b0b10', autoHideMenuBar: true, show: SMOKE,
+    // On native Wayland a window created hidden is never drawn, so 'ready-to-show' never comes and it never appeared: shown at once
+    // there (the dark background covers the moment before the page paints)
+    backgroundColor: '#0b0b10', autoHideMenuBar: true, show: SMOKE || process.argv.includes('--ozone-platform=wayland'),
     webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
-  win.once('ready-to-show', () => win.show());
+  // shown when ready; and in any case once the page has loaded, or after 2 s (a window that never shows looks like an app that
+  // didn't start)
+  const showNow = () => { if (!win.isDestroyed() && !win.isVisible()) win.show(); };
+  win.once('ready-to-show', showNow);
+  win.webContents.once('did-finish-load', showNow);
+  setTimeout(showNow, 2000);
   win.webContents.setWindowOpenHandler(({ url: u }) => { if (/^https?:/.test(u)) shell.openExternal(u); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e, u) => { if (!u.startsWith(url)) { e.preventDefault(); shell.openExternal(u); } });
   win.on('page-title-updated', (e) => e.preventDefault());
@@ -224,6 +231,7 @@ function dumpsSince(t) {
   return n;
 }
 
-app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+// opened again: bring the window up (show it too: one that never appeared stayed hidden when StreamSnap was opened again)
+app.on('second-instance', () => { if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); if (!win.isVisible()) win.show(); win.focus(); } });
 app.on('window-all-closed', () => app.quit());
 app.whenReady().then(start);
