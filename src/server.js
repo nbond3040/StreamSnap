@@ -751,7 +751,7 @@ function createServer(port) {
     async 'POST /api/live/audiodelay'(req) {
       const b = await readBody(req), ss = livesession.get(String(b.sid || ''));
       if (!ss) throw new HttpError(404, 'Nothing is playing.');
-      return { ms: ss.setAudioDelay(Number(b.ms) || 0) };
+      return { ms: ss.setAudioDelay(b.ms === null ? null : Number(b.ms) || 0) };
     },
     // Switch to the stand-by now: the viewer's button, or the player seeing the stream stall over and over
     async 'POST /api/live/switch'(req) {

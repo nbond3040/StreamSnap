@@ -227,6 +227,9 @@ class Session {
     // receives the same moment, ms, used to join by the clock more precisely when the sound can't be matched at the switch)
     this.group = new Map([[this.primary, true]]); this.lines = new Map(); this.differs = new Map(); this.lining = false;
     this.slowAt = 0; this.rotatedAt = 0; this.switchedAt = 0;
+    // lip-sync between copies: av = standby id -> { vs, rel, at } (how much later its sound sits against its picture than the active's,
+    // s; align.avOffset), autoDelay = channel id -> ms, set at a switch so the sound keeps its place against the picture
+    this.av = new Map(); this.autoDelay = new Map();
     this.leftFor = new Map();        // channel id -> when playing moved off it because it was in trouble (not "better" back onto it)
     this.upgraded = false; this.detachedAt = 0; this.closed = false; this.standbyAt = 0;
     this.timer = setInterval(() => this.tick().catch(() => {}), 1000);
@@ -255,7 +258,7 @@ class Session {
     const recording = providers.list(this.cfg).filter((p) => recs.has(p.idx)).map((p) => p.label);
     return { provider: a ? a.label : '', providerIdx: a ? a.p : 0, channel: a ? a.id : this.primary, via: a ? a.via : '', recording,
       standby: s ? { label: s.label, channel: s.id, state: s.healthy() ? 'ready' : s.state, same: this.sameAsActive(s.id) } : null, providers: providers.list(this.cfg).length,
-      lag: a ? a.lag : 0, cushion: this.extra, audioDelay: a ? livehistory.audioDelay(a.id) : 0 };
+      lag: a ? a.lag : 0, cushion: this.extra, audioDelay: a ? this.effectiveDelay(a.id) : 0, audioDelayAuto: !!a && !livehistory.hasAudioDelay(a.id) && this.autoDelay.has(a.id) };
   }
 
   /** Quiet, but the player still has plenty to play (it reports its buffer): a late segment usually turns up, and every switch is
@@ -270,13 +273,22 @@ class Session {
   /** The player says how much it has buffered (with each status poll): what's left now, counting the time since. */
   noteBuffer(s) { if (s >= 0) this.buffered = { s, at: Date.now() }; }
   playerBuffer() { const b = this.buffered; return b && Date.now() - b.at < 30000 ? b.s - (Date.now() - b.at) / 1000 : null; }
-  /** The viewer moved the sound on the channel playing: applied by rejoining on the same connection (seamless). */
+  /** The audio delay a channel plays with: the viewer's for it, else the one a switch worked out, else none. */
+  effectiveDelay(id) { return livehistory.hasAudioDelay(id) ? livehistory.audioDelay(id) : (this.autoDelay.get(id) || 0); }
+  /** The viewer moved the sound on the channel playing (null: back to automatic): applied by rejoining on the same connection. */
   setAudioDelay(ms) {
     const a = this.active; if (!a) return null;
     livehistory.setAudioDelay(a.id, ms);
-    diag.log('live.audiodelay', { key: a.key, ms: livehistory.audioDelay(a.id) });
+    diag.log('live.audiodelay', { key: a.key, ms: ms == null ? 'automatic' : livehistory.audioDelay(a.id), now: this.effectiveDelay(a.id) });
     if (this.pipe) this.pipe.finish();
-    return livehistory.audioDelay(a.id);
+    return this.effectiveDelay(a.id);
+  }
+  /** How much later `next` carries its sound against its picture than `old` (s), when measured lately. */
+  relOf(next, old) {
+    const n = this.av.get(next), o = this.av.get(old), fresh = (x) => x && Date.now() - x.at < 15 * 60000;
+    if (fresh(n) && n.vs === old) return n.rel;
+    if (fresh(o) && o.vs === next) return -o.rel;
+    return null;
   }
   /** The player asks for (more of) this tune's stream. */
   async serve(res, req = {}) {
@@ -375,6 +387,7 @@ class Session {
     if (keepOld && old.healthy()) { old.role = 'standby'; this.standby = old; }
     else { old.close(); this.shun(old.id, reason === 'ended' && old.state === 'failed' ? 'failed' : reason); }   // (moved off for a recording: nothing wrong with it)
     this.standbyAt = Date.now() - 6000;   // a new standby in ~2 s (tick), not 8
+    this.carrySync(old, next);
     this.switchNote = { reason, from: old.label, to: next.label };
     diag.log('live.switch', { reason, from: `live:${old.id}`, to: `live:${next.id}`, fromProvider: old.p + 1, toProvider: next.p + 1, oldWas: old.state });
   }
@@ -520,6 +533,27 @@ class Session {
     return true;
   }
 
+  /** A switch from `old` to `next`: next's sound set so it keeps its place against the picture, when the two were measured (a
+   *  channel with the viewer's own delay keeps that). */
+  carrySync(old, next) {
+    if (livehistory.hasAudioDelay(next.id)) return;
+    const rel = this.relOf(next.id, old.id);
+    if (rel == null || Math.abs(rel) > 3) return;
+    const ms = Math.max(-3000, Math.min(3000, Math.round(this.effectiveDelay(old.id) - rel * 1000)));
+    this.autoDelay.set(next.id, ms);
+    diag.log('live.avsync.apply', { from: old.key, to: next.key, relMs: Math.round(rel * 1000), ms });
+  }
+  /** Lip-sync between the active copy and a standby carrying the same broadcast: measured once, then every 5 minutes. */
+  async measureSync(a, s, tail) {
+    const prev = this.av.get(s.id);
+    if (prev && prev.vs === a.id && Date.now() - prev.at < 5 * 60000) return;
+    const why = {}, t0 = Date.now(), r = await align.avOffset(tail, s.epochBytes().buf, why).catch((e) => { why.why = String(e.message || e).slice(0, 80); return null; });
+    if (this.closed || this.standby !== s || this.active !== a) return;
+    if (r) this.av.set(s.id, { vs: a.id, rel: r.rel, at: Date.now() });   // (unclear: tried again at the next check, not in 5 minutes)
+    if (r) diag.log('live.avsync', { key: a.key, standby: s.key, relMs: Math.round(r.rel * 1000), audioScore: r.audioScore, videoScore: r.videoScore, ms: Date.now() - t0 });
+    else if (!prev) diag.log('live.avsync', { key: a.key, standby: s.key, unclear: why.why || '?', tailMB: Math.round(tail.length / 1e5) / 10, ms: Date.now() - t0 });
+  }
+
   /** Does the standby carry the same broadcast as what the viewer gets? Checked every 20 s until known, then every minute. A
    *  standby found twice in a row to carry a different one is swapped for another copy (one not known to differ), if there is one. */
   async checkLineup() {
@@ -544,6 +578,7 @@ class Session {
         const d = prevLn && prevLn.same && prevLn.vs === a.id && Number.isFinite(prevLn.delta) ? prevLn.delta * 0.5 + delta * 0.5 : delta;
         this.lines.set(s.id, { vs: a.id, at: Date.now(), same: true, delta: d });
         this.lineUp(s.id, a.id, true);
+        await this.measureSync(a, s, tail);
       } else {
         // twice in a row; three times for a copy that lined up before (broadcasts rarely change under a channel)
         const n = (this.differs.get(s.id) || 0) + 1, need = this.sameAs(s.id, a.id) ? 3 : 2; this.differs.set(s.id, n);
@@ -583,7 +618,7 @@ class Pipe {
   }
   async start(at, note) {
     const { src, res, session } = this, { maxH, maxFps, vsr: vsrMode, vsrSkip } = session.opts;
-    const delayMs = (session.opts.delayMs || 0) + livehistory.audioDelay(src.id);   // (the viewer's audio delay for this channel)
+    const delayMs = (session.opts.delayMs || 0) + session.effectiveDelay(src.id);   // (the viewer's audio delay for this channel, or the switch's)
     const info = await src.info();
     if (this.stopped) return;
     await gpuenc.detect();

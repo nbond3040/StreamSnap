@@ -90,6 +90,8 @@ function cushion(id) {
 /** The viewer's audio delay for channel `id`, ms (positive: the sound later). Copies of a channel carry the sound at their own offset,
  *  so it's kept per channel, and a switch to another copy uses that copy's own. */
 const audioDelay = (id) => Number(store.get(`ad:${Number(id)}`)) || 0;
-function setAudioDelay(id, ms) { store.set(`ad:${Number(id)}`, Math.max(-3000, Math.min(3000, Math.round(ms) || 0)), 365 * DAY); }
+function setAudioDelay(id, ms) { store.set(`ad:${Number(id)}`, ms == null ? null : Math.max(-3000, Math.min(3000, Math.round(ms) || 0)), 365 * DAY); }
+/** Set by the viewer for this channel (null: cleared, back to automatic). */
+const hasAudioDelay = (id) => store.get(`ad:${Number(id)}`) != null;
 
-module.exports = { audioDelay, setAudioDelay, watched, incident, reliability, penalty, penaltyFor, stall, cushion, flush, _store: store, _reset() { pending.clear(); lastSave = 0; cached = { at: 0, by: new Map() }; } };
+module.exports = { audioDelay, setAudioDelay, hasAudioDelay, watched, incident, reliability, penalty, penaltyFor, stall, cushion, flush, _store: store, _reset() { pending.clear(); lastSave = 0; cached = { at: 0, by: new Map() }; } };

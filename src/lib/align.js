@@ -136,4 +136,75 @@ async function lineup(aTail, bBuf) {
   return { same: true, score: Math.round(hit.score * 100) / 100, aheadBy: Math.round(((eb.length - hit.lag - a.length) / RATE) * 10) / 10 };
 }
 
-module.exports = { joinPoint, lineup, match, envelope, envelopeOf, packets, RATE };
+// ---- picture and sound offsets between two copies ----------------------------------------------------------------------------
+// Copies of a channel (another provider, another relay) can carry the sound at a different offset from the picture. A switch lined
+// up by sound keeps the sound seamless, and the picture then jumps by the difference: lip-sync changes with every switch. Lining
+// the two copies up by their pictures too says by how much.
+
+/** ffmpeg's output and its log (the showinfo filters print each frame's timestamp there). */
+function runLog(args, input, { maxMs = 20000, maxOut = 64e6 } = {}) {
+  return new Promise((resolve) => {
+    const p = spawn('ffmpeg', args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    const out = []; let size = 0, log = '';
+    const timer = setTimeout(() => p.kill('SIGKILL'), maxMs);
+    p.stdout.on('data', (c) => { size += c.length; if (size > maxOut) p.kill('SIGKILL'); else out.push(c); });
+    p.stderr.on('data', (c) => { if (log.length < 4e6) log += c; });
+    p.on('error', () => { clearTimeout(timer); resolve(null); });
+    p.on('close', () => { clearTimeout(timer); resolve({ out: Buffer.concat(out), log }); });
+    p.stdin.on('error', () => {});
+    p.stdin.end(input);
+  });
+}
+const times = (log) => [...log.matchAll(/pts_time:\s*(-?[\d.]+)/g)].map((m) => Number(m[1]));
+
+/** The loudness pattern, and the stream timestamp of its first value (the copy's own clock). */
+async function timedEnvelope(ts) {
+  const r = await runLog(['-v', 'info', '-nostdin', '-copyts', '-f', 'mpegts', '-i', 'pipe:0', '-vn', '-sn', '-af', 'ashowinfo', '-ac', '1', '-ar', String(SR), '-f', 's16le', 'pipe:1'], ts);
+  const t = r && times(r.log);
+  if (!r || !t.length || r.out.length < HOP * 2 * RATE * 6) return null;
+  return { env: envelopeOf(r.out), t0: t[0], rate: RATE };
+}
+
+const VRATE = 100, VWIN = 0.1;   // picture-change values per second, and the stretch each one covers (s)
+/** How much the picture changes, 100 times a second (each value: the change over the last 100 ms, on a 32x18 grey thumbnail: a
+ *  span of several frames, so 30 and 60 fps copies, and samples falling anywhere between frames, give the same pattern; a 40 ms
+ *  span at 25 a second put the match 0.13 s out), and the stream timestamp of the first value. */
+async function motion(ts) {
+  const W = 32, H = 18, F = W * H;
+  const r = await runLog(['-v', 'info', '-nostdin', '-copyts', '-skip_loop_filter', 'all', '-threads', '2', '-f', 'mpegts', '-i', 'pipe:0', '-an', '-sn',
+    '-vf', `scale=${W}:${H}:flags=area,format=gray,showinfo`, '-fps_mode', 'passthrough', '-f', 'rawvideo', 'pipe:1'], ts, { maxMs: 30000 });
+  if (!r) return null;
+  const t = times(r.log), n = Math.min(t.length, Math.floor(r.out.length / F));
+  if (n < VRATE * 6) return null;
+  const frameAt = (time) => { let lo = 0, hi = n - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (t[m] <= time) lo = m; else hi = m - 1; } return lo; };
+  const t0 = t[0] + VWIN, len = Math.floor((t[n - 1] - t0) * VRATE);
+  if (len < VRATE * 6) return null;
+  const sig = new Float64Array(len);
+  for (let k = 0; k < len; k++) {
+    const i = frameAt(t0 + k / VRATE), j = frameAt(t0 + k / VRATE - VWIN);
+    let d = 0; for (let x = 0; x < F; x++) d += Math.abs(r.out[i * F + x] - r.out[j * F + x]);
+    sig[k] = Math.sqrt(d / F);
+  }
+  return { env: sig, t0, rate: VRATE };
+}
+
+/** Where moment M sits in B minus where it sits in A, seconds of their own clocks (from A's last `secs`). */
+function shift(a, b, secs) {
+  const s0 = Math.max(0, a.env.length - secs * a.rate);
+  const hit = match(a.env.subarray(s0), b.env, { minOverlap: 6 * a.rate });
+  return hit && { d: b.t0 + hit.lag / a.rate - (a.t0 + s0 / a.rate), score: Math.round(hit.score * 100) / 100 };
+}
+
+/**
+ * How much later B carries its sound, relative to its picture, than A does (seconds): rel > 0 means B's sound comes that much later
+ * against the picture. null when either can't be lined up (too little, too alike throughout, another broadcast).
+ */
+async function avOffset(aBuf, bBuf, why = {}) {
+  const [ea, eb, va, vb] = await Promise.all([timedEnvelope(aBuf), timedEnvelope(bBuf), motion(aBuf), motion(bBuf)]);
+  if (!ea || !eb || !va || !vb) { why.why = `too little: sound ${!!ea}/${!!eb}, picture ${!!va}/${!!vb}`; return null; }
+  const sa = shift(ea, eb, 20), sv = shift(va, vb, 20);
+  if (!sa || !sv) { why.why = !sa ? 'the sound has no clear match' : 'the picture has no clear match'; return null; }
+  return { rel: Math.round((sa.d - sv.d) * 1000) / 1000, audioScore: sa.score, videoScore: sv.score, audioShift: Math.round(sa.d * 1000) / 1000, videoShift: Math.round(sv.d * 1000) / 1000 };
+}
+
+module.exports = { joinPoint, lineup, avOffset, motion, timedEnvelope, match, envelope, envelopeOf, packets, RATE };

@@ -50,3 +50,24 @@ test('align: the join carries on exactly where the other stream left off', async
   assert.equal(await align.lineup(A, B.subarray(0, 200000)), null);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('align: how much later one copy carries its sound against its picture than another (lip-sync between copies)', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ssav-'));
+  const S = path.join(dir, 's.ts'), B = path.join(dir, 'b.ts');
+  try {
+    // an ever-changing picture and speech-like sound; B: the same, its sound 0.4 s later, on another clock
+    execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'life=s=320x180:mold=10:r=30:ratio=0.08:death_color=#000000:life_color=#00ff88:seed=7,format=yuv420p',
+      '-f', 'lavfi', '-i', "aevalsrc='if(eq(mod(n\\,800)\\,0)\\,st(1\\,random(2))\\,0)+(random(0)*2-1)*(0.02+0.7*ld(1))':s=8000",
+      '-t', '50', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '30', '-c:a', 'aac', '-f', 'mpegts', S]);
+    execFileSync('ffmpeg', ['-v', 'error', '-i', S, '-itsoffset', '0.4', '-i', S, '-map', '0:v', '-map', '1:a', '-c', 'copy', '-output_ts_offset', '100', '-f', 'mpegts', B]);
+  } catch { return t.skip('ffmpeg with libx264 not available'); }
+  const starts = (f) => Object.fromEntries(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type,start_time', '-of', 'csv=p=0', f]).toString().trim().split('\n').map((l) => l.split(',')).map(([k, v]) => [k, Number(v)]));
+  const s = starts(S), b = starts(B), want = (b.audio - s.audio) - (b.video - s.video);   // (ffmpeg re-zeroes the copy: about 0.53, not 0.4)
+  const cut = (f, x, y) => { const buf = fs.readFileSync(f), a = Math.floor((buf.length * x) / 188) * 188, e = Math.floor((buf.length * y) / 188) * 188; return buf.subarray(a, e); };
+  const A = cut(S, 0.15, 0.65);   // byte stretches, like a source's ring
+  const r = await align.avOffset(A, cut(B, 0.08, 0.9));
+  assert.ok(r && Math.abs(r.rel - want) < 0.03, `${JSON.stringify(r)} want ${want.toFixed(3)}`);
+  const same = await align.avOffset(A, cut(S, 0.05, 0.9));
+  assert.ok(same && Math.abs(same.rel) < 0.03, JSON.stringify(same));
+  fs.rmSync(dir, { recursive: true, force: true });
+});

@@ -259,3 +259,26 @@ test('the audio delay is kept per channel', () => {
   assert.equal(livehistory.audioDelay(4242), 250); assert.equal(livehistory.audioDelay(P2 + 4242), -100); assert.equal(livehistory.audioDelay(1), 0);
   livehistory.setAudioDelay(4242, 99999); assert.equal(livehistory.audioDelay(4242), 3000, 'capped');
 });
+
+test('a switch keeps the sound in its place against the picture (and a delay the viewer set for a channel wins)', async (t) => {
+  const ss = session(t, [P2 + 7, P2 + 8]);
+  const a = ss.active = fakeSource(1), b = ss.standby = fakeSource(P2 + 7);
+  b.role = 'standby';
+  ss.pipe = { src: a, finishing: false, lastSentAt: Date.now(), tailBytes: () => null, finish() {}, kill() {} };
+  livehistory.setAudioDelay(1, 100);                              // the viewer's +100 ms on the copy playing
+  ss.av.set(P2 + 7, { vs: 1, rel: 0.3, at: Date.now() });         // the standby carries its sound 0.3 s later against the picture
+  assert.equal(ss.switchTo('silent'), true);
+  assert.equal(ss.effectiveDelay(P2 + 7), -200, '100 ms - 300 ms: the sound lands where it was');
+  assert.equal(ss.status().audioDelay, -200); assert.equal(ss.status().audioDelayAuto, true);
+  // back again: measured the other way round, and the viewer's own delay for channel 1 is kept as it is
+  assert.equal(ss.relOf(1, P2 + 7), -0.3);
+  ss.switchTo('manual', true);
+  assert.equal(ss.effectiveDelay(1), 100);
+  // a channel the viewer set: not overridden
+  livehistory.setAudioDelay(P2 + 8, 50);
+  ss.av.set(P2 + 8, { vs: 1, rel: 0.5, at: Date.now() });
+  ss.standby = fakeSource(P2 + 8);
+  ss.switchTo('silent');
+  assert.equal(ss.effectiveDelay(P2 + 8), 50);
+  livehistory.setAudioDelay(1, null); assert.equal(livehistory.hasAudioDelay(1), false, 'cleared: back to automatic');
+});

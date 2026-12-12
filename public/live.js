@@ -564,11 +564,12 @@ const Live = (() => {
   let delayNow = 0, delayTimer = null;
   function nudgeAudio(d) {
     if (!sid) return;
-    delayNow = d == null ? 0 : Math.max(-3000, Math.min(3000, ((sess && sess.audioDelay) ?? delayNow) + d));
-    if (sess) sess.audioDelay = delayNow;
-    toast(delayNow ? `Sound ${Math.abs(delayNow)} ms ${delayNow > 0 ? 'later' : 'earlier'} on this channel ([ ] to adjust, \\ to reset)` : 'Sound back in its original timing on this channel');
+    // (\: the viewer's delay for this channel cleared: back to automatic, which keeps lip-sync across switches between copies)
+    delayNow = d == null ? null : Math.max(-3000, Math.min(3000, ((sess && sess.audioDelay) ?? delayNow ?? 0) + d));
+    if (sess && delayNow != null) sess.audioDelay = delayNow;
+    toast(delayNow == null ? 'Sound timing back to automatic on this channel' : delayNow ? `Sound ${Math.abs(delayNow)} ms ${delayNow > 0 ? 'later' : 'earlier'} on this channel ([ ] to adjust, \\ for automatic)` : 'Sound in its original timing on this channel');
     clearTimeout(delayTimer);
-    delayTimer = setTimeout(() => api('/live/audiodelay', { sid, ms: delayNow }).then(() => Diag.log('live.audiodelay.set', { ms: delayNow })).catch((err) => toast(err.message)), 700);
+    delayTimer = setTimeout(() => api('/live/audiodelay', { sid, ms: delayNow }).then((r) => { if (sess) sess.audioDelay = r.ms; Diag.log('live.audiodelay.set', { ms: delayNow }); }).catch((err) => toast(err.message)), 700);
   }
   async function switchSource(reason = 'manual') {
     if (!sid) return;
