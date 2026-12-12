@@ -60,7 +60,7 @@ class Source {
     this.backlog = backlog; this.extra = extra; this.role = role;
     this.ring = []; this.ringBytes = 0; this.n = 0;   // entries { n, t, buf, epoch }
     this.epoch = 0; this.state = 'idle'; this.lastData = 0; this.firstData = 0; this.via = ''; this.target = 0;
-    this.waiters = []; this.ac = null; this.release = null; this.error = null; this.closed = false; this.since = Date.now();
+    this.waiters = new Set(); this.ac = null; this.release = null; this.error = null; this.closed = false; this.since = Date.now();
     this.media = null; this.lag = 0;
   }
   /** A segment of `dur` seconds arrived (HLS). Keeps `lag`: how many seconds of broadcast the provider has fallen behind the clock
@@ -90,8 +90,15 @@ class Source {
   /** Falling behind real time for a while now (not a single late segment). */
   slow() { return this.state === 'live' && !!this.media && this.lag >= SLOW_LAG && !!this.media.slowSince && Date.now() - this.media.slowSince >= SLOW_FOR_MS; }
   get base() { return this.ring.length ? this.ring[0].n : this.n; }
-  wake() { const w = this.waiters; this.waiters = []; w.forEach((f) => f()); }
-  wait(ms = 1000) { return new Promise((r) => { this.waiters.push(r); setTimeout(r, ms); }); }
+  wake() { for (const done of this.waiters) done(); }
+  wait(ms = 1000) {
+    return new Promise((resolve) => {
+      const done = () => { clearTimeout(timer); this.waiters.delete(done); resolve(); };
+      const timer = setTimeout(done, ms);
+      this.waiters.add(done);
+    });
+  }
+  get epochStart() { return this.ring.find((x) => x.epoch === this.epoch)?.n ?? this.n; }
   push(buf) {
     const now = Date.now();
     if (!this.firstData) this.firstData = now;
@@ -205,9 +212,17 @@ class Source {
     if (cached && Date.now() - cached.at < 10 * 60 * 1000) return cached.info;
     const t0 = Date.now();
     while (!this.closed) {
-      const { buf } = this.epochBytes();
-      if (buf.length >= 1_200_000 || (Date.now() - t0 >= 3500 && buf.length >= 64_000) || Date.now() - t0 >= 12_000 || this.state !== 'live') {
-        const info = await live.probeBuffer(buf.subarray(0, 4_000_000));
+      // Probe only the prefix, even if this source has a full 150 MB standby ring.
+      const pieces = [];
+      let size = 0;
+      for (const { buf, epoch } of this.ring) {
+        if (epoch !== this.epoch) continue;
+        pieces.push(buf);
+        size += buf.length;
+        if (size >= 4_000_000) break;
+      }
+      if (size >= 1_200_000 || (Date.now() - t0 >= 3500 && size >= 64_000) || Date.now() - t0 >= 12_000 || this.state !== 'live') {
+        const info = await live.probeBuffer(Buffer.concat(pieces, Math.min(size, 4_000_000)));
         if (info.video || info.audio) { live.probes.set(this.key, { at: Date.now(), info }); chanquality.record(this.id, info, 'watched'); }
         return info;
       }
@@ -297,17 +312,24 @@ class Session {
   }
   /** The player asks for (more of) this tune's stream. */
   async serve(res, req = {}) {
+    // Track disconnects before awaiting provider startup, probing or audio alignment.
+    // A late close from the previous response must never expire its replacement.
+    this.response = res;
     this.detachedAt = 0;
+    res.once('close', () => {
+      if (this.response === res) { this.response = null; this.detachedAt = Date.now(); }
+    });
     if (this.pipe) { this.pipe.kill(); this.pipe = null; }
     // first request: connect the channel the player picked
     if (!this.active) {
       const start = await this.pickStart();
+      if (this.closed || this.response !== res) return res.destroy();
       if (start !== this.primary) diag.log('live.avoid', { key: `live:${this.primary}`, using: `live:${start}`, why: 'recording' });
       this.active = new Source(this.cfg, start, { backlog: this.opts.backlog, extra: this.extra });
       const ok = await this.active.open();
       if (this.closed) return res.destroy();
       if (!ok) return this.refuse(res, this.active.error);
-      return this.startPipe(res, this.active, { n: this.active.epochBytes().first, off: 0, overlap: 0 });
+      return this.startPipe(res, this.active, { n: this.active.epochStart, off: 0, overlap: 0 });
     }
     // a later request: the player carrying on after a response ended (a switch, the provider dropping the connection, a hiccup)
     let src = this.active;
@@ -339,7 +361,7 @@ class Session {
     // stopped too took 8.7 s while the cushion went from 11 s to under 1
     const budget = ahead > 0 ? Math.max(1500, (ahead - 5) * 1000) : 20000;
     const tail = prev && prev.tailBytes();
-    if (!tail || tail.length < 200_000) return { n: src.epochBytes().first, off: 0, overlap: 0, how: 'start' };
+    if (!tail || tail.length < 200_000) return { n: src.epochStart, off: 0, overlap: 0, how: 'start' };
     const t0 = Date.now();
     let alignMs = 0, tries = 0;
     // known to carry a different broadcast: searching would only cost seconds of the player's cushion (7.7 s once)
@@ -377,10 +399,10 @@ class Session {
   }
 
   startPipe(res, src, at, carried) {
+    if (this.closed || res.destroyed || this.response !== res) return res.destroy();
     const note = carried !== undefined ? carried : this.switchNote; this.switchNote = null;
     this.pipe = new Pipe(this, res, src, at, note);
     this.lastPipe = this.pipe;
-    res.on('close', () => { if (this.pipe === null || this.pipe.res === res) this.detachedAt = Date.now(); });
   }
 
   /** Make the standby the active source. keepOld: the old one still works (a better picture, or the viewer's choice): it stays
@@ -620,7 +642,11 @@ class Pipe {
     this.session = session; this.res = res; this.src = src; this.epoch = src.epoch;
     this.cursor = { n: at.n, off: at.off }; this.tail = []; this.tailSize = 0; this.lastSentAt = 0;
     this.stopped = false; this.finishing = false;
-    this.start(at, note).catch(() => this.kill());
+    res.once('close', () => this.kill());
+    this.start(at, note).catch(() => {
+      this.kill();
+      if (!res.destroyed) session.refuse(res, { code: 502, reason: 'Live conversion failed.' });
+    });
   }
   tailBytes() { return this.tail.length ? Buffer.concat(this.tail.map((x) => x.buf)) : null; }
   remember(buf) {
@@ -635,6 +661,7 @@ class Pipe {
     if (this.stopped) return;
     await gpuenc.detect();
     if (vsrMode) await vsr.detect();
+    if (this.stopped || res.destroyed) return;
     // RTX Video Super Resolution (lib/vsr.js), when the player asks for it and this channel has fewer lines than it can be enlarged to
     const up = vsrMode && !session.vsrOff ? vsr.plan(info, { mode: vsrMode, maxH, maxFps, skip: vsrSkip }) : null;
     const copy = !up && live.copiesVideo(info, maxFps);
@@ -656,6 +683,10 @@ class Pipe {
       : spawn('ffmpeg', live.ffmpegArgs('pipe:0', info, delayMs, maxH, encoder, maxFps), { stdio: ['pipe', 'pipe', 'pipe'] });
     health.watchFfmpeg(entry, ff);
     ff.stdin.on('error', () => {});
+    ff.once('error', () => {
+      this.kill();
+      if (!res.destroyed && !res.writableEnded) session.refuse(res, { code: 502, reason: 'Could not start live conversion.' });
+    });
     let got = false;
     const tf = Date.now();
     const deadline = setTimeout(() => { if (!got) { this.kill(); session.refuse(res, { code: 504, reason: "This channel's video couldn't be read. It may use a format StreamSnap can't convert." }); } }, 25000);
@@ -683,7 +714,7 @@ class Pipe {
     });
     ff.on('close', () => {
       clearTimeout(deadline); clearTimeout(vsrSlow);
-      if (this.replaced) { health.untrack(entry); return; }   // (the response carries on in the pipe that replaced this one)
+      if (this.replaced || res.destroyed || res.writableEnded) { health.untrack(entry); return; }   // (the response carries on in the pipe that replaced this one)
       if (!got && up && !this.stopped && vsr.vsrError(entry.errors)) {   // VSR itself failed: off until the app restarts, the player tunes again without it
         vsr.broke(entry.errors.trim().split('\n').filter((l) => /^vsr:|Error|error/.test(l)).slice(-1)[0] || entry.errors.trim().split('\n').slice(-1)[0]);
         health.untrack(entry);
@@ -697,12 +728,11 @@ class Pipe {
       else if (!res.writableEnded) res.end();
       health.untrack(entry);
     });
-    res.on('close', () => this.kill());
     // feed: from the starting point, then whatever arrives, until stopped or the connection behind it is replaced
     const write = async (buf) => {
       if (ff.stdin.write(buf)) return;
       const tw = Date.now();
-      await new Promise((r) => ff.stdin.once('drain', r));
+      await live.waitForDrain(ff.stdin);
       health.blocked(entry, Date.now() - tw);
     };
     try {

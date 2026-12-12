@@ -14,7 +14,7 @@
  * The NBA game finder still searches every channel: a local ABC station carries the national ABC game.
  */
 const { qualityOf } = require('./nba');
-const cq = require('./chanquality');
+const feed = require('./feed-score');
 
 /** "US| ESPN ᴴᴰ ⁶⁰ᶠᵖˢ" -> "ESPN", "TV| TNT ᴿᴬᵂ" -> "TNT", "US| TNT HD(BK)" -> "TNT". */
 // NFKC turns ᴴᴰ ⁶⁰ᶠᵖˢ into HD 60fps; a few small capitals (ᶦ → ɪ) need a hand
@@ -121,12 +121,9 @@ function isLocalChannel(name) {
 
 /** How good one copy of a network looks before anyone has watched it: measured quality when known, else its name. */
 function copyScore(ch) {
-  const q = cq.get(ch.id);
-  let s = q ? cq.points(q) : qualityOf(ch.name)[0];
+  let s = feed.score(ch.id, qualityOf(ch.name)[0]);
   if (isBackup(ch.name)) s -= 25;
   if (/\b25\s?fps\b/i.test(nfkc(ch.name))) s -= 3;
-  if (cq.failedRecently(ch.id)) s -= 100;
-  s -= require('./livehistory').penaltyFor(ch.id);   // a provider that has let the viewer down more lately
   return s;
 }
 

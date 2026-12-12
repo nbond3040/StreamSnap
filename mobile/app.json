@@ -1,0 +1,23 @@
+{
+  "expo": {
+    "name": "StreamSnap",
+    "slug": "streamsnap",
+    "version": "0.4.1",
+    "platforms": ["android", "ios"],
+    "orientation": "default",
+    "userInterfaceStyle": "dark",
+    "icon": "../public/icons/512.png",
+    "ios": { "bundleIdentifier": "com.nbond3040.streamsnap", "supportsTablet": true },
+    "android": {
+      "versionCode": 3,
+      "package": "com.nbond3040.streamsnap",
+      "allowBackup": false,
+      "blockedPermissions": [
+        "android.permission.SYSTEM_ALERT_WINDOW",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE"
+      ]
+    },
+    "plugins": ["./withProviderHttp", "expo-video", "expo-secure-store"]
+  }
+}

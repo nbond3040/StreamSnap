@@ -1,15 +1,23 @@
 # StreamSnap
 
-A Stremio-style streaming app for Linux that uses **Torrentio + Real-Debrid** and automatically picks the best stream **at each available resolution**, **only in your native language**.
+This local fork targets **Linux and Windows** with Electron and **iOS and Android** with a [standalone mobile client](mobile/README.md). See the mobile guide for platform requirements and feature differences.
+
+The desktop app uses **Torrentio + Real-Debrid** and automatically picks the best stream **at each available resolution**, **only in your native language**.
 
 It runs as a desktop app: a small Node server on `127.0.0.1` shown in a native Electron window (after `npm install`). Without Electron it falls back to a Chromium/Chrome/Brave/Edge `--app` window, then your default browser. Closing the window quits the app.
 
 **Install ffmpeg** (`sudo apt install ffmpeg`) for the best experience: it lets StreamSnap check each file's real audio tracks, play the track in your language, and convert audio/video formats browsers can't play (AC3/DTS audio, HEVC video) on the fly.
 
+## Desktop setup
+
+Windows x64 users can extract the entire portable ZIP and run StreamSnap.exe. Install FFmpeg with ffprobe on PATH for Live TV, for example with `winget install Gyan.FFmpeg`, and restart the app. To build the ZIP from the repository after `npm ci`, run `python packaging/windows.py`. The script verifies the Windows Electron archive against the installed package checksums. The ZIP is unsigned.
+
+On Linux install ffmpeg with your package manager. For a source checkout on either platform use Node 22.11+ or 24. The launcher installation command below is Linux-only.
+
 ## Run
 
 ```sh
-npm install                     # once: installs Electron for the native window with the app icon (optional)
+npm ci                          # once: installs Electron for the native window with the app icon (optional)
 node bin/streamsnap.js          # needs Node 20+
 ./packaging/install.sh          # optional: app-menu launcher + `streamsnap` command
 ```
@@ -61,4 +69,7 @@ The Flatpak builds its own ffmpeg; for the RPM and AppImage install `ffmpeg` (Fe
 - `public/vendor/qrcode.js`: QR Code Generator for JavaScript by Kazuhiko Arase, MIT licence (header kept in the file).
 
 ## Test
-`npm test`
+
+Run `npm test`. For a three-minute Live TV integration test on Linux, install Playwright locally (`npm install --no-save --package-lock=false playwright`), install Chromium and FFmpeg and run `node test/live-soak.js`. Set `CHROMIUM` if its path differs from /usr/bin/chromium. The test uses generated video and a local rolling HLS playlist, pauses for 70 seconds, forces a stream restart and checks playback progress, buffered duration and session cleanup.
+
+During a long pause Live TV keeps a moving window. If the paused frame expires, playback resumes closer to live. This bounds memory use without changing the requested stream quality.

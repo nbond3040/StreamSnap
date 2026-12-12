@@ -160,26 +160,56 @@ function LiveFeed(video, o) {
   const dlog = (type, f) => { if (typeof Diag !== 'undefined') Diag.log(type, f); };
   const bufEnd = () => { const b = sb && sb.buffered; return b && b.length ? b.end(b.length - 1) : 0; };
   const waitIdle = () => (sb && sb.updating ? new Promise((r) => sb.addEventListener('updateend', r, { once: true })) : Promise.resolve());
-  const fatal = (e) => { if (stopped) return; stopped = true; clearInterval(timer); video.playbackRate = 1; video.removeEventListener('playing', onPlaying); video.removeEventListener('waiting', onWaiting); if (ac) ac.abort(); o.onFatal && o.onFatal(e); };
-
-  async function append(buf) {
-    for (let i = 0; i < 3; i++) {
-      await waitIdle(); if (stopped) return;
-      try { sb.appendBuffer(buf); await waitIdle(); return; }
-      catch (e) { if (e.name !== 'QuotaExceededError') throw e; await trim(5); await sleep(200); }
-    }
+  let silence = null, nudge = null;
+  function stop() {
+    if (stopped) return;
+    stopped = true;
+    clearInterval(timer); clearInterval(silence); clearTimeout(holeTimer); clearTimeout(nudge);
+    video.playbackRate = 1;
+    video.removeEventListener('playing', onPlaying);
+    video.removeEventListener('waiting', onWaiting);
+    ms.removeEventListener('sourceopen', open);
+    if (ac) ac.abort();
+    URL.revokeObjectURL(objectUrl);
   }
-  async function trim(keep = BEHIND) {
-    const cut = video.currentTime - keep;
-    if (!sb || cut <= 1 || !sb.buffered.length || sb.buffered.start(0) >= cut) return;
+  function fatal(e) {
+    if (stopped) return;
+    stop();
+    o.onFatal?.(e);
+  }
+
+  // Keep only a short rewind window. While paused the viewer can fall arbitrarily
+  // far behind, so the live edge must also advance the eviction point.
+  async function trim(keep = BEHIND, pressure = false) {
     await waitIdle();
-    try { sb.remove(0, cut); await waitIdle(); } catch { /* nothing to remove */ }
+    if (stopped || !sb || !sb.buffered.length) return;
+    const end = bufEnd();
+    const retained = pressure ? CUSHION + 3 : MAX_LAG + keep;
+    const cut = Math.max(video.currentTime - keep, end - retained);
+    if (cut <= 1 || sb.buffered.start(0) >= cut) return;
+    if (cut >= video.currentTime) video.currentTime = Math.max(0, end - CUSHION);
+    sb.remove(0, cut);
+    await waitIdle();
+  }
+  async function append(buf) {
+    for (let i = 0; ; i++) {
+      await waitIdle();
+      if (stopped) return;
+      try { sb.appendBuffer(buf); await waitIdle(); return; }
+      catch (e) {
+        // A chunk may end halfway through an MP4 box. Never silently skip bytes.
+        if (e.name !== 'QuotaExceededError' || i >= 2) throw e;
+        await trim(3, true);
+        await sleep(200);
+      }
+    }
   }
 
   async function connect() {
     ac = new AbortController();
     // (a reconnect says how much is still buffered: the server never searches for a join point longer than that lasts)
     const res = await fetch(o.url({ ahead: sb ? Math.max(0, bufEnd() - video.currentTime) : 0 }), { signal: ac.signal });
+    if (stopped) return null;
     if (!res.ok || !res.body) {
       let body = null; try { body = await res.json(); } catch { /* not JSON */ }
       const err = new Error((body && body.error) || `The channel answered ${res.status}`); err.body = body; err.status = res.status;
@@ -199,18 +229,19 @@ function LiveFeed(video, o) {
     if (seg > 0 && CUSHION < seg * 2 + 3) { dlog('live.cushion', { segment: seg, from: CUSHION, to: Math.ceil(seg * 2 + 3) }); setCushion(Math.ceil(seg * 2 + 3)); holdMax = HOLD_MAX_MS; }
     // After running dry, resume only with a segment more than one in hand. Resuming on the first one to arrive (8 s was the rule)
     // played it out before the next was published: a 3 s stall every 13 s, over and over, once a provider fell behind.
-    if (seg > 0) REFILL_TO = Math.min(CUSHION, Math.max(REFILL_TO, Math.ceil(seg + 4)));
     // a channel that has stalled again and again lately: the server starts it further back, and the player keeps that much more
     const extra = Number(res.headers.get('x-cushion')) || 0;
     const want = Math.min(40, Math.max(o.cushion || 8, seg > 0 ? Math.ceil(seg * 2 + 3) : 0) + extra);
     if (extra && CUSHION < want) { dlog('live.cushion', { extra, from: CUSHION, to: want, why: 'stalls here lately' }); setCushion(want); holdMax = HOLD_MAX_MS; }
+    // setCushion(extra) can change the refill target too.
+    if (seg > 0) REFILL_TO = Math.min(CUSHION, Math.max(REFILL_TO, Math.ceil(seg + 4)));
     return res.body.getReader();
   }
 
   async function run() {
-    for (;;) {
+    while (!stopped) {
       let reader;
-      try { reader = await connect(); }
+      try { reader = await connect(); if (stopped) return; }
       catch (e) {
         if (stopped) return;
         // nothing played yet, or the server says to tune again differently : the player handles it.
@@ -236,7 +267,7 @@ function LiveFeed(video, o) {
       let lastData = Date.now();
       // (segmented channels deliver a whole segment every 10-12 s, so they get a segment's length plus 8 s; a continuous stream 12 s)
       const quietMs = segSecs > 0 ? (segSecs + 8) * 1000 : 12000;
-      const silence = setInterval(() => { if (!stopped && Date.now() - lastData > quietMs) { dlog('live.silent', { secs: Math.round((Date.now() - lastData) / 1000) }); clearInterval(silence); reader.cancel().catch(() => {}); } }, 2000);
+      silence = setInterval(() => { if (!stopped && Date.now() - lastData > quietMs) { dlog('live.silent', { secs: Math.round((Date.now() - lastData) / 1000) }); clearInterval(silence); reader.cancel().catch(() => {}); } }, 2000);
       try {
         for (;;) {
           const { value, done } = await reader.read();
@@ -258,20 +289,26 @@ function LiveFeed(video, o) {
           if (!initDone) continue;
           if (size >= 64 * 1024 || pending.length > 8) {     // live: append small pieces quickly
             const b = LiveFeed.concat(pending, size); pending = []; size = 0;
-            await append(b); appendedSince += b.length;
+            await append(b);
+            if (stopped) return;
+            if (bufEnd() - lastTrim >= 3) { await trim(); lastTrim = bufEnd(); }
+            if (stopped) return;
+            appendedSince += b.length;
             if (appendedSince > 512 * 1024) { reconnects = 0; refusals = 0; } // it's flowing again: forget earlier drops
             if (video.paused && video.readyState < 3 && sb.buffered.length && video.currentTime < sb.buffered.start(0)) video.currentTime = sb.buffered.start(0);
             release();
           }
         }
-        if (size && sb) await append(LiveFeed.concat(pending, size));
+        if (size && sb && initDone) await append(LiveFeed.concat(pending, size));
       } catch (e) {
         if (stopped) { clearInterval(silence); return; }
         clearInterval(silence);
+        if (e.name === 'QuotaExceededError') return fatal(e);
         if (e.mse || !sb || !sb.buffered.length) return fatal(e.mse ? e : Object.assign(e, { mse: e.name === 'NotSupportedError' }));
         dlog('live.mse.error', { error: String(e.message || e).slice(0, 120) });
       }
       clearInterval(silence);
+      ac.abort();
       if (stopped) return;
       // The connection ended: open another and append it right after what's loaded (the gap in between is skipped, as live should be).
       if (++reconnects > 5) return fatal(new Error('The channel keeps dropping its connection.'));
@@ -309,7 +346,8 @@ function LiveFeed(video, o) {
       const step = () => { const to = nextPlayable(at); dlog('live.nudge', { at: Math.round(at * 10) / 10, to: Math.round(to * 10) / 10, quick: true, gap: inGap(at), ranges: sb.buffered.length, ...rangeAround(at) }); video.currentTime = to; };
       // sitting in a hole between two loaded pieces: nothing will ever fill it (live data only arrives at the end), so step over now
       if (inGap(at)) { step(); return; }
-      setTimeout(() => { if (!stopped && !video.seeking && video.currentTime === at && video.readyState < 3) step(); }, 300);
+      clearTimeout(nudge);
+      nudge = setTimeout(() => { if (!stopped && !video.seeking && video.currentTime === at && video.readyState < 3) step(); }, 300);
       return;
     }
     // (a segmented channel delivers a segment every 10-12 s: give it time for two before playing on with whatever there is)
@@ -325,8 +363,8 @@ function LiveFeed(video, o) {
     // Stuck with picture loaded ahead (a tiny gap or a timestamp hiccup where two connections were joined): step over it, as live
     // players do, instead of waiting forever or restarting the channel.
     const t = video.currentTime;
-    if (sb && started && !video.seeking && bufEnd() - t > 1 && video.readyState < 3 && t === stuckAt) {
-      if (++stuckTicks >= 2) { stuckTicks = 0; const to = nextPlayable(t); dlog('live.nudge', { at: Math.round(t * 10) / 10, to: Math.round(to * 10) / 10 }); video.currentTime = to; if (holding) { holding = false; holdSince = 0; } video.play().catch(() => {}); return; }
+    if (sb && started && !holding && !video.paused && !video.seeking && bufEnd() - t > 1 && video.readyState < 3 && t === stuckAt) {
+      if (++stuckTicks >= 2) { stuckTicks = 0; const to = nextPlayable(t); dlog('live.nudge', { at: Math.round(t * 10) / 10, to: Math.round(to * 10) / 10 }); video.currentTime = to; video.play().catch(() => {}); return; }
     } else stuckTicks = 0;
     stuckAt = t;
     if (holding) { release(); return; }
@@ -349,9 +387,8 @@ function LiveFeed(video, o) {
     else if (level < CUSHION - 1.5 && (settled || rate > 1)) setRate(0.96);
     else if (level > CUSHION * 2 && (settled || rate < 1)) setRate(1.04);
     else if ((rate < 1 && level >= CUSHION) || (rate > 1 && level <= CUSHION + 1)) setRate(1);
-    if (++ticks % 3 === 0) trim();
   }, 1000);
-  let rate = 1, ticks = 0, rateAt = 0, lags = [], lowSaid = 0, holeTimer = null;
+  let rate = 1, lastTrim = 0, rateAt = 0, lags = [], lowSaid = 0, holeTimer = null;
   /** The loaded piece `t` is in, and the hole after it (for the log). */
   function rangeAround(t) {
     const b = sb.buffered;
@@ -393,9 +430,10 @@ function LiveFeed(video, o) {
   }
   function setRate(r) { if (r === rate) return; rate = r; rateAt = Date.now(); video.preservesPitch = true; video.playbackRate = r; dlog('live.rate', { rate: r, ahead: Math.round((bufEnd() - video.currentTime) * 10) / 10 }); }
 
-  ms.addEventListener('sourceopen', () => run(), { once: true });
+  const open = () => run().catch(fatal);
+  ms.addEventListener('sourceopen', open, { once: true });
   video.src = objectUrl;
-  return { stop() { stopped = true; clearInterval(timer); clearTimeout(holeTimer); video.playbackRate = 1; if (ac) ac.abort(); video.removeEventListener('playing', onPlaying); video.removeEventListener('waiting', onWaiting); try { URL.revokeObjectURL(objectUrl); } catch { /* fine */ } } };
+  return { stop };
 }
 LiveFeed.concat = (list, size) => { if (list.length === 1) return list[0]; const b = new Uint8Array(size); let p = 0; for (const c of list) { b.set(c, p); p += c.length; } return b; };
 /** The MSE type of a fragmented MP4 from its header (ftyp + moov); null until the whole moov is there. */

@@ -35,7 +35,7 @@ const LANGS = {
 const FLAG_TO_CODE = {};
 for (const [code, l] of Object.entries(LANGS)) for (const f of l.flags) FLAG_TO_CODE[f] = code;
 
-const FLAG_RE = /\p{Regional_Indicator}{2}/gu;
+const FLAG_RE = /[\uD83C][\uDDE6-\uDDFF][\uD83C][\uDDE6-\uDDFF]/g;
 const MULTI_RE = /multi[\s-]*audio|dual[\s-]*audio|🌎|\bmulti\b(?![\s-]*sub)/i;
 
 /**

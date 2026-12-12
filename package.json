@@ -1,7 +1,7 @@
 {
   "name": "streamsnap",
   "version": "0.2.0",
-  "description": "Stremio-style desktop streaming app for Linux: Torrentio + Real-Debrid with automatic per-resolution stream selection in your native language.",
+  "description": "Stremio-style desktop streaming app for Linux and Windows: Torrentio + Real-Debrid with automatic per-resolution stream selection in your native language.",
   "license": "MIT",
   "type": "commonjs",
   "bin": {

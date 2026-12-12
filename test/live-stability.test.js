@@ -1,0 +1,127 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { EventEmitter, getEventListeners } = require('node:events');
+const fs = require('node:fs');
+const path = require('node:path');
+const dir = process.env.STREAMSNAP_HOME = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'ss-stability-'));
+const { Source, Session } = require('../src/lib/livesession');
+const { waitForDrain } = require('../src/lib/live');
+const hls = require('../src/lib/hls');
+
+test('idle polling releases its listeners and cancel interrupts a pending playlist wait', async t => {
+  let calls = 0, signal;
+  const ac = new AbortController();
+  const delay = require('node:timers/promises').setTimeout;
+  const original = AbortSignal.any;
+  t.mock.method(AbortSignal, 'any', function (signals) {
+    const result = original.call(AbortSignal, signals);
+    if (signals[0] === ac.signal) signal = result;
+    return result;
+  });
+  t.mock.method(global, 'fetch', async () => {
+    calls++;
+    return new Response('#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:1\n');
+  });
+  const reader = await hls.open('https://tv.example/channel', { signal: ac.signal });
+  const pending = reader.read();
+  await delay(2200);
+  assert.ok(calls >= 3);
+  assert.ok(getEventListeners(signal, 'abort').length <= 1);
+  await reader.cancel();
+  assert.equal((await pending).done, true);
+  assert.equal(getEventListeners(signal, 'abort').length, 0);
+  assert.equal(ac.signal.aborted, false);
+});
+
+test('timed out and woken provider readers leave no retained waiters', async () => {
+  const source = new Source({}, 1);
+  await source.wait(1);
+  assert.equal(source.waiters.size, 0);
+  for (let i = 0; i < 10000; i++) {
+    const ready = source.wait();
+    source.wake();
+    await ready;
+  }
+  assert.equal(source.waiters.size, 0);
+});
+
+test('a disconnect during channel selection expires the session before spawning ffmpeg', async t => {
+  const session = new Session('early-close', {}, 10);
+  t.after(() => session.close());
+  session.pickStart = async () => 10;
+  const res = Object.assign(new EventEmitter(), { destroy() {} });
+  const pending = session.serve(res);
+  res.emit('close');
+  await pending;
+  assert.equal(session.active, null);
+  session.detachedAt -= 11000;
+  await session.tick();
+  assert.ok(session.closed);
+});
+
+test('converter backpressure settles on drain, error and close, removing all listeners', async () => {
+  const input = Object.assign(new EventEmitter(), { writable: true });
+  for (const event of ['drain', 'close', 'error']) {
+    const pending = waitForDrain(input);
+    input.emit(event);
+    if (event === 'drain') await pending;
+    else await assert.rejects(pending, /closed/);
+    assert.deepEqual(input.eventNames(), []);
+  }
+});
+
+test('Windows PATH lookup resolves quoted FFmpeg executable folders', () => {
+  const binary = path.join(dir, 'ffmpeg.exe');
+  fs.writeFileSync(binary, '', { mode: 0o700 });
+  assert.equal(require('../src/lib/player').which('ffmpeg', 'win32', ';"' + dir + '"'), binary);
+});
+
+// Exercise hours of append and eviction decisions without waiting for media time.
+// The separate live-soak.js checks real decoding, FFmpeg and HTTP reconnects.
+test('eight hours of simulated live data stay bounded, even when paused, and quota failures never drop chunks', async () => {
+  const vm = require('node:vm');
+  let source, reads = 0, retries = 0, revoked = 0, start = 0, end = 0, peak = 0;
+  const chunk = new Uint8Array(65536);
+  const video = Object.assign(new EventTarget(), {
+    paused: false, currentTime: 0, readyState: 4, async play() { this.paused = false; },
+  });
+  const sb = {
+    buffered: { get length() { return end ? 1 : 0; }, start: () => start, end: () => end },
+    appendBuffer() {
+      if (end === 28800) { retries++; throw new DOMException('Full', 'QuotaExceededError'); }
+      end += 3;
+      if (end >= 60) video.paused = true;
+      if (!video.paused) video.currentTime = Math.max(0, end - 8);
+      peak = Math.max(peak, end - start);
+    },
+    remove(_, cut) { start = cut; },
+  };
+  class MediaSource extends EventTarget {
+    static isTypeSupported() { return true; }
+    addSourceBuffer() { return sb; }
+  }
+  const sandbox = {
+    MediaSource, window: { MediaSource }, AbortController, clearInterval, setInterval, clearTimeout, setTimeout,
+    URL: { createObjectURL(ms) { source = ms; return 'blob:fixture'; }, revokeObjectURL() { revoked++; } },
+    fetch: async () => ({
+      ok: true, headers: { get: () => null },
+      body: { getReader: () => ({ async read() {
+        if (++reads > 9601) throw new Error('Read past an uncommitted chunk');
+        return { value: chunk, done: false };
+      } }) },
+    }),
+  };
+  vm.runInNewContext(fs.readFileSync(require.resolve('../public/msefeed'), 'utf8'), sandbox);
+  sandbox.LiveFeed.mimeOf = () => 'video/mp4';
+  const error = await new Promise(resolve => {
+    sandbox.LiveFeed(video, { url: () => '/test', onFatal: resolve });
+    source.dispatchEvent(new Event('sourceopen'));
+  });
+  assert.equal(error.name, 'QuotaExceededError');
+  assert.equal(retries, 3);
+  assert.equal(reads, 9601);
+  assert.ok(peak <= 57);
+  assert.equal(revoked, 1);
+  assert.equal(getEventListeners(video, 'waiting').length, 0);
+});

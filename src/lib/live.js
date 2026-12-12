@@ -12,6 +12,22 @@ const hls = require('./hls');
 
 const probes = new Map();   // channel -> { at, info } so a channel we've seen before starts without waiting to inspect it
 const COPYABLE = new Set(['h264', 'vp9', 'av1']);
+// drain may never fire when ffmpeg exits while its input pipe is full.
+function waitForDrain(input) {
+  if (input.destroyed || !input.writable) return Promise.reject(new Error('Converter closed'));
+  return new Promise((resolve, reject) => {
+    function cleanup() {
+      input.off('drain', drained);
+      input.off('close', closed);
+      input.off('error', closed);
+    }
+    function drained() { cleanup(); resolve(); }
+    function closed() { cleanup(); reject(new Error('Converter closed')); }
+    input.once('drain', drained);
+    input.once('close', closed);
+    input.once('error', closed);
+  });
+}
 const FIRST_BYTE_MS = () => Number(process.env.STREAMSNAP_LIVE_DEADLINE) || 10000;   // how long a channel may stay silent before we call it off air
 
 /** Work out the codecs (and size, frame rate, bitrate) from the first bytes of the stream itself (no second connection to the provider). */
@@ -262,7 +278,7 @@ async function streamLive(res, url, key, delayMs = 0, maxH = 1080, { clientJoins
   const write = async (buf) => {
     if (ff.stdin.write(buf)) return;
     const tw = Date.now();
-    await new Promise((r) => ff.stdin.once('drain', r));
+    await waitForDrain(ff.stdin);
     health.blocked(entry, Date.now() - tw);
   };
   (async () => {
@@ -293,6 +309,6 @@ async function streamLive(res, url, key, delayMs = 0, maxH = 1080, { clientJoins
 
 const why = (key) => (failures.get(String(key)) || {}).reason || null;
 
-module.exports = { streamLive, ffmpegArgs, why, _hlsState: hlsState, _noteHlsEnd: noteHlsEnd,
+module.exports = { waitForDrain, streamLive, ffmpegArgs, why, _hlsState: hlsState, _noteHlsEnd: noteHlsEnd,
   // for lib/livesession.js (the buffered player's sessions, with a stand-by on the other provider)
   hlsState, hlsWorth, noteHlsEnd, reasonFrom, failures, probes, copiesVideo, probeBuffer, FIRST_BYTE_MS, vsrArgs };

@@ -18,7 +18,7 @@
  */
 const lineup = require('./lineup');
 const { qualityOf } = require('./nba');
-const cq = require('./chanquality');
+const feed = require('./feed-score');
 
 // ---------- time ----------
 const ZONES = { EST: 'America/New_York', EDT: 'America/New_York', ET: 'America/New_York', CST: 'America/Chicago', CDT: 'America/Chicago', CT: 'America/Chicago',
@@ -292,13 +292,9 @@ const lengthOf = (sport) => (HOURS[sport] || 2.5) * 3600000;
 const LANG_WORDS = ['english', 'en', 'em', 'espanol', 'spanish', 'portugues', 'portuguese', 'french', 'francais', 'multiview', 'ingles'];
 const OTHER_LANG = /\b(?:en Espa[nñ]ol|em Portugu[eê]s|Portuguese|Spanish|French|Fran[cç]ais|Multiview)\b/i;
 function feedScore(ch, catLeague, league) {
-  const q = cq.get(ch.id);
-  let s = q ? cq.points(q) : qualityOf(ch.name)[0];
+  let s = feed.score(ch.id, qualityOf(ch.name)[0], true);
   if (league && catLeague === league) s += 15;                               // the league's own package before a generic PPV slot
   if (/\(ES\)|ESPA[NÑ]OL|DEPORTES|SPANISH|\bLATINO\b/i.test(ch.name) || OTHER_LANG.test(ch.name)) s -= 30;
-  if (cq.failedRecently(ch.id)) s -= 100;
-  if (require('./qualitysweep').placeholder(ch.id)) s -= 60;   // its playlist was a "coming up" card within the hour: not on yet
-  s -= require('./livehistory').penaltyFor(ch.id);              // a provider that has let the viewer down more lately
   return s;
 }
 

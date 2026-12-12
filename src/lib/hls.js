@@ -9,7 +9,12 @@
 // A provider (or channel) whose HLS doesn't work is detected on the first playlist, and the caller falls back to .ts.
 const diag = require('./diag');
 
-const sleep = (ms, signal) => new Promise((r) => { const t = setTimeout(r, ms); signal && signal.addEventListener('abort', () => { clearTimeout(t); r(); }, { once: true }); });
+// timers/promises removes the abort listener on normal completion too. A tune can poll for hours.
+const { setTimeout: delay } = require('node:timers/promises');
+async function sleep(ms, signal) {
+  try { await delay(ms, undefined, { signal }); }
+  catch (e) { if (e.name !== 'AbortError') throw e; }
+}
 
 /** Parse a playlist. null when it isn't one. Master playlists give `variants`, media playlists `segments`. */
 function parse(text, base) {
@@ -48,6 +53,8 @@ function parse(text, base) {
  * @param onSegment(seconds)  called as each segment is handed on, with its length: how fast the provider delivers, in broadcast time
  */
 async function open(url, { signal, backlog = 0, key = '', ua = '', giveUpMs = 20000, onSegment = null, extra = 0 } = {}) {
+  const controller = new AbortController();
+  signal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
   let media = null;   // the media playlist's address (after redirects and the master playlist)
   // (whole milliseconds: segment lengths are fractional, like 10.0101 s, and a fractional timeout threw for every segment)
   const get = (u, ms) => fetch(u, { signal: AbortSignal.any([signal || new AbortController().signal, AbortSignal.timeout(Math.ceil(ms))]), headers: { 'user-agent': ua }, redirect: 'follow' });
@@ -106,7 +113,9 @@ async function open(url, { signal, backlog = 0, key = '', ua = '', giveUpMs = 20
           try {
             const r = await get(s.url, Math.max(15000, (s.dur || p.target) * 3000));
             if (!r.ok) { r.body && r.body.cancel().catch(() => {}); throw new Error(`segment answered ${r.status}`); }
-            buf = new Uint8Array(await r.arrayBuffer());
+            const bytes = await r.arrayBuffer();
+            if (!bytes.byteLength) throw new Error('Empty HLS segment');
+            buf = new Uint8Array(bytes);
           } catch (e) {
             if (signal && signal.aborted) return;
             diag.log('hls.retry', { key, seq: s.seq, attempt: a + 1, error: String(e.message || e).slice(0, 80) });
@@ -145,7 +154,7 @@ async function open(url, { signal, backlog = 0, key = '', ua = '', giveUpMs = 20
   // `target`: the provider's segment length; the player keeps at least two of them ready (a new one only appears every `target` s)
   // `complete`: the playlist says it's finished (#EXT-X-ENDLIST) on the first look: a fixed clip, not a live channel. Event slots do
   // this before the event: a few seconds of a "coming up" card, at a couple of hundred kbit/s, that ends and starts over.
-  return { target: first.target, complete: !!first.end, read: () => it.next().then((r) => (r.done ? { done: true } : { done: false, value: r.value })), cancel: () => it.return().catch(() => {}) };
+  return { target: first.target, complete: !!first.end, read: () => it.next().then((r) => (r.done ? { done: true } : { done: false, value: r.value })), cancel: () => { controller.abort(); return it.return().catch(() => {}); } };
 }
 
 const masterSeen = new Set();

@@ -1,0 +1,118 @@
+import React, { useState } from 'react';
+import { Alert, KeyboardAvoidingView, Platform, ScrollView, Share, Switch, Text, TextInput, View } from 'react-native';
+import { LANGS } from '../src/lib/language';
+import { settings, qualities, isHttp } from './catalog';
+import { s, C, Button, Choices, Sheet, Tap, Icon } from './ui';
+
+function Field({ label, value, change, secret, url }) {
+  return <View style={{ gap: 5 }}>
+    <Text style={s.text}>{label}</Text>
+    <TextInput style={s.input} accessibilityLabel={label} autoCapitalize="none" autoCorrect={false}
+      keyboardType={url ? 'url' : 'default'} value={value} onChangeText={change} secureTextEntry={secret}
+      placeholder={url ? 'https://example.com:8443' : ''} placeholderTextColor={C.dim} />
+  </View>;
+}
+function Provider({ draft, update }) {
+  const field = key => ({ value: draft[key], change: value => update({ ...draft, [key]: value }) });
+  return <>
+    <Field label="Server address and optional port" url value={draft.base}
+      change={base => update({ ...draft, base, allowHttp: false })} />
+    {isHttp(draft.base) && <View style={{ gap: 4 }}>
+      <View style={s.spaced}>
+        <Text style={s.name}>Allow HTTP</Text>
+        <Switch accessibilityLabel="Allow HTTP for this provider" value={draft.allowHttp}
+          onValueChange={allowHttp => update({ ...draft, allowHttp })} trackColor={{ true: C.action }} />
+      </View>
+      <Text style={[s.text, { color: C.warn }]}>HTTP sends your username and password unencrypted. Use HTTPS if your provider offers it.</Text>
+    </View>}
+    <Field label="Username" {...field('user')} />
+    <Field label="Password" secret {...field('pass')} />
+  </>;
+}
+export default function Settings({ cfg, save, data, edit, diagnostics }) {
+  const [draft, set] = useState(cfg);
+  const [more, expand] = useState(!!cfg.backup.base);
+  const [report, showReport] = useState(false);
+  const [language, showLanguage] = useState(false);
+  const [saving, busy] = useState(false);
+  const summary = ['StreamSnap 0.4.1 · ' + Platform.OS + ' ' + Platform.Version,
+    'Live TV · ' + diagnostics.stalls + ' interruptions · ' + diagnostics.switches + ' automatic feed switches',
+    ...diagnostics.log.map(v => new Date(v.time).toISOString() + '  P' + v.slot + '  ' + v.format + '  #' + v.attempt + '  ' + v.reason),
+  ].join('\n');
+  const change = (name, v) => set(d => ({ ...d, [name]: v }));
+  const toggle = (key, name) => <View style={s.spaced}>
+    <Text style={s.name}>{name}</Text>
+    <Switch accessibilityLabel={name} value={draft[key]} onValueChange={v => change(key, v)}
+      trackColor={{ true: C.action }} />
+  </View>;
+  const options = (key, items) => <Choices value={draft[key]} items={items} choose={v => change(key, v)} />;
+  async function submit() {
+    let next;
+    try { next = settings(draft); } catch (e) { return Alert.alert('Check settings', e.message); }
+    busy(true);
+    try { await save(next); }
+    catch { Alert.alert('Could not save', 'Check that secure storage is available.'); }
+    finally { busy(false); }
+  }
+  return <KeyboardAvoidingView style={s.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.box}>
+      <View style={s.panel}>
+        <View style={s.row}><Icon name="tv-outline" color={C.mint} /><Text style={s.h}>Live TV</Text></View>
+        <Text style={s.text}>Enter the address exactly as your Xtream provider supplied it. Without a prefix, the app uses HTTPS.</Text>
+        <Provider draft={draft} update={set} />
+        {more ? <>
+          <Text style={s.h}>Second provider</Text>
+          <Provider draft={draft.backup} update={v => change('backup', v)} />
+          {toggle('failover', 'Switch feeds after repeated stalls')}
+          <Button text="Remove second provider" onPress={() => { change('backup', settings({}).backup); expand(false); }} />
+        </> : <Button text="Add second provider" icon="add" onPress={() => expand(true)} />}
+        <Text style={s.name}>Live buffer</Text>
+        {options('buffer', [['stable', 'Stable'], ['balanced', 'Balanced'], ['quick', 'Low delay']])}
+        <Text style={s.small}>Aim for up to {{ stable: 30, balanced: 20, quick: 10 }[draft.buffer]} seconds ahead when the feed allows it.</Text>
+      </View>
+      <View style={s.panel}>
+        <View style={s.row}><Icon name="film-outline" color={C.mint} /><Text style={s.h}>On demand</Text></View>
+        <Text style={s.text}>Browse without a key. Requesting sources sends your Real-Debrid key to Torrentio.</Text>
+        <Field label="Real-Debrid API key" secret value={draft.realDebridKey} change={v => change('realDebridKey', v)} />
+        <Button icon="language" text={LANGS[draft.nativeLanguage].name} onPress={() => showLanguage(true)} />
+        {toggle('multi', 'Include multi-audio releases')}
+        {toggle('autoplay', 'Autoplay next episode')}
+        <Text style={s.name}>Maximum resolution</Text>
+        {options('quality', qualities.map(v => [v, v]))}
+        <Text style={s.name}>HDR</Text>
+        {options('hdr', [['avoid', 'Prefer SDR'], ['allow', 'Allow'], ['only', 'HDR only']])}
+        <Text style={s.name}>Anime preference</Text>
+        {options('animeAudio', [['sub', 'Subbed'], ['dub', 'Dubbed']])}
+      </View>
+      <View style={s.panel}>
+        <Text style={s.h}>This device</Text>
+        <Text style={s.text}>Live TV this session · {diagnostics.stalls} interruptions · {diagnostics.switches} automatic feed switches</Text>
+        <Button text="Playback diagnostics" icon="pulse-outline" onPress={() => showReport(true)} />
+        <Button text="Clear viewing history" icon="trash-outline" color={C.warn}
+          disabled={!data.recent.length && !data.history.length}
+          onPress={() => Alert.alert('Clear history?', 'Removes recent channels, watched marks and resume positions.',
+            [{ text: 'Cancel' }, { text: 'Clear', style: 'destructive', onPress: () => edit(d => ({ ...d, history: [], recent: [] })) }])} />
+        <Text style={s.small}>StreamSnap 0.4.1 · Credentials stay in secure device storage.</Text>
+      </View>
+    </ScrollView>
+    <View style={{ paddingHorizontal: 16, paddingVertical: 6 }}>
+      <Button primary icon="checkmark" disabled={saving} text={saving ? 'Saving…' : 'Save settings'} onPress={submit} />
+    </View>
+    {report && <Sheet title="Playback diagnostics" close={() => showReport(false)}>
+      <ScrollView contentContainerStyle={s.box}>
+        <Text style={s.text}>Last 48 interruptions this session. Times are UTC. No addresses, channel names or credentials are included.</Text>
+        <Button icon="share-outline" text="Share report" onPress={() => Share.share({ message: summary }).catch(() =>
+          Alert.alert('Cannot share on this device'))} />
+        <Text selectable style={s.name}>{summary}</Text>
+      </ScrollView>
+    </Sheet>}
+    {language && <Sheet title="Audio language" close={() => showLanguage(false)}>
+      <ScrollView contentContainerStyle={s.box}>
+        {Object.entries(LANGS).map(([key, l]) => <Tap key={key} style={[s.spaced, { minHeight: 46 }]}
+          onPress={() => { change('nativeLanguage', key); showLanguage(false); }}>
+          <Text style={s.name}>{l.name}</Text>{key === draft.nativeLanguage && <Icon name="checkmark" color={C.mint} />}
+        </Tap>)}
+      </ScrollView>
+    </Sheet>}
+  </KeyboardAvoidingView>;
+}

@@ -346,7 +346,7 @@ function rankByQuality(cands, cq) {
   for (const c of cands) {
     const f = cq.failedRecently && cq.failedRecently(c.id);
     if (f) { c.score -= 200; c.failed = true; c.why = `Didn’t play ${Math.max(1, Math.round((Date.now() - f.at) / 60000))} min ago`; }
-    c.score -= require('./livehistory').penaltyFor(c.id);   // a provider that has let the viewer down more lately
+    c.score -= require('./feed-score').penaltyFor(c.id);   // a provider that has let the viewer down more lately
     const q = cq.get(c.id);
     if (!q) continue;
     c.score += cq.points(q) - qualityOf(c.name)[0];
@@ -379,8 +379,11 @@ const hex = (c) => (/^[0-9a-f]{6}$/i.test(String(c || '')) ? `#${c}` : '');
 /** All 30 teams: { id, abbr, name, short, location, color, alt, logo }, by name. */
 async function teams() {
   const j = await getJson('/teams', 24 * 3600 * 1000, 'teams');
+  return parseTeams(j, await standings());
+}
+
+function parseTeams(j, st) {
   const list = (((((j.sports || [])[0] || {}).leagues || [])[0] || {}).teams || []).map((x) => x.team || x).filter((t) => t && t.id && t.isActive !== false);
-  const st = await standings();
   return list.map((t) => {
     const rec = st.get(String(t.id)), d = divisionOf(t.abbreviation || '');
     return {
@@ -416,6 +419,10 @@ async function standings() {
       }
     }
   } catch { return new Map(); }
+  return parseStandings(j);
+}
+
+function parseStandings(j) {
   const out = new Map();
   const walk = (node, conf) => {
     const name = String(node.abbreviation || node.name || '');
@@ -440,6 +447,10 @@ async function teamSeason(id, now = Date.now()) {
   const reg = await getJson(`/teams/${id}/schedule?seasontype=2`, ttl, 'team schedule');
   const month = new Date(now).getUTCMonth();   // April to June: the play-offs may have started
   const post = month >= 3 && month <= 5 ? await getJson(`/teams/${id}/schedule?seasontype=3`, ttl, 'team schedule').catch(() => ({})) : {};
+  return parseSeason(id, reg, post);
+}
+
+function parseSeason(id, reg, post) {
   const games = [...(reg.events || []), ...(post.events || [])].map(normalize).filter(Boolean).sort((a, b) => a.start - b.start);
   const t = reg.team || {};
   // the record ESPN states; if it doesn't, count the finished games
@@ -456,6 +467,10 @@ async function teamSeason(id, now = Date.now()) {
 async function boxScore(eventId) {
   if (!/^\d{1,12}$/.test(String(eventId))) throw Object.assign(new Error('bad game'), { status: 400 });
   const j = await getJson(`/summary?event=${eventId}`, (v) => (((((((v.header || {}).competitions || [])[0] || {}).status || {}).type || {}).state === 'post') ? 24 * 3600 * 1000 : 20000), 'box score');
+  return parseBoxScore(eventId, j);
+}
+
+function parseBoxScore(eventId, j) {
   const comp = ((j.header || {}).competitions || [])[0] || {};
   const st = (comp.status || {}).type || {};
   const players = new Map();
@@ -480,4 +495,4 @@ async function boxScore(eventId) {
   return { id: String(eventId), start: Date.parse(comp.date) || null, state: st.state === 'in' ? 'live' : st.state === 'post' ? 'final' : 'scheduled', detail: st.shortDetail || st.detail || '', teams: teamsOut };
 }
 
-module.exports = { fetchRange, normalize, matchChannels, slotChannels, confirmWithGuide, rankByQuality, qualityOf, teams, teamSeason, boxScore, standings, DIVISIONS, _cache: cache, _reset() { cache.clear(); chunkCache.clear(); memo.clear(); mode = 'range'; }, GAME_MS };
+module.exports = { parseTeams, parseStandings, parseSeason, parseBoxScore, fetchRange, normalize, matchChannels, slotChannels, confirmWithGuide, rankByQuality, qualityOf, teams, teamSeason, boxScore, standings, DIVISIONS, _cache: cache, _reset() { cache.clear(); chunkCache.clear(); memo.clear(); mode = 'range'; }, GAME_MS };

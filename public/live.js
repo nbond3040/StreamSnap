@@ -582,7 +582,14 @@ const Live = (() => {
   }
   $('#lpSwap').onclick = () => switchSource('manual');
   let srcInfo = { fps: 0, capped: false };   // what the server said about the channel playing (frame rate, and whether it was halved)
-  function stopFeed() { if (feed) { feed.stop(); feed = null; } }
+  let generation = 0, retryTimer;
+  function stopFeed() {
+    generation++;
+    clearTimeout(retryTimer); clearTimeout(delayTimer);
+    delayNow = 0;
+    sid = null; sess = null;
+    if (feed) { feed.stop(); feed = null; }
+  }
   /** Start the current channel: through the buffered feed, or (if this browser can't) by handing the video element the URL. */
   function startFeed() {
     stopFeed();
@@ -664,6 +671,7 @@ const Live = (() => {
     let next = ch || playlist[idx];
     if (next && next.copies) next = expand(next);
     else if (!ch && gameList && !gameList.some((c) => c.id === (next && next.id))) gameList = null;   // stepped to another channel
+    if (!keep) { liveMaxH = 1080; mseOff = false; localStrikes = 0; }
     if (!retryFor || !next || retryFor !== next.id) { autoRetries = 0; retryFor = next && next.id; }
     current = next;
     if (!current) return;
@@ -874,7 +882,7 @@ const Live = (() => {
       Diag.log('live.autoretry', { key: `live:${current.id}`, attempt: autoRetries, reason: String(msg).slice(0, 100) });
       status('spin', `The channel didn’t start. Trying again (${autoRetries} of 2)…`);
       const mine = current;
-      setTimeout(() => { if (current === mine && !$('#livePlayer').hidden) tune(true, mine); }, 1500 * autoRetries);
+      retryTimer = setTimeout(() => { if (current === mine && !$('#livePlayer').hidden) tune(true, mine); }, 1500 * autoRetries);
       return;
     }
     // opened from a game card: move on to that game's next channel instead of stopping here
@@ -957,9 +965,9 @@ const Live = (() => {
   video.addEventListener('waiting', () => { status('spin', 'Buffering…'); watchdog(25000); watchBuffering(); });
   video.addEventListener('error', async () => {
     if (!video.getAttribute('src') || !current) return;
-    const id = current.id;
+    const id = current.id, tuneId = generation;
     const r = await api('/live/why?id=' + id).catch(() => null);
-    if (current && current.id === id) giveUp((r && r.reason) || 'Couldn’t play this channel.');
+    if (generation === tuneId && current && current.id === id) giveUp((r && r.reason) || 'Couldn’t play this channel.');
   });
   video.addEventListener('click', () => wake(true));
   video.addEventListener('dblclick', () => fullscreen());

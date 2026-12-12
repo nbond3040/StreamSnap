@@ -3,15 +3,7 @@
 const clients = new Map();
 const LIST_TTL = 10 * 60 * 1000, EPG_TTL = 3 * 60 * 1000;
 
-/** "host:8080" or "http://host/player_api.php?x=1" -> "http://host:8080" */
-function normalizeBase(input) {
-  let u = String(input || '').trim();
-  if (!u) throw new Error('Enter your Xtream server URL.');
-  if (!/^https?:\/\//i.test(u)) u = 'http://' + u;
-  u = u.replace(/\/(player_api|get|xmltv|panel_api)\.php.*$/i, '').replace(/\/+$/, '');
-  try { if (!new URL(u).hostname) throw 0; } catch { throw new Error("That server URL isn't valid."); }
-  return u;
-}
+const { normalizeBase, channels, liveUrl } = require('./channel-list');
 
 /** EPG text is base64 on most panels and plain on a few. */
 function decodeText(s) {
@@ -65,10 +57,7 @@ class Xtream {
   channels() {
     return this.cached('channels', LIST_TTL, async () => {
       const j = await this.api('get_live_streams');
-      return (Array.isArray(j) ? j : Object.values(j || {})).filter((c) => c && c.stream_id != null).map((c, i) => ({
-        id: Number(c.stream_id), num: Number(c.num) || i + 1, name: String(c.name || `Channel ${c.stream_id}`).trim(),
-        logo: typeof c.stream_icon === 'string' && /^https?:\/\//i.test(c.stream_icon) ? c.stream_icon : '', cat: String(c.category_id ?? ''),
-      })).sort((a, b) => a.num - b.num);
+      return channels(j);
     });
   }
 
@@ -83,7 +72,7 @@ class Xtream {
   }
 
   /** A channel's stream: 'ts' (one continuous connection) or 'm3u8' (HLS: a playlist of few-second segments). */
-  liveUrl(id, ext = 'ts') { return `${this.base}/live/${encodeURIComponent(this.user)}/${encodeURIComponent(this.pass)}/${Number(id)}.${ext === 'm3u8' ? 'm3u8' : 'ts'}`; }
+  liveUrl(id, ext = 'ts') { return liveUrl(this, id, ext); }
 }
 
 /** One client per credential set so the caches survive between requests. Takes the settings ({ xtreamUrl, ... }: provider 1) or

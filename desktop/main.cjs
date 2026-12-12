@@ -13,14 +13,14 @@ const SMOKE = process.argv.includes('--smoke-test');
 const ICON = path.join(__dirname, '..', 'public', 'icons', '512.png');
 
 app.setName('StreamSnap');
-app.setDesktopName('streamsnap.desktop');
-app.commandLine.appendSwitch('class', 'streamsnap'); // lets the desktop match the window to the menu entry and icon
+if (process.platform === 'linux') app.setDesktopName('streamsnap.desktop');
+if (process.platform === 'linux') app.commandLine.appendSwitch('class', 'streamsnap'); // lets the desktop match the window to the menu entry and icon
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 // Hardware video decoding on Linux; software decoding of big 1080p/4K files is what makes video lag behind audio.
 // HEVC: decoded on the graphics chip where it can be (most of today's releases are HEVC; otherwise they're re-encoded on the CPU)
 // (Chromium has renamed the Linux decode switch over time: both names are given, an unknown one is ignored.)
-app.commandLine.appendSwitch('enable-features', 'VaapiVideoDecoder,VaapiVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxGL,VaapiIgnoreDriverChecks,PlatformHEVCDecoderSupport');
-app.commandLine.appendSwitch('ignore-gpu-blocklist');
+if (process.platform === 'linux') app.commandLine.appendSwitch('enable-features', 'VaapiVideoDecoder,VaapiVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxGL,VaapiIgnoreDriverChecks,PlatformHEVCDecoderSupport');
+if (process.platform === 'linux') app.commandLine.appendSwitch('ignore-gpu-blocklist');
 // The pages (not the video) drawn on the processor: drawn on the graphics card (an AMD laptop chip), parts of the window flashed white
 // and the window crashed three times in Chromium's graphics-card image decoder. A still page costs the processor next to nothing.
 // Settings > General > Advanced switches it back (uiRaster).

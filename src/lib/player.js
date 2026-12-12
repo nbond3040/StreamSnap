@@ -5,9 +5,12 @@ const net = require('net');
 const path = require('path');
 const { spawn } = require('child_process');
 
-function which(bin) {
-  for (const d of (process.env.PATH || '').split(path.delimiter)) {
-    const p = path.join(d, bin);
+function which(bin, platform = process.platform, search = process.env.PATH || '') {
+  const windows = platform === 'win32';
+  if (windows && !path.extname(bin)) bin += '.exe';
+  for (const d of search.split(windows ? ';' : ':')) {
+    if (!d) continue;
+    const p = path.join(d.replace(/^"|"$/g, ''), bin);
     try { fs.accessSync(p, fs.constants.X_OK); return p; } catch { /* next */ }
   }
   return null;
@@ -30,7 +33,7 @@ function pickPlayer(pref) {
  */
 function launch(player, { url, title, subs = [], start = 0, onProgress }) {
   if (player === 'mpv') {
-    const sock = path.join(os.tmpdir(), `streamsnap-mpv-${process.pid}-${Date.now()}.sock`);
+    const sock = process.platform === 'win32' ? String.raw`\\.\pipe\streamsnap-${process.pid}-${Date.now()}` : path.join(os.tmpdir(), `streamsnap-mpv-${process.pid}-${Date.now()}.sock`);
     const args = ['--force-media-title=' + title, '--input-ipc-server=' + sock, '--save-position-on-quit=no'];
     if (start > 0) args.push('--start=' + Math.floor(start));
     subs.forEach((s) => args.push('--sub-file=' + s));

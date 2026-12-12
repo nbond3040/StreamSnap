@@ -26,7 +26,12 @@ const BROWSERS = ['google-chrome-stable', 'google-chrome', 'chromium', 'chromium
 
 /** Open the UI in a dedicated, chrome-less app window (Chromium --app mode) when one is installed. */
 function openWindow(url) {
-  const bin = !args.includes('--browser') && BROWSERS.map(which).find(Boolean);
+  if (process.platform === 'win32') {
+    spawn('rundll32.exe', ['url.dll,FileProtocolHandler', url], { detached: true, stdio: 'ignore' })
+      .on('error', () => console.error('Open', url)).unref();
+    return null;
+  }
+  const bin = !args.includes('--browser') && BROWSERS.map(name => which(name)).find(Boolean);
   if (!bin) {
     spawn('xdg-open', [url], { stdio: 'ignore', detached: true }).on('error', () => {}).unref();
     return null;
@@ -49,7 +54,7 @@ function runElectron() {
     // No system core dumps (Chromium's own crash dump, a few MB, is still written and read into the diagnostics): a crashed window
     // stayed frozen for a minute or more while the system wrote ~120 MB of it, before StreamSnap could reload it.
     // STREAMSNAP_COREDUMPS=1 keeps them.
-    const cmd = process.env.STREAMSNAP_COREDUMPS ? [electron, []] : ['/bin/sh', ['-c', 'ulimit -c 0 2>/dev/null; exec "$0" "$@"', electron]];
+    const cmd = process.platform !== 'linux' || process.env.STREAMSNAP_COREDUMPS ? [electron, []] : ['/bin/sh', ['-c', 'ulimit -c 0 2>/dev/null; exec "$0" "$@"', electron]];
     // native Wayland when Settings asks for it (it has to be given before Chromium starts)
     // (x11: native Wayland failed to start here, so XWayland, named explicitly so the app doesn't switch itself back)
     const cfg = config.loadConfig(), wl = process.platform === 'linux' && process.env.WAYLAND_DISPLAY && cfg.windowSystem === 'wayland';
@@ -63,7 +68,7 @@ function runElectron() {
     child.stderr.on('data', (d) => { process.stderr.write(d); if (logOut && logged < 20e6) { logged += d.length; logOut.write(d); } });
     child.on('exit', (code, signal) => {
       const early = (code || signal) && Date.now() - started < 8000;
-      if (early && !extra.length) return launch(['--no-sandbox'], x11); // userns/SUID sandbox unavailable
+      if (early && process.platform === 'linux' && !extra.length) return launch(['--no-sandbox'], x11); // userns/SUID sandbox unavailable
       if (early && wl && !x11) { console.error('StreamSnap: native Wayland failed to start; using XWayland'); return launch(extra, true); }
       process.exit(code || 0);
     });
