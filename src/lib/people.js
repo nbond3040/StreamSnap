@@ -3,7 +3,7 @@
 // they're credited on, but it also returns titles that merely have that word in the name. Each hit's own credits are
 // checked so the list is only titles the person is really in, tagged with their role.
 
-const norm = (s) => String(s).toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+const norm = (s) => ((t) => (t.normalize ? t.normalize('NFKD') : t))(String(s).toLowerCase()).replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
 const year = (m) => parseInt(String(m.releaseInfo || m.year || '').slice(0, 4), 10) || 0;
 
 function roleIn(meta, key) {

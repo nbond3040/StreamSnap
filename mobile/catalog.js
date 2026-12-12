@@ -3,6 +3,8 @@ const { normalizeBase, channels, liveUrl } = require('../src/lib/channel-list');
 const { buildBase, parseStream } = require('../src/lib/stream-options');
 const { selectStreams } = require('../src/lib/select');
 const { LANGS } = require('../src/lib/language');
+const people = require('../src/lib/people');
+const tmdb = require('../src/lib/tmdb-core');
 
 const cinema = 'https://v3-cinemeta.strem.io';
 
@@ -42,6 +44,7 @@ function settings(input) {
   const lang = (input.nativeLanguage || 'en').toLowerCase().trim();
   if (!Object.prototype.hasOwnProperty.call(LANGS, lang)) throw Error('Choose a supported language.');
   return { ...main, backup, nativeLanguage: lang, realDebridKey: (input.realDebridKey || '').trim(),
+    tmdbKey: (input.tmdbKey || '').trim(),
     buffer: ['quick', 'balanced', 'stable'].includes(input.buffer) ? input.buffer : 'stable',
     autoplay: input.autoplay !== false, rotate: input.rotate !== false, pip: input.pip !== false,
     multi: input.multi !== false, failover: input.failover !== false,
@@ -201,4 +204,32 @@ async function guide(cfg, id, signal, now = Date.now()) {
   })).filter(row => row.title && row.end > now && row.end > row.start).sort((a, b) => a.start - b.start);
 }
 
-module.exports = { isHttp, browse, liveSource, settings, guide, providerList, qualities };
+// ---- people and franchises: TMDB with a key (full filmography, photos), Cinemeta search otherwise ----
+const poster = m => ({ id: m.id, type: m.type, anime: false, name: String(m.name || ''), subtitle: String(m.year || m.releaseInfo || '').slice(0, 4),
+  logo: m.poster || '', roles: m.roles || [], character: m.character || '' });
+async function person(cfg, name, from, signal) {
+  if (cfg.tmdbKey) {
+    try {
+      const f = await tmdb.filmography(name, cfg.tmdbKey, from);
+      if (f.items.length) return { ...f, items: f.items.map(poster), other: [], source: 'tmdb' };
+    } catch (e) { if (/rejected/.test(e.message)) throw e; }
+  }
+  const deps = {
+    catalog: async (type, { search }) => (await json(cinema + '/catalog/' + type + '/top/search=' + encodeURIComponent(search) + '.json', signal)).metas || [],
+    meta: async (type, id) => (await json(cinema + '/meta/' + type + '/' + encodeURIComponent(id) + '.json', signal)).meta,
+  };
+  const found = await people.find(name, deps);
+  const shape = m => poster({ ...m, poster: m.poster });
+  return { name, photo: '', bio: '', department: '', items: found.items.map(shape), other: found.other.map(shape), source: 'cinemeta' };
+}
+async function cast(cfg, id) {
+  if (!cfg.tmdbKey || !/^tt\d+$/.test(id)) return null;
+  return tmdb.castOf(id, cfg.tmdbKey);
+}
+async function collection(cfg, id) {
+  if (!cfg.tmdbKey || !/^tt\d+$/.test(id)) return null;
+  const c = await tmdb.collectionFor(id, cfg.tmdbKey);
+  return c && { name: c.name, parts: c.parts.map(p => poster(p)) };
+}
+
+module.exports = { isHttp, browse, liveSource, settings, guide, providerList, qualities, person, cast, collection };

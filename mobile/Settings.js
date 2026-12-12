@@ -74,6 +74,8 @@ export default function Settings({ cfg, save, data, edit, diagnostics }) {
         <View style={s.row}><Icon name="film-outline" color={C.mint} /><Text style={s.h}>On demand</Text></View>
         <Text style={s.text}>Browse without a key. Requesting sources sends your Real-Debrid key to Torrentio.</Text>
         <Field label="Real-Debrid API key" secret value={draft.realDebridKey} change={v => change('realDebridKey', v)} />
+        <Field label="TMDB API key (optional)" secret value={draft.tmdbKey} change={v => change('tmdbKey', v)} />
+        <Text style={s.small}>With a free TMDB key: cast photos, everything a person has made, and other films in a franchise.</Text>
         <Button icon="language" text={LANGS[draft.nativeLanguage].name} onPress={() => showLanguage(true)} />
         {toggle('multi', 'Include multi-audio releases')}
         {toggle('autoplay', 'Autoplay next episode')}

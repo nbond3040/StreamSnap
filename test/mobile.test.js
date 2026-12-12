@@ -184,3 +184,20 @@ test('mobile Home: resume what is unfinished, offer the next episode, flag new e
   assert.deepEqual(after.cont.map(c => c.key), ['tt5']);
   assert.equal(after.saved[0].fresh, undefined, 'watched: not new');
 });
+
+test('mobile cast photos and franchises come from TMDB with a key, nothing without', async t => {
+  const { cast, collection } = require('../mobile/catalog');
+  assert.equal(await cast(settings({}), 'tt1'), null);
+  const seen = [];
+  t.mock.method(global, 'fetch', async url => {
+    seen.push(new URL(url).pathname);
+    if (/\/find\//.test(url)) return Response.json({ movie_results: [{ id: 5 }] });
+    if (/\/movie\/5\/credits/.test(url)) return Response.json({ cast: [{ name: 'Jane Doe', character: 'Hero', profile_path: '/j.jpg' }] });
+    if (/\/movie\/5$|\/movie\/5\?/.test(url)) return Response.json({ belongs_to_collection: null });
+    return new Response('{}', { status: 404 });
+  });
+  const cfg = settings({ tmdbKey: 'k'.repeat(32) });
+  assert.deepEqual(await cast(cfg, 'tt42'), [{ name: 'Jane Doe', character: 'Hero', photo: 'https://image.tmdb.org/t/p/w185/j.jpg' }]);
+  assert.equal(await collection(cfg, 'tt42'), null);
+  assert.ok(seen.every(p => p.startsWith('/3/')));
+});

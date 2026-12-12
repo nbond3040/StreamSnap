@@ -119,7 +119,7 @@ function Shell({ initial }) {
           {tab === 'settings' && <Settings {...shared} save={save} diagnostics={diagnostics} />}
         </View>
         <View style={{ flex: item || request ? 1 : 0 }}>
-          {item && <Details {...shared} item={item} close={back} />}
+          {item && <Details key={item.id} {...shared} item={item} close={back} />}
           {request && !sourceSettings && <Sources key={request.episode?.id || request.title.id} {...shared}
             settings={() => showSettings(true)} request={request} close={back} watch={onDemand} />}
           {sourceSettings && <View style={s.page}>

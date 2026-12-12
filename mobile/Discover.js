@@ -1,17 +1,17 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { FlatList, ScrollView, Text, useWindowDimensions, View } from 'react-native';
-import { browse } from './catalog';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { FlatList, Image, ScrollView, Text, useWindowDimensions, View } from 'react-native';
+import { browse, cast, collection, person } from './catalog';
 import Home from './Home';
 import { compact, mediaId, progress, tag } from './model';
-import { Art, Button, C, Choices, Header, Icon, Notice, Search, Tap, elapsed, s, useRequest } from './ui';
+import { Art, Button, C, Choices, Header, Icon, Notice, Search, Tap, elapsed, s, useBack, useRequest } from './ui';
 
-function Posters({ items, open, history, footer, empty }) {
+function Posters({ items, open, history, footer, empty, header }) {
   const { width } = useWindowDimensions();
   const cols = Math.max(2, Math.floor((width - 20) / (width < 550 ? 112 : 148)));
   const watched = useMemo(() => new Map(history.map(v => [v.key, v])), [history]);
   return <FlatList key={cols} numColumns={cols} data={items} contentContainerStyle={{ paddingHorizontal: 10 }}
     keyboardShouldPersistTaps="handled" initialNumToRender={12} windowSize={5} keyboardDismissMode="on-drag"
-    keyExtractor={item => item.key || item.id} ListFooterComponent={footer} ListEmptyComponent={empty}
+    keyExtractor={item => item.key || item.id} ListHeaderComponent={header} ListFooterComponent={footer} ListEmptyComponent={empty}
     renderItem={({ item }) => {
       const record = watched.get(item.key || item.id);
       return <Tap style={{ width: 100 / cols + '%', padding: 5, marginBottom: 9 }} onPress={() => open(item)}>
@@ -97,19 +97,74 @@ export function Library({ data, open, sources, offline, downloads }) {
   </View>;
 }
 
-export function Details({ item, close, sources, edit, data }) {
+const initials = n => n.split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0]).join('').toUpperCase();
+function People({ names, photos, choose }) {
+  const list = photos?.length ? photos : names.map(name => ({ name }));
+  if (!list.length) return null;
+  return <View style={{ gap: 8 }}>
+    <Text style={s.kicker}>CAST</Text>
+    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 12 }}>
+      {list.slice(0, 15).map(p => <Tap key={p.name} label={'More from ' + p.name} onPress={() => choose(p.name)}
+        style={{ width: 78, alignItems: 'center', gap: 4 }}>
+        <View style={{ width: 64, height: 64, borderRadius: 32, overflow: 'hidden', backgroundColor: C.high, alignItems: 'center', justifyContent: 'center' }}>
+          {p.photo ? <Image source={{ uri: p.photo }} style={{ width: 64, height: 64 }} /> :
+            <Text style={[s.h, { color: C.accent }]}>{initials(p.name)}</Text>}
+        </View>
+        <Text style={[s.small, { color: C.ink, textAlign: 'center' }]} numberOfLines={2}>{p.name}</Text>
+        {!!p.character && <Text style={[s.small, { textAlign: 'center', fontSize: 11 }]} numberOfLines={1}>{p.character}</Text>}
+      </Tap>)}
+    </ScrollView>
+  </View>;
+}
+
+export function Person({ cfg, name, from, close, open, data }) {
+  useBack(useCallback(() => { close(); return true; }, [close]));
+  const { data: who, busy, error, retry } = useRequest(signal => person(cfg, name, from, signal), [name, from], true, 30000);
+  return <View style={s.page}>
+    <Header title={name} back={close} />
+    {busy || error ? <Notice busy={busy} text={error || 'Looking through their work…'} retry={error && retry} /> :
+      <Posters items={[...who.items, ...who.other]} open={item => { close(); open(item); }} history={data.history}
+        empty={<Notice title="No credits found" text={cfg.tmdbKey ? '' : 'Add a TMDB key in Settings for full filmographies.'} />}
+        footer={!cfg.tmdbKey && who.items.length ? <Text style={[s.small, { padding: 12 }]}>Showing their best-known work. A TMDB key in Settings lists everything.</Text> : null}
+        header={<View style={{ padding: 6, gap: 8, flexDirection: 'row', alignItems: 'center' }}>
+          {!!who.photo && <Image source={{ uri: who.photo }} style={{ width: 84, height: 120, borderRadius: 12 }} />}
+          <View style={[s.flex, { gap: 4 }]}>
+            {!!who.department && <Text style={s.kicker}>{who.department.toUpperCase()}</Text>}
+            {!!who.bio && <Text style={s.text} numberOfLines={6}>{who.bio}</Text>}
+          </View>
+        </View>} />}
+  </View>;
+}
+
+// Long anime runs come as one season: group them in fifties.
+function groups(episodes, anime) {
+  const seasons = [...new Set(episodes.map(e => e.season))];
+  if (!anime || seasons.length > 1 || episodes.length <= 60) return seasons.map(n => [n, 'Season ' + n, e => e.season === n]);
+  const out = [];
+  for (let i = 0; i < episodes.length; i += 50) {
+    const a = episodes[i].episode, b = episodes[Math.min(episodes.length, i + 50) - 1].episode;
+    out.push(['r' + i, a + '–' + b, e => e.episode >= a && e.episode <= b]);
+  }
+  return out;
+}
+
+export function Details({ cfg, item, close, sources, edit, data, open }) {
+  const { width } = useWindowDimensions();
   const { data: title, busy, error, retry } = useRequest(signal =>
     browse({}, { ...item, kind: 'details' }, signal), [item]);
+  const photos = useRequest(() => cast(cfg, item.id), [item.id, cfg.tmdbKey], !!cfg.tmdbKey);
+  const franchise = useRequest(() => collection(cfg, item.id), [item.id, cfg.tmdbKey], !!cfg.tmdbKey && item.type === 'movie');
+  const [who, showPerson] = useState(null);
   const records = useMemo(() => new Map(data.history.map(r => [r.key, r])), [data.history]);
   const resume = data.history.find(r => r.id === item.id && !r.done);
-  const [season, select] = useState(item.episode?.season || resume?.episode?.season);
   const saved = data.saved.some(v => v.id === item.id);
-  const seasons = [...new Set(title?.episodes.map(e => e.season))];
-  const current = seasons.includes(season) ? season : seasons[0];
   const film = title?.type === 'movie';
   const unplayed = title?.episodes.filter(e => !e.upcoming && !records.get(e.id)?.done).length;
   const episode = title?.episodes.find(e => e.id === resume?.key) ||
     title?.episodes.find(e => !e.upcoming && !records.get(e.id)?.done) || title?.episodes[0];
+  const sets = useMemo(() => groups(title?.episodes || [], item.anime), [title]);
+  const [chosen, select] = useState(null);
+  const current = sets.find(g => g[0] === chosen) || sets.find(g => episode && g[2](episode)) || sets[0];
   function mark(ep) {
     const key = mediaId(title, ep);
     edit(d => ({ ...d, history: records.get(key)?.done ? d.history.filter(r => r.key !== key)
@@ -118,10 +173,13 @@ export function Details({ item, close, sources, edit, data }) {
   function toggle() {
     edit(d => ({ ...d, saved: saved ? d.saved.filter(v => v.id !== item.id) : [compact(title || item), ...d.saved] }));
   }
+  const backdrop = title?.background || item.background;
   return <View style={s.page}>
     <Header title={item.name} back={close} />
-    <FlatList contentContainerStyle={s.box} data={title?.episodes.filter(e => e.season === current) || []}
+    <FlatList contentContainerStyle={s.box} data={title && current ? title.episodes.filter(current[2]) : []}
       keyExtractor={ep => ep.id} ListHeaderComponent={<View style={{ gap: 14 }}>
+        {!!backdrop && <Image source={{ uri: backdrop }} resizeMode="cover"
+          style={{ width: '100%', height: Math.min(240, width * 0.45), borderRadius: 16, backgroundColor: C.panel }} />}
         <View style={s.row}>
           <Art poster uri={item.logo || title?.logo} style={{ width: '33%', maxWidth: 160 }} />
           <View style={[s.flex, { gap: 7 }]}>
@@ -141,9 +199,23 @@ export function Details({ item, close, sources, edit, data }) {
           </View>
           {!!title.genres.length && <Text style={s.name}>{title.genres.join('  ·  ')}</Text>}
           {!!title.description && <Text style={s.text}>{title.description}</Text>}
-          {!!title.credits && <Text style={s.small}>{title.credits}</Text>}
+          {!!title.director?.length && <View style={[s.row, { flexWrap: 'wrap', gap: 6 }]}>
+            <Text style={s.small}>Directed by</Text>
+            {title.director.slice(0, 3).map(n => <Button key={n} text={n} style={{ minHeight: 34, paddingHorizontal: 10 }}
+              onPress={() => showPerson(n)} />)}
+          </View>}
+          <People names={title.cast || []} photos={photos.data} choose={showPerson} />
+          {!!franchise.data?.parts?.length && <View style={{ gap: 8 }}>
+            <Text style={s.kicker}>{franchise.data.name.toUpperCase()}</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 10 }}>
+              {franchise.data.parts.map(p => <Tap key={p.id} style={{ width: 96 }} onPress={() => p.id !== item.id && open(p)}>
+                <Art poster uri={p.logo} style={{ width: '100%', opacity: p.id === item.id ? 0.5 : 1 }} />
+                <Text style={s.small} numberOfLines={2}>{p.name} {p.subtitle && '(' + p.subtitle + ')'}</Text>
+              </Tap>)}
+            </ScrollView>
+          </View>}
           {!film && <Text style={s.kicker}>{unplayed} UNWATCHED</Text>}
-          {!film && <Choices items={seasons.map(n => [n, 'Season ' + n])} value={current} choose={select} />}
+          {!film && sets.length > 1 && <Choices items={sets.map(g => [g[0], g[1]])} value={current?.[0]} choose={select} />}
         </>}
       </View>}
       renderItem={({ item: ep }) => {
@@ -158,6 +230,7 @@ export function Details({ item, close, sources, edit, data }) {
             color={r?.done ? C.mint : C.dim} label={r?.done ? 'Mark unwatched' : 'Mark watched'} onPress={() => mark(ep)} />}
         </View>;
       }} />
+    {who && <Person cfg={cfg} name={who} from={item.id} close={() => showPerson(null)} open={open} data={data} />}
   </View>;
 }
 
