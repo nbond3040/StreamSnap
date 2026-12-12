@@ -95,6 +95,10 @@ class Source {
   push(buf) {
     const now = Date.now();
     if (!this.firstData) this.firstData = now;
+    if (this.heldSince) {   // a quiet copy the session waited for, and it came back: how long it was quiet (the reports tune the wait)
+      diag.log('live.quiet.resumed', { key: this.key, quietS: Math.round((now - this.lastData) / 100) / 10, heldS: Math.round((now - this.heldSince) / 100) / 10 });
+      this.heldSince = 0;
+    }
     this.lastData = now; this.quietWaitLogged = false;
     this.ring.push({ n: this.n++, t: now, buf, epoch: this.epoch }); this.ringBytes += buf.length;
     while (this.ring.length > 2 && (now - this.ring[0].t > RING_MS || this.ringBytes > RING_MAX)) this.ringBytes -= this.ring.shift().buf.length;
@@ -231,7 +235,7 @@ class Session {
     // s; align.avOffset), autoDelay = channel id -> ms, set at a switch so the sound keeps its place against the picture
     this.av = new Map(); this.autoDelay = new Map();
     this.leftFor = new Map();        // channel id -> when playing moved off it because it was in trouble (not "better" back onto it)
-    this.upgraded = false; this.detachedAt = 0; this.closed = false; this.standbyAt = 0;
+    this.upgrades = 0; this.upgradeTried = 0; this.detachedAt = 0; this.closed = false; this.standbyAt = 0;
     this.timer = setInterval(() => this.tick().catch(() => {}), 1000);
   }
   shun(id, why) { if (SHUN_MS[why]) this.bad.set(id, Math.max(this.bad.get(id) || 0, Date.now() + SHUN_MS[why])); }
@@ -261,13 +265,14 @@ class Session {
       lag: a ? a.lag : 0, cushion: this.extra, audioDelay: a ? this.effectiveDelay(a.id) : 0, audioDelayAuto: !!a && !livehistory.hasAudioDelay(a.id) && this.autoDelay.has(a.id) };
   }
 
-  /** Quiet, but the player still has plenty to play (it reports its buffer): a late segment usually turns up, and every switch is
-   *  a jump (six switches in five minutes once, each at 17-18 s of quiet, with 24-27 s still buffered). Held until the player is
-   *  down to 15 s, or 35 s of quiet. */
+  /** Quiet, but the player still has plenty to play (it reports its buffer): one more segment's time, for one that is only late (six
+   *  switches in five minutes once, each at 17-18 s of quiet with 24-27 s still buffered). Not longer, and not below 20 s left: a
+   *  switch is seamless and cheap, and one made with a good cushion left rides out a hiccup on the other copy too. Whether waiting
+   *  pays is logged (live.quiet.resumed / live.quiet.gaveup), to tune it from what the providers actually do. */
   holdQuiet(a, now) {
-    const left = this.playerBuffer();
-    if (!(left != null && left > 15 && now - a.lastData < 35000)) return false;
-    if (!a.quietWaitLogged) { a.quietWaitLogged = true; diag.log('live.quiet.wait', { key: a.key, secs: Math.round((now - a.lastData) / 1000), buffered: Math.round(left) }); }
+    const left = this.playerBuffer(), seg = (a.lastSegDur || a.target || 6) * 1000;
+    if (!(left != null && left > 20 && now - a.lastData < a.silentMs() + seg)) return false;
+    if (!a.heldSince) { a.heldSince = now; diag.log('live.quiet.wait', { key: a.key, secs: Math.round((now - a.lastData) / 1000), buffered: Math.round(left) }); }
     return true;
   }
   /** The player says how much it has buffered (with each status poll): what's left now, counting the time since. */
@@ -459,6 +464,7 @@ class Session {
       // next request reconnects this one (and joins on where it left off)
       if (a.state === 'live') livehistory.watched(a.p, 1000);
       if (a.state === 'live' && now - a.lastData > a.silentMs() && !this.holdQuiet(a, now)) {
+        if (a.heldSince) { diag.log('live.quiet.gaveup', { key: a.key, quietS: Math.round((now - a.lastData) / 1000), heldS: Math.round((now - a.heldSince) / 1000), buffered: Math.round(this.playerBuffer() || 0) }); a.heldSince = 0; }
         const sb = this.standby, fresh = !!(sb && sb.fresh());
         diag.log('live.source.silent', { key: a.key, secs: Math.round((now - a.lastData) / 1000), via: a.via, standby: sb ? (fresh ? 'receiving' : sb.healthy() ? 'quiet too' : sb.state) : null });
         livehistory.incident(a.p, 'silent');
@@ -482,21 +488,27 @@ class Session {
       if (s && (s.state === 'ended' || s.state === 'failed' || (s.state === 'live' && now - s.lastData > s.silentMs() + 10000))) {
         diag.log('live.standby.lost', { key: s.key, state: s.state }); this.shun(s.id, s.state === 'failed' ? (s.placeholder ? 'placeholder' : 'failed') : 'lost'); s.close(); this.standby = null; this.standbyAt = now - 4000;
       }
+      // how long the standby has been receiving steadily (keeping up): a copy left in trouble is only gone back to once it has for a while
+      if (this.standby) { const sb2 = this.standby; if (sb2.fresh() && sb2.lag < 2) sb2.goodSince = sb2.goodSince || now; else sb2.goodSince = 0; }
       // compare the standby with what the viewer gets, in the background (its own pace: it decodes sound)
       if (this.standby && !this.lining) this.checkLineup().catch(() => {});
       if (!this.standby && a.firstData && now - a.firstData > 4000 && now - this.standbyAt > 8000) { this.standbyAt = now; this.startStandby().catch(() => {}); }
-      // once per tune: a clearly better picture on the standby (measured from its own data) that lines up with this one
-      // (never back onto a copy just left because it was in trouble: the player asked to leave a stalling 1080p feed for a 720p
-      // one, and this moved it straight back in the same second, flipping the picture between the two)
-      const sb = this.standby;
-      if (!this.upgraded && sb && sb.healthy() && now - sb.firstData > 20000 && now - this.switchedAt > 60000 && !(now - (this.leftFor.get(sb.id) || 0) < 10 * 60000)) {
-        const qa = chanquality.get(a.id), qs = chanquality.get(this.standby.id);
-        if (qa && qs && chanquality.points(qs) - chanquality.points(qa) >= 15) {
-          this.upgraded = true;
-          const tail = this.pipe.tailBytes(), { buf } = this.standby.epochBytes();
+      // A clearly better picture on the standby (measured from its own data) that lines up with this one: moved to, seamlessly. That
+      // includes going back to a better copy that was left in trouble (a switch to a 720p30 backup used to stick for the whole
+      // tune), but only once it has been receiving steadily for 2 minutes, and at least 3 minutes after it was left: never straight
+      // back (the player asked to leave a stalling 1080p feed for a 720p one once, and was moved straight back the same second).
+      // A minute apart at most, four times a tune.
+      const sb = this.standby, left = this.leftFor.get(sb ? sb.id : -1) || 0;
+      const steady = sb && sb.goodSince ? now - sb.goodSince : 0;
+      if (sb && (this.upgrades || 0) < 4 && now - (this.upgradeTried || 0) > 60000 && now - this.switchedAt > 60000 && sb.healthy()
+        && (left ? now - left > 3 * 60000 && steady > 120000 : steady > 20000)) {
+        const qa = chanquality.get(a.id), qs = chanquality.get(sb.id);
+        if (qa && qs && chanquality.points(qs) - chanquality.points(qa) >= 15 && this.sameAsActive(sb.id) !== false) {
+          this.upgradeTried = now;
+          const tail = this.pipe.tailBytes(), { buf } = sb.epochBytes();
           const j = tail && tail.length > 200_000 ? await align.joinPoint(tail, buf).catch(() => null) : null;
-          diag.log('live.upgrade', { from: `live:${a.id}`, to: `live:${this.standby.id}`, from_q: chanquality.label(qa), to_q: chanquality.label(qs), lines_up: !!j });
-          if (j) this.switchTo('better', true);
+          diag.log('live.upgrade', { from: `live:${a.id}`, to: `live:${sb.id}`, from_q: chanquality.label(qa), to_q: chanquality.label(qs), lines_up: !!j, ...(left ? { back: true, steadyS: Math.round(steady / 1000) } : {}) });
+          if (j && this.standby === sb && this.switchTo('better', true)) { this.upgrades = (this.upgrades || 0) + 1; this.leftFor.delete(sb.id); }
         }
       }
     } finally { this.busy = false; }

@@ -720,9 +720,11 @@ function remoteCard({ title = true } = {}) {
       body.replaceChildren(...[
         r.pairUrl ? h('div', { class: 'rm-pair' }, qrSvg(r.pairUrl),
           h('div', {}, h('b', {}, 'Scan with your phone’s camera'),
-            h('p', { class: 'subtle' }, 'Or open ', h('code', {}, r.urls[0]), ' in the phone’s browser and enter the code:'),
-            h('div', { class: 'rm-pin' }, r.pin.replace(/(\d{3})(\d{3})/, '$1 $2')),
-            h('small', { class: 'subtle' }, 'The code works once and changes every 15 minutes. Add the page to your phone’s home screen to open it like an app.'),
+            // no code required (the default): the address is all a phone on the home network needs
+            r.open ? h('p', { class: 'subtle' }, 'Or open ', h('code', {}, r.urls[0]), ' in the phone’s browser. Any phone on your home network can.')
+              : h('p', { class: 'subtle' }, 'Or open ', h('code', {}, r.urls[0]), ' in the phone’s browser and enter the code:'),
+            !r.open && h('div', { class: 'rm-pin' }, r.pin.replace(/(\d{3})(\d{3})/, '$1 $2')),
+            h('small', { class: 'subtle' }, (r.open ? '' : 'The code works once and changes every 15 minutes. ') + 'Add the page to your phone’s home screen to open it like an app.'),
             r.urls.length > 1 && h('small', { class: 'subtle', style: 'display:block;margin-top:6px' }, 'Other addresses for this computer: ' + r.urls.slice(1).join(', '))))
           : h('p', { class: 'notice warn' }, 'This computer doesn’t seem to be on a home network (no local address found).'),
         devices,

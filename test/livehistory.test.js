@@ -236,22 +236,66 @@ test('RTX Video Super Resolution in trouble: off for the rest of the tune, the s
   assert.deepEqual(started[0].slice(2), [{ n: 3, off: 0 }, { reason: 'silent' }], 'from the same point, with the same note');
 });
 
-test('a quiet copy is not switched away from while the player still has plenty buffered', async (t) => {
+test('a quiet copy gets one more segment while the player has more than 20 s buffered; then the switch', async (t) => {
   const clock = withClock(t);
   const ss = session(t, [P2 + 7]);
   const a = ss.active = fakeSource(1), b = ss.standby = fakeSource(P2 + 7);
   for (const s of [a, b]) { s.via = 'hls'; s.target = 11; s.lastSegDur = 11; }
   ss.pipe = { src: a, finishing: false, lastSentAt: Date.now(), tailBytes: () => null, finish() {}, kill() {} };
-  ss.noteBuffer(27); b.lastData = Date.now() - 3000;
+  ss.noteBuffer(30); b.lastData = Date.now() - 3000;
   a.lastData = Date.now() - 18000;
   await ss.tick();
-  assert.equal(ss.active, a, '27 s buffered: wait for the late segment');
-  clock.advance(10000); b.lastData = Date.now() - 2000;   // nothing came; the player is now down to ~17 s
+  assert.equal(ss.active, a, '30 s buffered at 18 s of quiet: one more segment\'s time');
+  assert.ok(a.heldSince);
+  clock.advance(5000); b.lastData = Date.now() - 2000;
   await ss.tick();
-  assert.equal(ss.active, a);
-  clock.advance(3000); b.lastData = Date.now() - 2000;    // ~14 s left: switch now
+  assert.equal(ss.active, a, '23 s quiet, ~25 s left: still waiting');
+  clock.advance(6000); b.lastData = Date.now() - 2000;   // 29 s quiet: past one more segment (17 + 11)
   await ss.tick();
   assert.equal(ss.active, b); assert.equal(ss.switchNote.reason, 'silent');
+  // with 19 s left there's no waiting at all
+  const ss2 = session(t, [P2 + 7]);
+  const a2 = ss2.active = fakeSource(1), b2 = ss2.standby = fakeSource(P2 + 7);
+  for (const s of [a2, b2]) { s.via = 'hls'; s.target = 11; s.lastSegDur = 11; }
+  ss2.pipe = { src: a2, finishing: false, lastSentAt: Date.now(), tailBytes: () => null, finish() {}, kill() {} };
+  ss2.noteBuffer(19); b2.lastData = Date.now() - 2000; a2.lastData = Date.now() - 18000;
+  await ss2.tick();
+  assert.equal(ss2.active, b2);
+});
+
+test('a held copy that comes back is logged as such, and playing carries on there', async (t) => {
+  const clock = withClock(t);
+  const ss = session(t, [P2 + 7]);
+  const a = ss.active = fakeSource(1), b = ss.standby = fakeSource(P2 + 7);
+  for (const s of [a, b]) { s.via = 'hls'; s.target = 11; s.lastSegDur = 11; }
+  ss.pipe = { src: a, finishing: false, lastSentAt: Date.now(), tailBytes: () => null, finish() {}, kill() {} };
+  ss.noteBuffer(30); b.lastData = Date.now(); a.lastData = Date.now() - 18000;
+  await ss.tick();
+  assert.ok(a.heldSince);
+  clock.advance(4000); a.push(Buffer.alloc(188));   // the late segment arrives
+  assert.equal(a.heldSince, 0);
+  await ss.tick();
+  assert.equal(ss.active, a);
+});
+
+test('back to the better copy once it has been receiving steadily for a while (never straight back)', async (t) => {
+  const clock = withClock(t);
+  const chanquality = require('../src/lib/chanquality');
+  const ss = session(t, [P2 + 7]);
+  const lo = ss.active = fakeSource(P2 + 7), hi = ss.standby = fakeSource(1);
+  for (const s of [lo, hi]) { s.via = 'hls'; s.target = 11; s.lastSegDur = 11; }
+  hi.role = 'standby';
+  ss.pipe = { src: lo, finishing: false, lastSentAt: Date.now(), tailBytes: () => Buffer.alloc(300_000), finish() {}, kill() {} };
+  t.mock.method(chanquality, 'get', (id) => (id === 1 ? { height: 1080, fps: 60, kbps: 9800 } : { height: 720, fps: 30, kbps: 3100 }));
+  t.mock.method(align, 'joinPoint', async () => ({ pos: 0, overlap: 2, score: 1, aheadBy: 5 }));
+  t.mock.method(align, 'lineup', async () => null);
+  ss.leftFor.set(1, Date.now()); ss.switchedAt = Date.now();   // just left the 1080p60 copy in trouble
+  const step = async (ms) => { clock.advance(ms); lo.lastData = hi.lastData = Date.now(); await ss.tick(); };
+  for (let i = 0; i < 10; i++) await step(15000);              // 2.5 min: steady, but too soon after leaving it
+  assert.equal(ss.active, lo);
+  for (let i = 0; i < 4; i++) await step(15000);               // past 3 min, steady for 2+
+  assert.equal(ss.active, hi, 'back on the better copy');
+  assert.equal(ss.switchNote.reason, 'better');
 });
 
 test('the audio delay is kept per channel', () => {

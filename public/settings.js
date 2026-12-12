@@ -254,6 +254,9 @@ async function settings(sectionId, focusId) {
       render: () => text('downloadDir', 'Downloads & recordings folder', '~/Videos/StreamSnap') },
     // Phone remote
     { id: 'remote', sec: 'remote', group: '', label: 'Phone remote', bare: true, keys: 'phone remote control qr pair mobile', render: () => remoteCard({ title: false }) },
+    { id: 'remotePairing', sec: 'remote', group: 'Pairing', label: 'Require a pairing code', keys: 'pin code pairing security phone remote password lock',
+      hint: 'Off: any phone on your home network that opens the remote can control StreamSnap. On: a phone needs the QR code or the 6-digit code shown here, once.',
+      render: () => { const b = toggle('remotePairing', 'Require a pairing code', { on: (v) => v === 'code', to: (x) => (x ? 'code' : 'open') }); b.addEventListener('click', () => setTimeout(render, 300)); return b; } },
     // Help
     { id: 'diagReport', sec: 'help', group: 'Diagnostics', label: 'Diagnostics report', bare: true, keys: 'report log diagnostics stalls buffering problem bug crash', render: diagnostics },
     { id: 'diagnostics', sec: 'help', adv: true, short: 'keep a diagnostics log', label: 'Keep a diagnostics log', hint: 'Records stalls, how fast your provider delivers, and what the app was doing at the time. No web addresses, keys or passwords.', keys: 'log diagnostics privacy',

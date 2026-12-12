@@ -1,6 +1,7 @@
 'use strict';
 // Phone remote. A second, small web server on the home network (off unless switched on in Settings) serves a remote-control page for
-// a phone: what's playing with its controls, and browsing to start something on the PC. Pairing: scan the QR code Settings shows
+// a phone: what's playing with its controls, and browsing to start something on the PC. Pairing: by default any phone on the home network that opens it
+// is let in (Settings > Phone remote > Require a pairing code turns that off); otherwise scan the QR code Settings shows
 // (or type the 6-digit code); the phone then holds a long random token as a cookie, and the server keeps only its hash.
 //
 // What the phone can do is deliberately narrow:
@@ -55,6 +56,9 @@ function pair(req, res) {
   diag.log('remote.paired', { name: deviceName(req.headers['user-agent']) });
   res.setHeader('set-cookie', `ssr=${token}; Path=/; Max-Age=${400 * 86400}; HttpOnly; SameSite=Strict`);
 }
+
+/** Pairing without a code (Settings > Phone remote > Require a pairing code, off by default). */
+const openPairing = () => config.loadConfig().remotePairing !== 'code';
 
 // ---- the local network only ----
 function isLocal(ip) {
@@ -139,7 +143,11 @@ async function handle(req, res) {
     if (String(pin || '') === st.pin) { pair(req, res); return json(res, 200, { ok: true }); }
     return json(res, 403, { error: 'That code isn’t right. Check Settings → Phone remote on the PC.' });
   }
-  if (u.pathname === '/' || u.pathname === '/index.html') return page(dev ? 'index.html' : 'pair.html');
+  // No code needed (Settings > Phone remote, the default): a phone on the home network that opens the remote is let in at once
+  if (u.pathname === '/' || u.pathname === '/index.html') {
+    if (!dev && openPairing()) { pair(req, res); return page('index.html'); }
+    return page(dev ? 'index.html' : 'pair.html');
+  }
 
   if (!dev) return json(res, 401, { error: 'This phone isn’t paired. Scan the QR code in Settings → Phone remote on the PC.' });
   if (Date.now() - (dev.seen || 0) > 60000) { const list = devices(); const d = list.find((x) => x.id === dev.id); if (d) { d.seen = Date.now(); saveDevices(list); } }
@@ -187,7 +195,7 @@ function stop() { if (st.server) { st.server.close(); st.server.closeAllConnecti
 function info() {
   if (st.server) freshCodes();
   const urls = st.server ? addresses().map((a) => `http://${a}:${st.port}`) : [];
-  return { enabled: !!st.server, port: st.port, urls, pairUrl: urls[0] ? `${urls[0]}/pair?k=${st.pairKey}` : '', pin: st.server ? st.pin : '',
+  return { enabled: !!st.server, port: st.port, urls, open: openPairing(), pairUrl: urls[0] ? (openPairing() ? urls[0] : `${urls[0]}/pair?k=${st.pairKey}`) : '', pin: st.server ? st.pin : '',
     expiresAt: st.pairAt + PAIR_MS, appConnected: st.app.size > 0,
     devices: devices().map((d) => ({ id: d.id, name: d.name, added: d.added, seen: d.seen })) };
 }

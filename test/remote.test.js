@@ -29,7 +29,8 @@ test('phone remote end to end: pairing by code (and only by code), commands reac
   // a stand-in for the app's own server: the remote proxies a few read-only requests to it
   const main = http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ path: req.url })); });
   await new Promise((r) => main.listen(0, '127.0.0.1', r));
-  process.env.STREAMSNAP_HOME && fs.writeFileSync(path.join(process.env.STREAMSNAP_HOME, 'config.json'), JSON.stringify({ remotePort: 7960 }));
+  // (with a code required: Settings > Phone remote > Require a pairing code)
+  process.env.STREAMSNAP_HOME && fs.writeFileSync(path.join(process.env.STREAMSNAP_HOME, 'config.json'), JSON.stringify({ remotePort: 7960, remotePairing: 'code' }));
   const port = await remote.start(() => main.address().port);
   t.after(() => { remote.stop(); main.close(); });
   const base = `http://127.0.0.1:${port}`;
@@ -84,4 +85,22 @@ test('phone remote end to end: pairing by code (and only by code), commands reac
   // forgetting the phone ends its access
   remote.forget(remote.info().devices[0].id);
   assert.equal((await fetch(base + '/r/state', { headers: H })).status, 401);
+});
+
+test('phone remote with no code required (the default): opening it on the home network lets the phone in, and it stays in', async (t) => {
+  const http = require('http');
+  const main = http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ path: req.url })); });
+  await new Promise((r) => main.listen(0, '127.0.0.1', r));
+  fs.writeFileSync(path.join(process.env.STREAMSNAP_HOME, 'config.json'), JSON.stringify({ remotePort: 7961 }));
+  const port = await remote.start(() => main.address().port);
+  t.after(() => { remote.stop(); main.close(); });
+  const base = `http://127.0.0.1:${port}`;
+  assert.equal(remote.info().open, true);
+  assert.equal(remote.info().pairUrl, remote.info().urls[0] || '', 'the QR code is just the address');
+  const first = await fetch(base + '/', { headers: { 'user-agent': 'Mozilla/5.0 (Linux; Android 15) Chrome/131 Mobile' } });
+  assert.doesNotMatch(await first.text(), /Pair this phone/, 'straight to the remote');
+  const cookie = first.headers.get('set-cookie').split(';')[0];
+  assert.match(cookie, /^ssr=[\w-]{40,}$/);
+  assert.equal((await fetch(base + '/r/state', { headers: { cookie } })).status, 200);
+  assert.equal((await fetch(base + '/r/state')).status, 401, 'requests still need the phone\'s token (it gets one by opening the page)');
 });

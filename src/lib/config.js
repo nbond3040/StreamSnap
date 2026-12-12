@@ -46,6 +46,7 @@ const DEFAULTS = {
   autoplayNext: true,          // start the next episode automatically when one ends
   remoteEnabled: false,        // the phone remote's server on the home network (Settings > Phone remote)
   remotePort: 7879,
+  remotePairing: 'open',       // phone remote: open (any phone on the home network that opens it is let in) | code (QR code or 6-digit code)
   liveFormat: 'auto',          // auto (HLS segments when the provider offers them, else the continuous .ts stream) | ts
   liveDelay: 'balanced',       // low (4 s behind live) | balanced (8 s) | stable (20 s)
   liveFps: 'auto',             // auto (60 fps channels at 30 once this computer is seen dropping frames) | 30 | original
