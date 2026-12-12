@@ -2,7 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { browse, settings, liveSource } = require('../mobile/catalog');
-const { monitor, retryDelay } = require('../mobile/recovery');
+const { monitor, retryDelay, buffering, fallback } = require('../mobile/recovery');
 
 test('native Live TV uses the provider directly and preserves special characters', async t => {
   const cfg = settings({ base: 'tv.example:8443/player_api.php', user: 'viewer', pass: 'a/b+c' });
@@ -40,6 +40,28 @@ test('mobile playback tolerates segment bursts, detects a freeze and bounds retr
   assert.equal(check(36029000, 36000), 'stable');
   assert.equal(check(36030000, 36000), 'retry');
   assert.deepEqual([0, 1, 2, 3, 4].map(retryDelay), [1500, 3000, 6000, 12000, null]);
+});
+
+test('mobile live detects a starved feed in seconds, not after the 30-second watchdog', () => {
+  const quick = buffering('quick', 0);
+  assert.equal(quick(1000, true, false), null);
+  assert.equal(quick(20000, true, false), 'Feed did not start');
+  const check = buffering('stable', 0);
+  assert.equal(check(2000, false, true), null);
+  assert.equal(check(3000, true, false), null);
+  assert.equal(check(16000, true, false), null);
+  assert.equal(check(16500, false, true), null, 'recovering resets the clock');
+  assert.equal(check(17000, true, false), null);
+  assert.equal(check(31000, true, false), 'Buffering for 14 seconds');
+});
+
+test('mobile on-demand moves to the next source when one will not start, and resumes one that played', () => {
+  const rows = [{ id: 1 }, { id: 2 }, { id: 3 }];
+  assert.deepEqual(fallback(rows, rows[0], { tried: 0 }), { action: 'next', row: rows[1] });
+  assert.deepEqual(fallback(rows, rows[0], { tried: 0, played: true }), { action: 'resume' });
+  assert.deepEqual(fallback(rows, rows[0], { tried: 0, played: true, resumed: true }), { action: 'next', row: rows[1] });
+  assert.deepEqual(fallback(rows, rows[2], { tried: 0 }), { action: 'stop' });
+  assert.deepEqual(fallback(rows, rows[1], { tried: 3 }), { action: 'stop' });
 });
 
 test('phone programme guide removes expired listings and decodes UTF-8 titles', async t => {

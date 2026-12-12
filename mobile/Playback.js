@@ -1,13 +1,15 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { AppState, FlatList, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AppState, FlatList, PanResponder, Platform, ScrollView, StatusBar, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import * as NavigationBar from 'expo-navigation-bar';
+import * as ScreenOrientation from 'expo-screen-orientation';
 import { VideoView, useVideoPlayer } from 'expo-video';
 import { tagMatches } from '../src/lib/language';
 import { observe } from '../src/lib/feed-score.native';
 import { guide, liveSource } from './catalog';
 import { account, ChannelRow, Guide } from './Live';
 import { bufferOptions, liveRoute, tag } from './model';
-import { monitor, retryDelay } from './recovery';
-import { Button, C, Header, Notice, Search, Sheet, Tap, clock, elapsed, s } from './ui';
+import { buffering, fallback, monitor, retryDelay } from './recovery';
+import { Button, C, Header, Icon, Notice, Search, Sheet, Tap, clock, elapsed, s, useBack } from './ui';
 
 function useProgramme(cfg, channel) {
   const [programme, set] = useState(null);
@@ -64,44 +66,209 @@ function Tracks({ player, close }) {
     </ScrollView>
   </Sheet>;
 }
-function Seek({ player, time, duration }) {
+const RATES = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+const JUMP = 10;
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const android = Platform.OS === 'android';
+
+// Full-screen video hides the status and navigation bars. A swipe from the
+// edge brings them back briefly, which is the Android immersive convention.
+function useImmersive(on) {
+  useEffect(() => {
+    StatusBar.setHidden(on, 'fade');
+    if (android) NavigationBar.setVisibilityAsync(on ? 'hidden' : 'visible').catch(() => {});
+  }, [on]);
+  useEffect(() => () => {
+    StatusBar.setHidden(false, 'fade');
+    if (android) NavigationBar.setVisibilityAsync('visible').catch(() => {});
+  }, []);
+}
+function useOrientation(landscape) {
+  useEffect(() => {
+    const lock = ScreenOrientation.OrientationLock;
+    (landscape ? ScreenOrientation.lockAsync(lock.LANDSCAPE) : ScreenOrientation.unlockAsync()).catch(() => {});
+  }, [landscape]);
+  useEffect(() => () => { ScreenOrientation.unlockAsync().catch(() => {}); }, []);
+}
+
+// Position updates come from the player as events while something on screen
+// shows them, instead of re-rendering the whole player once a second.
+function useClock(player, on) {
+  const read = () => {
+    try { return { time: player.currentTime, buffered: player.bufferedPosition, offset: player.currentOffsetFromLive }; }
+    catch { return {}; }
+  };
+  const [now, set] = useState(read);
+  useEffect(() => {
+    if (!on) return;
+    set(read());
+    try { player.timeUpdateEventInterval = 0.25; } catch {}
+    const sub = player.addListener('timeUpdate', e =>
+      set({ time: e.currentTime, buffered: e.bufferedPosition, offset: e.currentOffsetFromLive }));
+    return () => { sub.remove(); try { player.timeUpdateEventInterval = 0; } catch {} };
+  }, [player, on]);
+  return now;
+}
+
+function Seek({ time, buffered, duration, seek, hold }) {
   const [width, measure] = useState(0);
-  function seek(value) { if (duration) player.currentTime = Math.min(duration, Math.max(0, value)); }
+  const [drag, setDrag] = useState(null);
+  const ref = useRef({});
+  ref.current = { ...ref.current, width, duration, seek, hold };
+  useEffect(() => () => clearTimeout(ref.current.timer), []);
+  const pan = useMemo(() => {
+    const at = x => { const r = ref.current; return r.width ? clamp(r.duration * x / r.width, 0, r.duration) : 0; };
+    const end = commit => {
+      const r = ref.current;
+      if (r.value === undefined) return;
+      if (commit) r.seek(r.value);
+      r.hold(false);
+      r.value = undefined;
+      // Keep the thumb where it was dropped until the player reports the new position.
+      clearTimeout(r.timer);
+      r.timer = setTimeout(() => setDrag(null), commit ? 700 : 0);
+    };
+    return PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponder: () => true,
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderGrant: e => {
+        const r = ref.current;
+        clearTimeout(r.timer);
+        r.x = e.nativeEvent.locationX;
+        r.value = at(r.x);
+        r.hold(true);
+        setDrag(r.value);
+      },
+      onPanResponderMove: (e, g) => { const r = ref.current; r.value = at(r.x + g.dx); setDrag(r.value); },
+      onPanResponderRelease: () => end(true),
+      onPanResponderTerminate: () => end(false),
+    });
+  }, []);
+  const shown = drag ?? time ?? 0;
+  const fraction = duration ? clamp(shown / duration, 0, 1) : 0;
+  const bubble = clamp(width * fraction - 38, 0, Math.max(0, width - 76));
   return <View style={s.row}>
-    <Text style={s.small}>{elapsed(time)}</Text>
-    <Pressable style={{ flex: 1, height: 44, justifyContent: 'center' }}
-      accessibilityRole="adjustable" accessibilityLabel="Playback position"
+    <Text style={[s.small, { minWidth: 46, color: C.ink }]}>{elapsed(shown)}</Text>
+    <View style={{ flex: 1, height: 44, justifyContent: 'center' }} onLayout={e => measure(e.nativeEvent.layout.width)}
+      accessible accessibilityRole="adjustable" accessibilityLabel="Playback position"
+      accessibilityValue={{ text: elapsed(shown) + ' of ' + elapsed(duration) }}
       accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
-      onAccessibilityAction={e => seek(time + (e.nativeEvent.actionName === 'increment' ? 15 : -15))}
-      onLayout={e => measure(e.nativeEvent.layout.width)}
-      onPress={e => width && seek(duration * e.nativeEvent.locationX / width)}>
-      <View pointerEvents="none" style={{ height: 5, borderRadius: 5, backgroundColor: '#ffffff55' }}>
-        <View style={{ width: Math.min(100, 100 * time / (duration || 1)) + '%', height: 5, backgroundColor: C.accent }} />
+      onAccessibilityAction={e => seek(shown + (e.nativeEvent.actionName === 'increment' ? 15 : -15))}
+      {...pan.panHandlers}>
+      <View pointerEvents="none" style={{ height: drag === null ? 4 : 7, borderRadius: 4, backgroundColor: '#ffffff33', overflow: 'hidden' }}>
+        <View style={{ position: 'absolute', left: 0, top: 0, bottom: 0, backgroundColor: '#ffffff55',
+          width: (duration ? clamp(buffered / duration, 0, 1) * 100 : 0) + '%' }} />
+        <View style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: fraction * 100 + '%', backgroundColor: C.accent }} />
       </View>
-    </Pressable>
-    <Text style={s.small}>{elapsed(duration)}</Text>
+      <View pointerEvents="none" style={{ position: 'absolute', left: width * fraction - (drag === null ? 7 : 10),
+        width: drag === null ? 14 : 20, height: drag === null ? 14 : 20, borderRadius: 10, backgroundColor: C.accent }} />
+      {drag !== null && <View pointerEvents="none" style={{ position: 'absolute', bottom: 42, left: bubble, width: 76,
+        paddingVertical: 5, borderRadius: 10, backgroundColor: '#000c', alignItems: 'center' }}>
+        <Text style={[s.name, { fontVariant: ['tabular-nums'] }]}>{elapsed(drag)}</Text>
+      </View>}
+    </View>
+    <Text style={[s.small, { minWidth: 46, textAlign: 'right' }]}>{elapsed(duration)}</Text>
   </View>;
 }
 
-function Native({ cfg, session, channel, ts, position, callbacks, paused, fit, setFit }) {
+// One touch surface over the video: tap shows or hides the controls,
+// double-tap on either side jumps (further taps keep adding), a sideways drag
+// scrubs, and a pinch switches between fitting and filling the screen.
+function Surface({ handlers }) {
+  const h = useRef(handlers);
+  h.current = handlers;
+  const g = useRef({ last: 0, side: 0, combo: false }).current;
+  useEffect(() => () => clearTimeout(g.timer), []);
+  const pan = useMemo(() => {
+    function tap(x) {
+      const now = Date.now(), w = h.current.width || 1;
+      const side = x < w * 0.38 ? -1 : x > w * 0.62 ? 1 : 0;
+      const jump = side !== 0 && h.current.jump;
+      const repeat = jump && side === g.side && now - g.last < (g.combo ? 700 : 280);
+      clearTimeout(g.timer);
+      g.last = now;
+      g.side = side;
+      if (repeat) { g.combo = true; h.current.jump(side); return; }
+      g.combo = false;
+      if (!jump) return h.current.tap();
+      g.timer = setTimeout(() => h.current.tap(), 280);
+    }
+    return PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponder: () => true,
+      onPanResponderGrant: e => { g.mode = null; g.x = e.nativeEvent.locationX; },
+      onPanResponderMove: (e, st) => {
+        const t = e.nativeEvent.touches;
+        if (t.length >= 2 && h.current.pinch) {
+          const d = Math.hypot(t[0].pageX - t[1].pageX, t[0].pageY - t[1].pageY);
+          if (g.mode === 'scrub') h.current.scrubEnd(false);
+          if (g.mode !== 'pinch') { g.mode = 'pinch'; g.distance = d; g.scale = 1; }
+          g.scale = d / (g.distance || 1);
+          return;
+        }
+        if (g.mode === null && h.current.scrub && Math.abs(st.dx) > 22 && Math.abs(st.dx) > 2 * Math.abs(st.dy)) {
+          g.mode = 'scrub';
+          h.current.scrubStart();
+        }
+        if (g.mode === 'scrub') h.current.scrub(st.dx);
+      },
+      onPanResponderRelease: (e, st) => {
+        if (g.mode === 'scrub') return h.current.scrubEnd(true);
+        if (g.mode === 'pinch') {
+          if (g.scale > 1.15) h.current.pinch('cover');
+          else if (g.scale < 0.87) h.current.pinch('contain');
+          return;
+        }
+        if (Math.abs(st.dx) < 12 && Math.abs(st.dy) < 12) tap(g.x);
+      },
+      onPanResponderTerminate: () => { if (g.mode === 'scrub') h.current.scrubEnd(false); },
+    });
+  }, []);
+  return <View style={StyleSheet.absoluteFill} {...pan.panHandlers} />;
+}
+
+function Speed({ rate, choose, close }) {
+  return <Sheet title="Playback speed" close={close}>
+    <ScrollView contentContainerStyle={[s.box, { flexDirection: 'row', flexWrap: 'wrap' }]}>
+      {RATES.map(r => <Button key={r} text={r === 1 ? 'Normal' : r + '×'} primary={r === rate}
+        style={{ minWidth: 92 }} onPress={() => { choose(r); close(); }} />)}
+    </ScrollView>
+  </Sheet>;
+}
+
+function Native({ cfg, session, channel, ts, position, callbacks, paused, fit, setFit, portrait, landscape, rotate,
+  rate, pip, note }) {
   const live = !!channel;
   const [sheet, open] = useState(null);
   const [show, controls] = useState(true);
+  const [locked, lock] = useState(false);
   const [stopped, stop] = useState(paused.current);
   const [info, set] = useState({});
   const [touch, reset] = useState(0);
-  const { width, height } = useWindowDimensions();
-  const portrait = live && height > width * 1.2 && height >= 540 && fit === 'contain';
+  const [held, hold] = useState(false);
+  const [scrub, setScrub] = useState(null);
+  const [jump, setJump] = useState(null);
+  const [inPip, setPip] = useState(false);
+  const [speed, setSpeed] = useState(rate.current);
+  const { width } = useWindowDimensions();
+  const view = useRef(null);
   const programme = useProgramme(cfg, channel);
   const source = live ? liveSource(account(cfg, channel), channel.stream, ts) : session.row.source;
   const player = useVideoPlayer(source, p => {
     if (live) p.bufferOptions = bufferOptions(cfg.buffer);
+    else p.playbackRate = rate.current;
     p.keepScreenOnWhilePlaying = true;
     if (!paused.current) p.play();
   });
+  const clockOn = (show && !locked && !inPip) || scrub !== null;
+  const now = useClock(player, clockOn);
   const check = useRef(monitor(Date.now()));
+  const starved = useRef(buffering(live ? cfg.buffer : 'ondemand', Date.now(), live ? 20000 : 45000));
+  const edge = useRef(null);
   useEffect(() => {
-    let ended = false, ready = false, lastSave = Date.now(), stable = false;
+    let ended = false, ready = false, lastSave = Date.now(), stable = false, dead = false, played = false, last = null;
+    const fail = reason => { if (!dead) { dead = true; callbacks.current.fail(reason); } };
     function init() {
       if (ready || player.status !== 'readyToPlay') return;
       ready = true;
@@ -116,33 +283,43 @@ function Native({ cfg, session, channel, ts, position, callbacks, paused, fit, s
       }
     }
     const status = player.addListener('statusChange', e => {
-      if (e.status === 'error') callbacks.current.fail('Player error');
+      if (e.status === 'error') fail('Player error');
       else init();
     });
     const end = player.addListener('playToEnd', () => {
-      if (live) return callbacks.current.fail('Live feed ended');
+      if (live) return fail('Live feed ended');
       ended = true;
       callbacks.current.ended();
     });
     function tick() {
-      if (ended) return;
-      if (player.status === 'error') return callbacks.current.fail('Player error');
+      if (ended || dead) return;
+      if (player.status === 'error') return fail('Player error');
       init();
       const time = player.currentTime, duration = player.duration;
       const height = player.videoTrack?.size?.height;
-      const now = Date.now();
+      const t = Date.now();
       const loading = player.status === 'loading';
-      // A live clock changes every tick, but the controls don't display it.
-      // Avoid rebuilding the portrait channel list once a second.
-      set(old => live && old.height === height && old.loading === loading ? old :
-        { time: Number.isFinite(time) ? time : 0, duration: Number.isFinite(duration) ? duration : 0, height, loading });
-      if (!live && ready && Number.isFinite(time) && time > 0) {
-        position.current = { time, duration };
-        if (now - lastSave >= 15000) { callbacks.current.save(); lastSave = now; }
+      const advancing = Number.isFinite(time) && last !== null && Math.abs(time - last) >= 0.1;
+      if (Number.isFinite(time)) last = time;
+      const d = Number.isFinite(duration) ? duration : 0;
+      const nearEnd = !live && d > 0 && d - time < 90;
+      set(old => old.height === height && old.loading === loading && old.duration === d && old.nearEnd === nearEnd ? old :
+        { height, loading, duration: d, nearEnd });
+      if (live && Number.isFinite(player.currentOffsetFromLive) && advancing) {
+        // The smallest distance from live this feed reaches is its normal edge.
+        edge.current = Math.min(edge.current ?? Infinity, player.currentOffsetFromLive);
       }
-      if (live && !paused.current) {
-        const result = check.current(now, time);
-        if (result === 'retry') callbacks.current.fail('No progress for 30 seconds');
+      if (paused.current) return;
+      const starve = starved.current(t, loading, advancing);
+      if (starve) return fail(starve);
+      if (!live && ready && Number.isFinite(time) && time > 0) {
+        position.current = { time, duration: d };
+        if (!played && advancing) { played = true; callbacks.current.playing(); }
+        if (t - lastSave >= 15000) { callbacks.current.save(); lastSave = t; }
+      }
+      if (live) {
+        const result = check.current(t, time);
+        if (result === 'retry') fail('No progress for 30 seconds');
         if (!stable && result === 'stable') {
           stable = true;
           observe(channel.id, { height });
@@ -155,57 +332,139 @@ function Native({ cfg, session, channel, ts, position, callbacks, paused, fit, s
     return () => { clearInterval(timer); status.remove(); end.remove(); };
   }, [player]);
   useEffect(() => {
-    if (!show || sheet || stopped) return;
-    const timer = setTimeout(() => controls(false), 5500);
+    if (!show || sheet || stopped || held || scrub !== null) return;
+    const timer = setTimeout(() => controls(false), locked ? 2500 : 4500);
     return () => clearTimeout(timer);
-  }, [show, sheet, stopped, touch]);
+  }, [show, sheet, stopped, touch, held, scrub, locked]);
+  useEffect(() => {
+    if (!jump) return;
+    const timer = setTimeout(() => setJump(null), 750);
+    return () => clearTimeout(timer);
+  }, [jump]);
+  useBack(() => {
+    if (!locked) return false;
+    controls(true); reset(n => n + 1);
+    return true;
+  });
   function toggle() {
     paused.current = !paused.current;
     stop(paused.current);
     check.current = monitor(Date.now());
+    starved.current = buffering(live ? cfg.buffer : 'ondemand', Date.now(), live ? 20000 : 45000);
     if (paused.current) { player.pause(); callbacks.current.save(); }
     else player.play();
   }
   const actions = callbacks.current;
-  const button = (icon, label, onPress) => <Button plain icon={icon} label={label} onPress={onPress} />;
+  const duration = info.duration || 0;
+  const offset = live && Number.isFinite(now.offset) ? now.offset : null;
+  const behind = offset !== null && edge.current !== null ? Math.max(0, offset - edge.current) : 0;
+  function goLive() {
+    if (behind > 2) player.seekBy(behind);
+    else actions.restart();
+  }
+  function seekTo(target) {
+    if (live) return;
+    player.currentTime = clamp(target, 0, Math.max(0, duration - 1));
+  }
+  // Live feeds can only move inside the window the provider keeps.
+  const canJump = !locked && (!live || offset !== null);
+  const gestures = {
+    width,
+    tap: () => { if (!inPip) { controls(v => !v); reset(n => n + 1); } },
+    jump: canJump ? side => {
+      if (live && side > 0 && behind <= JUMP) { goLive(); return; }
+      player.seekBy(side * JUMP);
+      setJump(j => ({ side, total: (j?.side === side ? j.total : 0) + JUMP }));
+    } : null,
+    scrub: !live && !locked && duration ? dx => {
+      const span = clamp(duration * 0.25, 60, 300);
+      setScrub(v => v && { ...v, to: clamp(v.from + dx / (width || 1) * span, 0, duration) });
+    } : null,
+    scrubStart: () => setScrub({ from: player.currentTime, to: player.currentTime }),
+    scrubEnd: commit => setScrub(v => { if (commit && v) seekTo(v.to); return null; }),
+    pinch: locked ? null : mode => setFit(mode),
+  };
+  function pictureInPicture() {
+    controls(false);
+    view.current?.startPictureInPicture?.().catch?.(() => note('Picture-in-picture is not available on this device'));
+  }
+  function chooseRate(r) { rate.current = r; player.playbackRate = r; setSpeed(r); }
+  const button = (icon, label, onPress, extra) => <Button plain icon={icon} label={label} onPress={onPress} {...extra} />;
   const title = live ? channel.label || channel.name : session.title.name;
-  const line = live ? ['P' + (channel.slot + 1), ts ? 'TS' : 'HLS', programme] : [tag(session.episode), session.row.name];
+  const line = live ? ['P' + (channel.slot + 1), ts ? 'TS' : 'HLS', programme] :
+    [tag(session.episode), session.row.name, speed !== 1 && speed + '×'];
   const close = () => open(null);
+  const bar = { backgroundColor: '#05060bd0', paddingHorizontal: 10 };
   return <View style={s.flex}>
     <View style={portrait ? { height: Math.max(200, width * 9 / 16) } : s.flex}>
-      <VideoView style={StyleSheet.absoluteFill} player={player} nativeControls={false} contentFit={fit} />
-      <Pressable accessibilityRole="button" accessibilityLabel={show ? 'Hide controls' : 'Show controls'}
-        style={StyleSheet.absoluteFill} onPress={() => controls(!show)} />
-      {info.loading && !stopped && <View pointerEvents="none" style={[StyleSheet.absoluteFill, s.center]}>
+      <VideoView ref={view} style={StyleSheet.absoluteFill} player={player} nativeControls={false} contentFit={fit}
+        allowsPictureInPicture={cfg.pip} startsPictureInPictureAutomatically={cfg.pip}
+        onPictureInPictureStart={() => { pip.current = true; setPip(true); controls(false); }}
+        onPictureInPictureStop={() => { pip.current = false; setPip(false); actions.pipStopped?.(); }} />
+      {!inPip && <Surface handlers={gestures} />}
+      {info.loading && !stopped && !inPip && <View pointerEvents="none" style={[StyleSheet.absoluteFill, s.center]}>
         <Notice busy /></View>}
-      {show && <View style={[StyleSheet.absoluteFill, { justifyContent: 'space-between' }]} pointerEvents="box-none"
+      {!!jump && <View pointerEvents="none" style={[StyleSheet.absoluteFill, { flexDirection: 'row',
+        justifyContent: jump.side < 0 ? 'flex-start' : 'flex-end', alignItems: 'center', paddingHorizontal: '12%' }]}>
+        <View style={[s.center, { backgroundColor: '#0008', borderRadius: 60, width: 110, height: 110, gap: 2 }]}>
+          <Icon name={jump.side < 0 ? 'play-back' : 'play-forward'} size={28} />
+          <Text style={s.name}>{jump.side < 0 ? '−' : '+'}{jump.total}s</Text>
+        </View>
+      </View>}
+      {scrub !== null && <View pointerEvents="none" style={[StyleSheet.absoluteFill, s.center]}>
+        <View style={{ backgroundColor: '#000b', borderRadius: 16, paddingHorizontal: 18, paddingVertical: 10, alignItems: 'center' }}>
+          <Text style={[s.title, { fontVariant: ['tabular-nums'] }]}>{elapsed(scrub.to)}</Text>
+          <Text style={s.text}>{scrub.to >= scrub.from ? '+' : '−'}{elapsed(Math.abs(scrub.to - scrub.from))}</Text>
+        </View>
+      </View>}
+      {!!actions.note && !inPip && <View pointerEvents="none" style={{ position: 'absolute', top: 64, left: 0, right: 0, alignItems: 'center' }}>
+        <Text style={[s.name, { backgroundColor: '#000c', borderRadius: 12, overflow: 'hidden', paddingHorizontal: 14, paddingVertical: 8 }]}>
+          {actions.note}</Text>
+      </View>}
+      {info.nearEnd && actions.next && !show && !inPip && <View style={{ position: 'absolute', right: 18, bottom: 22 }}>
+        <Button primary icon="play-skip-forward" text="Next episode" onPress={actions.next} />
+      </View>}
+      {show && locked && !inPip && <View pointerEvents="box-none" style={[StyleSheet.absoluteFill, s.center]}>
+        <Button icon="lock-closed" text="Tap to unlock" style={{ backgroundColor: '#000b' }}
+          onPress={() => { lock(false); reset(n => n + 1); }} />
+      </View>}
+      {show && !locked && !inPip && <View style={[StyleSheet.absoluteFill, { justifyContent: 'space-between' }]} pointerEvents="box-none"
         onTouchStart={() => reset(n => n + 1)}>
-        <View style={[s.row, { backgroundColor: '#090b14dc', paddingVertical: 6 }]}>
+        <View style={[s.row, bar, { paddingHorizontal: 4, paddingVertical: 4 }]}>
           {button('chevron-back', 'Back', actions.close)}
           <View style={s.flex}><Text style={s.name} numberOfLines={1}>{title}</Text>
             <Text style={s.small} numberOfLines={1}>{[info.height && info.height + 'p', ...line].filter(Boolean).join(' · ')}</Text>
           </View>
-          {button(fit === 'contain' ? 'expand' : 'contract', fit === 'contain' ? 'Fill screen' : 'Fit screen',
+          {live && <Tap label={behind > 15 ? 'Jump to live' : 'Live'} onPress={goLive}
+            style={[s.row, { gap: 6, paddingHorizontal: 10, minHeight: 40, borderRadius: 10, backgroundColor: behind > 15 ? C.high : 'transparent' }]}>
+            <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: behind > 15 ? C.dim : '#ff5a5f' }} />
+            <Text style={[s.small, { color: C.ink, fontWeight: '800' }]}>{behind > 15 ? '−' + elapsed(behind) + '  GO LIVE' : 'LIVE'}</Text>
+          </Tap>}
+          {cfg.pip && button('browsers-outline', 'Picture in picture', pictureInPicture)}
+          {button(landscape ? 'phone-portrait-outline' : 'phone-landscape-outline', landscape ? 'Allow portrait' : 'Rotate to landscape', rotate)}
+          {!portrait && button(fit === 'contain' ? 'expand' : 'contract', fit === 'contain' ? 'Fill screen' : 'Fit screen',
             () => setFit(fit === 'contain' ? 'cover' : 'contain'))}
         </View>
-        <View pointerEvents="box-none" style={[s.row, { justifyContent: 'center', gap: 24 }]}>
-          <Button icon={live ? 'play-skip-back' : 'play-back'} text={live ? '' : '15'} label={live ? 'Previous channel' : 'Back 15 seconds'}
-            onPress={() => live ? actions.step(-1) : player.seekBy(-15)} />
-          <Button primary style={{ minWidth: 60, minHeight: 60, borderRadius: 30 }} icon={stopped ? 'play' : 'pause'}
+        <View pointerEvents="box-none" style={[s.row, { justifyContent: 'center', gap: 28 }]}>
+          <Button icon={live ? 'play-skip-back' : 'play-back'} text={live ? '' : String(JUMP)} label={live ? 'Previous channel' : 'Back ' + JUMP + ' seconds'}
+            style={{ backgroundColor: '#0007' }} onPress={() => live ? actions.step(-1) : player.seekBy(-JUMP)} />
+          <Button primary style={{ minWidth: 68, minHeight: 68, borderRadius: 34 }} icon={stopped ? 'play' : 'pause'}
             label={stopped ? 'Play' : 'Pause'} onPress={toggle} />
-          <Button icon={live ? 'play-skip-forward' : 'play-forward'} text={live ? '' : '15'} label={live ? 'Next channel' : 'Forward 15 seconds'}
-            onPress={() => live ? actions.step(1) : player.seekBy(15)} />
+          <Button icon={live ? 'play-skip-forward' : 'play-forward'} text={live ? '' : String(JUMP)} label={live ? 'Next channel' : 'Forward ' + JUMP + ' seconds'}
+            style={{ backgroundColor: '#0007' }} onPress={() => live ? actions.step(1) : player.seekBy(JUMP)} />
         </View>
-        <View style={{ backgroundColor: '#090b14dc', paddingHorizontal: 10, paddingVertical: 4 }}>
-          {!live && <Seek player={player} time={info.time || 0} duration={info.duration || 0} />}
-          <View style={s.spaced}>
+        <View style={[bar, { paddingVertical: 2 }]}>
+          {!live && <Seek time={now.time} buffered={now.buffered || 0} duration={duration} seek={seekTo} hold={hold} />}
+          <View style={[s.row, { justifyContent: 'space-between', gap: 2, flexWrap: 'wrap' }]}>
+            {button('lock-open-outline', 'Lock controls', () => { lock(true); reset(n => n + 1); })}
             {live && button('list', 'Channels', () => open('channels'))}
             {live && button('calendar-outline', 'Programme guide', () => open('guide'))}
             {live && !portrait && button(actions.saved ? 'star' : 'star-outline', 'Favorite channel', actions.favorite)}
             {button('chatbox-ellipses-outline', 'Audio and captions', () => open('tracks'))}
-            {button('refresh', live ? 'Return to live' : 'Resync', actions.restart)}
+            {!live && button('speedometer-outline', 'Playback speed', () => open('speed'))}
+            {button('refresh', live ? 'Reload live feed' : 'Resync', actions.restart)}
             {(live ? session.feeds.length > 1 : session.rows.length > 1) &&
-              button('swap-horizontal', live ? 'Change feed' : 'Change quality', () => open('feeds'))}
+              button('swap-horizontal', live ? 'Change feed' : 'Change source', () => open('feeds'))}
             {!live && actions.next && button('play-skip-forward', 'Next episode', actions.next)}
           </View>
         </View>
@@ -229,18 +488,25 @@ function Native({ cfg, session, channel, ts, position, callbacks, paused, fit, s
           </View>} />
     </View>}
     {sheet === 'tracks' && <Tracks player={player} close={close} />}
+    {sheet === 'speed' && <Speed rate={speed} choose={chooseRate} close={close} />}
     {sheet === 'guide' && <Guide channel={channel} cfg={cfg} close={close} />}
     {sheet === 'channels' && <Channels list={session.list} close={close} select={c => { close(); actions.select(c); }} />}
-    {sheet === 'feeds' && <Sheet title={live ? 'Choose feed' : 'Change quality'} close={close}>
+    {sheet === 'feeds' && <Sheet title={live ? 'Choose feed' : 'Change source'} close={close}>
       <ScrollView contentContainerStyle={s.box}>
         {live ? session.feeds.map(c => <ChannelRow key={c.id} channel={c} play={() => actions.feed(c)} />) :
-          session.rows.map(row => <Tap style={s.item} key={row.id} onPress={() => actions.quality(row)}>
-            <Text style={[s.name, row === session.row && { color: C.mint }]}>{row.name}</Text>
-            <Text style={s.small}>{row.subtitle}</Text>
-          </Tap>)}
+          session.rows.map(row => <SourceRow key={row.id} row={row} current={row === session.row}
+            onPress={() => { close(); actions.quality(row); }} />)}
       </ScrollView>
     </Sheet>}
   </View>;
+}
+
+function SourceRow({ row, current, onPress }) {
+  return <Tap style={s.item} onPress={onPress}>
+    <Text style={[s.name, current && { color: C.mint }]}>{row.name}</Text>
+    <Text style={s.small}>{row.subtitle}</Text>
+    {!!row.warn && <Text style={[s.small, { color: C.warn }]}>{row.warn}</Text>}
+  </Tap>;
 }
 
 function UpNext({ next, episode, close, autoplay }) {
@@ -267,12 +533,26 @@ export default function Playback({ cfg, session, close, select, watch, record, n
   const [revision, remount] = useState(0);
   const [route, routeTo] = useState({ index: 0, ts: false });
   const [feeds, reorder] = useState(session.feeds);
+  const [landscape, setLandscape] = useState(!live && cfg.rotate);
+  const [note, setNote] = useState('');
   const channel = feeds?.[route.index];
   const position = useRef({ time: session.start || 0, duration: 0 });
   const paused = useRef(false);
   const failures = useRef(0);
+  const attempt = useRef({ tried: 0 });
+  const rate = useRef(1);
+  const pip = useRef(false);
   const callbacks = useRef({});
   const [fit, setFit] = useState('contain');
+  const { width, height } = useWindowDimensions();
+  const portrait = live && height > width * 1.2 && height >= 540 && fit === 'contain' && !landscape;
+  useOrientation(landscape);
+  useImmersive(active && !portrait);
+  useEffect(() => {
+    if (!note) return;
+    const timer = setTimeout(() => setNote(''), 4000);
+    return () => clearTimeout(timer);
+  }, [note]);
   const delay = live ? retryDelay(failures.current) : null;
   const save = () => {
     if (!live && !done && position.current.duration) record(session, position.current);
@@ -283,12 +563,22 @@ export default function Playback({ cfg, session, close, select, watch, record, n
     wait(false);
     remount(n => n + 1);
   }
+  function switchSource(row, message) {
+    save();
+    watch({ ...session, row, start: position.current.time });
+    if (message) setNote(message);
+    paused.current = false;
+    wait(false);
+    remount(n => n + 1);
+  }
   callbacks.current = {
-    save, close, next, restart, select: c => {
+    save, close, next, restart, note, select: c => {
       if (session.item?.id === c.id) restart(); else select(c);
     },
     saved: live && favorites.includes(session.item.id),
     favorite: () => favorite(session.item.id),
+    playing: () => { attempt.current.played = true; },
+    pipStopped: () => { if (AppState.currentState !== 'active') setActive(false); },
     stable: () => {
       failures.current = 0;
       if (route.index) {
@@ -297,16 +587,28 @@ export default function Playback({ cfg, session, close, select, watch, record, n
         routeTo({ ...route, index: 0 });
       }
     },
-    fail: reason => wait(reason),
+    fail: reason => {
+      if (live) return wait(reason);
+      // On demand: try the next ranked source automatically instead of
+      // stopping on an error screen, keeping the position.
+      const step = fallback(session.rows || [], session.row, attempt.current);
+      if (step.action === 'resume') {
+        attempt.current.resumed = true;
+        setNote('Connection dropped. Resuming…');
+        remount(n => n + 1);
+      } else if (step.action === 'next') {
+        attempt.current = { tried: attempt.current.tried + 1 };
+        switchSource(step.row, 'That source failed. Trying the next one…');
+      } else wait(reason);
+    },
     ended: () => {
       position.current = { time: 0, duration: 0 };
       record(session, position.current, true);
       if (next) finish(true); else close();
     },
     quality: row => {
-      save();
-      watch({ ...session, row, start: position.current.time });
-      restart();
+      attempt.current = { tried: 0 };
+      switchSource(row);
     },
     feed: c => {
       reorder([c, ...feeds.filter(v => v.slot !== c.slot), ...feeds.filter(v => v.slot === c.slot && v.id !== c.id)]);
@@ -320,12 +622,18 @@ export default function Playback({ cfg, session, close, select, watch, record, n
     },
   };
   useEffect(() => {
+    let timer;
     const sub = AppState.addEventListener('change', state => {
       if (state === 'inactive') return;
-      if (state !== 'active') callbacks.current.save();
-      setActive(state === 'active');
+      clearTimeout(timer);
+      if (state === 'active') return setActive(true);
+      callbacks.current.save();
+      // Entering picture-in-picture also sends the app to the background.
+      // The PiP start event can arrive just after, so wait for it before
+      // releasing the player.
+      timer = setTimeout(() => { if (!pip.current) setActive(false); }, 800);
     });
-    return () => { sub.remove(); callbacks.current.save(); };
+    return () => { clearTimeout(timer); sub.remove(); callbacks.current.save(); };
   }, []);
   // Release the player before backing off. No warm second decoder or
   // overlapping connection on providers that allow only one stream.
@@ -347,17 +655,25 @@ export default function Playback({ cfg, session, close, select, watch, record, n
     }, delay);
     return () => clearTimeout(timer);
   }, [active, waiting, delay]);
+  const others = !live && waiting ? (session.rows || []).filter(r => r !== session.row).slice(0, 4) : [];
   return <View style={[s.page, { backgroundColor: '#000' }]}>
     {!active ? null : done ? <UpNext episode={session.next} next={next} close={close} autoplay={cfg.autoplay} /> :
       waiting ? <ScrollView contentContainerStyle={{ flexGrow: 1 }}>
         <Header title={live ? channel.name : session.title.name} back={close} />
         <Notice busy={delay !== null} title={delay === null ? 'Playback interrupted' : 'Reconnecting…'}
-          text={delay === null ? 'Try again or choose a different source.' : 'Attempt ' + (failures.current + 1) + ' of 4'}
+          text={delay === null ? (live ? 'Try again or choose a different channel.' : 'Try again or pick another source.') :
+            'Attempt ' + (failures.current + 1) + ' of 4'}
           retry={delay === null && restart}>
           {live && <Button text="Next channel" onPress={() => callbacks.current.step(1)} />}
         </Notice>
+        {!!others.length && <View style={s.box}>
+          <Text style={s.kicker}>OTHER SOURCES</Text>
+          {others.map(row => <SourceRow key={row.id} row={row} onPress={() => callbacks.current.quality(row)} />)}
+        </View>}
       </ScrollView> :
       <Native key={revision} cfg={cfg} session={session} channel={channel} ts={route.ts}
-        position={position} callbacks={callbacks} paused={paused} fit={fit} setFit={setFit} />}
+        position={position} callbacks={callbacks} paused={paused} fit={fit} setFit={setFit}
+        portrait={portrait} landscape={landscape} rotate={() => setLandscape(v => !v)}
+        rate={rate} pip={pip} note={setNote} />}
   </View>;
 }

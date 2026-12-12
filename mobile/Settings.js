@@ -85,6 +85,12 @@ export default function Settings({ cfg, save, data, edit, diagnostics }) {
         {options('animeAudio', [['sub', 'Subbed'], ['dub', 'Dubbed']])}
       </View>
       <View style={s.panel}>
+        <View style={s.row}><Icon name="play-circle-outline" color={C.mint} /><Text style={s.h}>Player</Text></View>
+        {toggle('rotate', 'Turn movies and shows to landscape')}
+        {toggle('pip', 'Picture-in-picture when leaving the app')}
+        <Text style={s.small}>Double-tap either side to skip 10 seconds, drag across the picture to scrub, and pinch to fill the screen.</Text>
+      </View>
+      <View style={s.panel}>
         <Text style={s.h}>This device</Text>
         <Text style={s.text}>Live TV this session · {diagnostics.stalls} interruptions · {diagnostics.switches} automatic feed switches</Text>
         <Button text="Playback diagnostics" icon="pulse-outline" onPress={() => showReport(true)} />
