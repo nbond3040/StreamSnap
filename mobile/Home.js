@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Alert, FlatList, Image, ScrollView, Text, useWindowDimensions, View } from 'react-native';
-import { browse } from './catalog';
+import { browse, canStream } from './catalog';
 import { ChannelRow } from './Live';
 import { compact, mediaId, tag } from './model';
 import { home as plan } from './home-model';
@@ -134,7 +134,7 @@ export default function Home({ cfg, data, edit, open, sources, channels, play, b
             render={item => <Card item={item} onPress={() => open(item)} />} />}
         <Popular kind="series" title="Popular series" open={open} more={() => browseKind('series')} />
         <Popular kind="anime" title="Trending anime" open={open} more={() => browseKind('anime')} />
-        {!cfg.realDebridKey && <Text style={[s.small, { paddingHorizontal: 16 }]}>Add your Real-Debrid key in Settings to play movies and shows.</Text>}
+        {!canStream(cfg) && <Text style={[s.small, { paddingHorizontal: 16 }]}>Add your Real-Debrid key or a Torrentio config URL in Settings to play movies and shows.</Text>}
       </ScrollView>}
   </View>;
 }

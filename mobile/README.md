@@ -22,9 +22,9 @@ npx expo prebuild --no-install
 
 `withPipActivity.js` lets the activity handle the window changes that picture-in-picture causes, so entering it does not restart the app. The Expo plugin in `withProviderHttp.js` enables native HTTP transport for user-supplied servers. The native setting applies to the app as a whole. StreamSnap checks the per-provider switch before making Xtream requests or opening a live source. Keep HTTPS for other services. The iOS App Transport Security exception may require justification during App Store review.
 
-## Using version 0.5.1
+## Using version 0.5.2
 
-On Android, install the test APK over 0.3.0, 0.4.x or 0.5.0 with the same package name and signing certificate. Existing provider credentials and numeric channel favorites carry over to the primary provider. Changing one server or username clears only its favorites and recent channels. Uninstalling deletes local app data.
+On Android, install the test APK over 0.3.0, 0.4.x or 0.5.x with the same package name and signing certificate. Existing provider credentials and numeric channel favorites carry over to the primary provider. Changing one server or username clears only its favorites and recent channels. Uninstalling deletes local app data.
 
 Use the bottom tabs in portrait. On tablets and in landscape, navigation moves to the side.
 
@@ -56,6 +56,7 @@ Settings → Playback diagnostics shows up to 48 recent interruptions from this 
 - Discover opens on Home. It shows a banner, Continue watching (including the next unwatched episode of a series you are following), favourite channels, My list (NEW marks an episode out in the last two weeks) and popular movies, series and anime. Long-press a Continue watching card to remove it. The Home search covers movies, series, anime and your live channels at once.
 - Browse movies and series by genre, search and load more results. Anime has Trending, Popular, Airing and Top rated lists from Kitsu, with subbed or dubbed release filters. Tap a poster for details: backdrop, My list, seasons and episode controls, director and cast. Long anime runs are grouped in fifties.
 - Tap a person to see their other work. Without a key this is their best-known work from Cinemeta, checked against each title's credits. With an optional TMDB key (Settings → On demand) you get their full filmography, cast photos and other films in a franchise.
+- Settings → On demand takes an optional Torrentio config URL: the link from Torrentio's Configure page, starting `https://` or `stremio://`. Use it for your own providers, sorting or another debrid service. Your Real-Debrid key is added to it if the config has none. A config with no debrid service only offers torrents, which the phone cannot play.
 - Play starts the best source straight away, like the desktop app. That is the top match for your language, resolution and HDR settings, ranked for what the phone can decode. When resuming, it picks the release you were watching. To choose yourself, use the list button beside Play, long-press an episode, or use Change source in the player. Turn this off in Settings → On demand to always see the list. If no release in your language exists, it plays the best other-language one and says so.
 - Requesting sources sends your Real-Debrid key to Torrentio. Configure language, multi-audio, maximum resolution, HDR preference and anime audio in Settings. A warning identifies results in other languages.
 - Settings → Appearance has the desktop colour presets, a custom colour, Dark, Light or System, and a true black background. Settings other than logins and keys save as soon as you change them.

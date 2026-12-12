@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { FlatList, Image, ScrollView, Text, useWindowDimensions, View } from 'react-native';
-import { browse, cast, collection, person } from './catalog';
+import { browse, canStream, cast, collection, person } from './catalog';
 import Home from './Home';
 import { bestSource, compact, mediaId, progress, tag } from './model';
 import { Art, Button, C, Choices, Header, Icon, Notice, Search, Tap, elapsed, s, useBack, useRequest } from './ui';
@@ -279,7 +279,7 @@ export function Sources({ cfg, request, close, settings, data, watch, downloads,
         {saved && <Text style={s.text}>Saved in Library → Downloads</Text>}
       </View>}
       ListEmptyComponent={<Notice busy={busy} text={busy ? 'Finding streams…' : error || 'No cached streams match these filters.'}
-        retry={!busy && cfg.realDebridKey && retry}>
+        retry={!busy && canStream(cfg) && retry}>
         {!busy && <Button text="Settings" icon="settings-outline" onPress={settings} />}
       </Notice>}
       renderItem={({ item }) => <View style={[s.row, s.item]}>

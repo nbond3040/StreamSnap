@@ -214,3 +214,24 @@ test('mobile Play picks the best source, or the release you were watching when r
   assert.equal(h[0].release, 'Film.1080p.mkv');
   assert.equal(progress(h, film, null, 0, 0, true)[0].release, undefined, 'finished: start fresh next time');
 });
+
+test('mobile Torrentio config URL: stremio:// links work, HTTP is refused, the debrid key is added when missing', async t => {
+  const { canStream } = require('../mobile/catalog');
+  const url = 'stremio://torrentio.strem.fun/providers=yts,eztv|sort=qualitysize/manifest.json';
+  const cfg = settings({ torrentioUrl: url });
+  assert.equal(cfg.torrentioUrl, 'https://torrentio.strem.fun/providers=yts,eztv|sort=qualitysize/manifest.json');
+  assert.equal(canStream(cfg), true);
+  assert.equal(canStream(settings({})), false);
+  assert.throws(() => settings({ torrentioUrl: 'http://torrentio.strem.fun/manifest.json' }), /https:\/\//);
+  const seen = [];
+  let answer = { streams: [{ name: '[AD+] 1080p', title: 'Film.1080p.mkv', url: 'https://media.example/a' }] };
+  t.mock.method(global, 'fetch', async u => { seen.push(String(u)); return Response.json(answer); });
+  const own = settings({ torrentioUrl: 'https://torrentio.strem.fun/sort=size|alldebrid=abc/manifest.json' });
+  assert.equal((await browse(own, { kind: 'sources', type: 'movie', id: 'tt1' })).length, 1);
+  assert.equal(seen.at(-1), 'https://torrentio.strem.fun/sort=size|alldebrid=abc/stream/movie/tt1.json');
+  await browse(settings({ ...cfg, realDebridKey: 'KEY' }), { kind: 'sources', type: 'movie', id: 'tt1' });
+  assert.equal(seen.at(-1), 'https://torrentio.strem.fun/providers=yts,eztv|sort=qualitysize|realdebrid=KEY/stream/movie/tt1.json');
+  // No debrid service anywhere: torrents only, which cannot play here.
+  answer = { streams: [{ name: 'Torrentio 1080p', title: 'Film.1080p.mkv', infoHash: 'abc' }] };
+  await assert.rejects(browse(cfg, { kind: 'sources', type: 'movie', id: 'tt1' }), /no debrid service/);
+});

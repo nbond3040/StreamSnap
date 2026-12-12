@@ -5,7 +5,7 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import * as SecureStore from 'expo-secure-store';
 import * as SystemUI from 'expo-system-ui';
 import Storage from '@react-native-async-storage/async-storage';
-import { settings } from './catalog';
+import { canStream, settings } from './catalog';
 import { changeProvider, feedsFor, library, progress } from './model';
 import { cleanPartials, localSource, useDownloads } from './downloads';
 import { Live, NBA, useChannels } from './Live';
@@ -40,7 +40,7 @@ function Shell({ initial, remember, look }) {
   const rail = width >= 760 || (width > height && height < 520);
   const [cfg, configure] = useState(initial.cfg);
   const [data, edit] = useState(initial.data);
-  const [tab, choose] = useState(initial.tab || (cfg.base ? 'live' : cfg.realDebridKey ? 'discover' : 'settings'));
+  const [tab, choose] = useState(initial.tab || (cfg.base ? 'live' : canStream(cfg) ? 'discover' : 'settings'));
   const [item, open] = useState(null);
   const [sourceSettings, showSettings] = useState(false);
   const [request, find] = useState(null);

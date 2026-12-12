@@ -4,12 +4,12 @@ import { LANGS } from '../src/lib/language';
 import { settings, qualities, isHttp } from './catalog';
 import { s, C, Button, Choices, HUES, PRESETS, Sheet, Tap, Icon, palette } from './ui';
 
-function Field({ label, value, change, secret, url }) {
+function Field({ label, value, change, secret, url, placeholder }) {
   return <View style={{ gap: 5 }}>
     <Text style={s.text}>{label}</Text>
     <TextInput style={s.input} accessibilityLabel={label} autoCapitalize="none" autoCorrect={false}
       keyboardType={url ? 'url' : 'default'} value={value} onChangeText={change} secureTextEntry={secret}
-      placeholder={url ? 'https://example.com:8443' : ''} placeholderTextColor={C.dim} />
+      placeholder={placeholder ?? (url ? 'https://example.com:8443' : '')} placeholderTextColor={C.dim} />
   </View>;
 }
 function Provider({ draft, update }) {
@@ -123,8 +123,11 @@ export default function Settings({ cfg, save, data, edit, diagnostics, look, dow
       </View>
       <View style={s.panel}>
         <View style={s.row}><Icon name="film-outline" color={C.mint} /><Text style={s.h}>On demand</Text></View>
-        <Text style={s.text}>Browse without a key. Requesting sources sends your Real-Debrid key to Torrentio.</Text>
+        <Text style={s.text}>Browse without a key. Requesting sources sends your Real-Debrid key (or your Torrentio config) to Torrentio.</Text>
         <Field label="Real-Debrid API key" secret value={draft.realDebridKey} change={v => change('realDebridKey', v)} />
+        <Field label="Torrentio config URL (optional)" secret url value={draft.torrentioUrl} change={v => change('torrentioUrl', v)}
+          placeholder="https://torrentio.strem.fun/…/manifest.json" />
+        <Text style={s.small}>Paste the link from Torrentio's Configure page to use your own providers, sorting and debrid service. The Real-Debrid key above is added if the config has none. Leave blank for the defaults.</Text>
         <Field label="TMDB API key (optional)" secret value={draft.tmdbKey} change={v => change('tmdbKey', v)} />
         <Text style={s.small}>With a free TMDB key: cast photos, everything a person has made, and other films in a franchise.</Text>
         <Button icon="language" text={LANGS[draft.nativeLanguage].name} onPress={() => showLanguage(true)} />

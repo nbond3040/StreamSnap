@@ -37,6 +37,18 @@ function provider({ base: address = '', user = '', pass = '', allowHttp = false 
   }
 }
 
+// Torrentio's "Install" link may use stremio://; it is the same HTTPS address.
+// The config part usually carries a debrid key, so plain HTTP is refused.
+const DEBRID = /\b(realdebrid|alldebrid|premiumize|debridlink|offcloud|torbox|putio|easydebrid)=/i;
+function torrentio(address) {
+  let u = String(address || '').trim();
+  if (!u) return '';
+  u = u.replace(/^stremio:\/\//i, 'https://');
+  if (!/^https:\/\/[^\s/]+/i.test(u)) throw Error('The Torrentio config URL must start with https:// (or stremio://).');
+  return u;
+}
+const canStream = cfg => !!(cfg.realDebridKey || cfg.torrentioUrl);
+
 function settings(input) {
   const main = provider(input, 'Primary provider');
   const backup = provider(input.backup || {}, 'Second provider');
@@ -44,7 +56,7 @@ function settings(input) {
   const lang = (input.nativeLanguage || 'en').toLowerCase().trim();
   if (!Object.prototype.hasOwnProperty.call(LANGS, lang)) throw Error('Choose a supported language.');
   return { ...main, backup, nativeLanguage: lang, realDebridKey: (input.realDebridKey || '').trim(),
-    tmdbKey: (input.tmdbKey || '').trim(),
+    tmdbKey: (input.tmdbKey || '').trim(), torrentioUrl: torrentio(input.torrentioUrl),
     buffer: ['quick', 'balanced', 'stable'].includes(input.buffer) ? input.buffer : 'stable',
     autoplay: input.autoplay !== false, autoSource: input.autoSource !== false, rotate: input.rotate !== false, pip: input.pip !== false,
     multi: input.multi !== false, failover: input.failover !== false,
@@ -119,10 +131,14 @@ async function browse(cfg, page, signal) {
       credits: [...(meta.director || []), ...(meta.cast || [])].slice(0, 8).join(' · ') };
   }
   if (page.kind === 'sources') {
-    if (!cfg.realDebridKey) throw Error('Add your Real-Debrid key in Settings.');
+    if (!canStream(cfg)) throw Error('Add your Real-Debrid key or a Torrentio config URL in Settings.');
     const id = encodeURIComponent(page.id).replace(/%3A/g, ':');
     const data = await json(buildBase(cfg) + '/stream/' + page.type + '/' + id + '.json', signal);
     const streams = (data.streams || []).map(parseStream).filter(s => s && /^https:\/\//i.test(s.url));
+    // A config without a debrid service returns torrents only, which the phone cannot play.
+    if (!streams.length && data.streams?.length && cfg.torrentioUrl && !cfg.realDebridKey && !DEBRID.test(cfg.torrentioUrl)) {
+      throw Error('Your Torrentio config has no debrid service, so it offers no playable links. Add one in the config or add your Real-Debrid key.');
+    }
     const rules = { nativeLanguage: cfg.nativeLanguage, includeMultiAudio: cfg.multi, assumeUntaggedNative: true,
       hdrPolicy: cfg.hdr, resolutions: qualities.slice(qualities.indexOf(cfg.quality)) };
     const candidates = page.anime ? forKind(streams, page.audio || cfg.animeAudio) : streams;
@@ -232,4 +248,4 @@ async function collection(cfg, id) {
   return c && { name: c.name, parts: c.parts.map(p => poster(p)) };
 }
 
-module.exports = { isHttp, browse, liveSource, settings, guide, providerList, qualities, person, cast, collection };
+module.exports = { canStream, isHttp, browse, liveSource, settings, guide, providerList, qualities, person, cast, collection };

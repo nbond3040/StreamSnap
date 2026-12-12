@@ -52,7 +52,8 @@ function parseStream(s) {
     seeders,
     provider: (/⚙️\s*(.+)/.exec(infoLine) || [])[1] || '',
     languageLine: lines.slice(info + 1).join(' '),
-    cached: /\[RD\+\]/.test(name),
+    // Cached on the debrid service: Torrentio marks it [RD+], [AD+], [PM+], [DL+], [OC+], [TB+], [PI+] or [ED+].
+    cached: /\[(RD|AD|PM|DL|OC|TB|PI|ED)\+\]/.test(name),
     hdr: /\b(hdr10\+?|hdr|dv|dolby[ .-]?vision)\b/i.test(text),
     // Dolby Vision, and whether an HDR10 picture comes with it: a phone without Dolby Vision shows a DV-only file (profile 5, most
     // web releases tagged just "DV") in wrong, purple-green colours, but plays the HDR10 layer of a "DV HDR10" one
