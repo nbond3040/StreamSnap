@@ -7,9 +7,11 @@ import { tagMatches } from '../src/lib/language';
 import { observe } from '../src/lib/feed-score.native';
 import { guide, liveSource } from './catalog';
 import { account, ChannelRow, Guide } from './Live';
-import { bufferOptions, liveRoute, tag } from './model';
+import Storage from '@react-native-async-storage/async-storage';
+import { bufferOptions, liveRoute, mediaId, tag } from './model';
+import * as subtitles from './subtitles';
 import { buffering, fallback, monitor, retryDelay } from './recovery';
-import { Button, C, Header, Icon, Notice, Search, Sheet, Tap, clock, elapsed, s, useBack } from './ui';
+import { Button, C, Header, Icon, Notice, Search, Sheet, Tap, clock, elapsed, s, useBack, useRequest } from './ui';
 
 function useProgramme(cfg, channel) {
   const [programme, set] = useState(null);
@@ -49,10 +51,33 @@ function Channels({ list, select, close }) {
   </Sheet>;
 }
 
-function Tracks({ player, close }) {
+const SIZES = { s: 16, m: 20, l: 26 };
+function Tracks({ player, close, session, cfg, live, captions, setCaptions, delay, setDelay, size, setSize, duration }) {
   const [audio, sound] = useState(player.audioTrack);
-  const [sub, captions] = useState(player.subtitleTrack);
+  const [sub, setSub] = useState(player.subtitleTrack);
+  const [loading, setLoading] = useState(null);
+  const [problem, setProblem] = useState('');
   const name = t => t.label || t.language || 'Unknown';
+  const search = useRequest(signal => subtitles.search({ type: session.title.type, id: mediaId(session.title, session.episode),
+    lang: cfg.nativeLanguage, source: session.row.source, filename: session.row.subtitle }, signal), [], !live, 30000);
+  function embedded(t) {
+    player.subtitleTrack = t;
+    setSub(t);
+    if (t) setCaptions(null);
+  }
+  async function download(item) {
+    setLoading(item.id);
+    setProblem('');
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 20000);
+    try {
+      const { cues, adjusted } = await subtitles.load(item.url, duration, ctrl.signal);
+      embedded(null);
+      setCaptions({ id: item.id, label: item.label, cues, adjusted });
+    } catch (e) { setProblem(ctrl.signal.aborted ? 'The subtitle download timed out.' : e.message); }
+    finally { clearTimeout(timer); setLoading(null); }
+  }
+  const nudge = d => setDelay(v => Math.round(clamp(v + d, -60, 60) * 10) / 10);
   return <Sheet title="Audio & captions" close={close}>
     <ScrollView contentContainerStyle={s.box}>
       <Text style={s.kicker}>AUDIO</Text>
@@ -60,12 +85,54 @@ function Tracks({ player, close }) {
       {player.availableAudioTracks.map(t => <Button key={t.id} text={name(t)} primary={audio?.id === t.id}
         onPress={() => { player.audioTrack = t; sound(t); }} />)}
       <Text style={s.kicker}>CAPTIONS</Text>
-      <Button text="Off" primary={!sub} onPress={() => { player.subtitleTrack = null; captions(null); }} />
-      {player.availableSubtitleTracks.map(t => <Button key={t.id} text={name(t)} primary={sub?.id === t.id}
-        onPress={() => { player.subtitleTrack = t; captions(t); }} />)}
+      <Button text="Off" primary={!sub && !captions} onPress={() => { embedded(null); setCaptions(null); }} />
+      {player.availableSubtitleTracks.map(t => <Button key={t.id} text={name(t) + ' · in the file'} primary={!captions && sub?.id === t.id}
+        onPress={() => embedded(t)} />)}
+      {!live && <>
+        {search.busy && <Notice busy text="Looking for subtitles…" />}
+        {!!search.error && <Notice text={search.error} retry={search.retry} />}
+        {search.data && !search.data.length && <Text style={s.text}>No downloadable subtitles in your language.</Text>}
+        {search.data?.map(item => <Button key={item.id} text={item.label} primary={captions?.id === item.id}
+          icon={loading === item.id ? 'hourglass-outline' : item.match === 'file' ? 'checkmark-circle-outline' : 'download-outline'}
+          disabled={!!loading} onPress={() => download(item)} />)}
+        {!!problem && <Text style={[s.text, { color: C.warn }]}>{problem}</Text>}
+      </>}
+      {!!captions && <>
+        <Text style={s.kicker}>TIMING</Text>
+        {captions.adjusted && <Text style={s.small}>Speed corrected: this file was made for a release at a different frame rate.</Text>}
+        <View style={[s.row, { justifyContent: 'center' }]}>
+          <Button icon="remove" label="Captions earlier" onPress={() => nudge(-0.5)} />
+          <Text style={[s.h, { minWidth: 110, textAlign: 'center' }]}>{delay === 0 ? 'In sync' : (delay > 0 ? '+' : '−') + Math.abs(delay).toFixed(1) + ' s'}</Text>
+          <Button icon="add" label="Captions later" onPress={() => nudge(0.5)} />
+        </View>
+        <Text style={[s.small, { textAlign: 'center' }]}>Lines too early? Press +. Too late? Press −.</Text>
+        {delay !== 0 && <Button text="Reset timing" onPress={() => setDelay(0)} />}
+      </>}
+      {(!!captions || !!sub) && <>
+        <Text style={s.kicker}>SIZE</Text>
+        <View style={s.row}>{Object.keys(SIZES).map(k => <Button key={k} style={s.flex} primary={size === k}
+          text={{ s: 'Small', m: 'Medium', l: 'Large' }[k]} onPress={() => setSize(k)} />)}</View>
+      </>}
     </ScrollView>
   </Sheet>;
 }
+
+// Downloaded captions drawn over the video, following the player's clock.
+function Captions({ player, captions, delay, size, raised }) {
+  const [line, setLine] = useState('');
+  useEffect(() => {
+    const show = time => setLine(subtitles.at(captions.cues, time, delay));
+    try { show(player.currentTime); } catch {}
+    const sub = player.addListener('timeUpdate', e => show(e.currentTime));
+    return () => sub.remove();
+  }, [player, captions, delay]);
+  if (!line) return null;
+  return <View pointerEvents="none" style={{ position: 'absolute', left: 24, right: 24, bottom: raised ? 150 : 26, alignItems: 'center' }}>
+    <Text style={{ color: '#fff', fontSize: SIZES[size], lineHeight: SIZES[size] * 1.3, fontWeight: '600', textAlign: 'center',
+      backgroundColor: '#000a', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6, overflow: 'hidden' }}>{line}</Text>
+  </View>;
+}
+
 const RATES = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 const JUMP = 10;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -102,10 +169,9 @@ function useClock(player, on) {
   useEffect(() => {
     if (!on) return;
     set(read());
-    try { player.timeUpdateEventInterval = 0.25; } catch {}
     const sub = player.addListener('timeUpdate', e =>
       set({ time: e.currentTime, buffered: e.bufferedPosition, offset: e.currentOffsetFromLive }));
-    return () => { sub.remove(); try { player.timeUpdateEventInterval = 0; } catch {} };
+    return () => sub.remove();
   }, [player, on]);
   return now;
 }
@@ -238,7 +304,7 @@ function Speed({ rate, choose, close }) {
 }
 
 function Native({ cfg, session, channel, ts, position, callbacks, paused, fit, setFit, portrait, landscape, rotate,
-  rate, pip, note }) {
+  rate, pip, note, text }) {
   const live = !!channel;
   const [sheet, open] = useState(null);
   const [show, controls] = useState(true);
@@ -263,6 +329,10 @@ function Native({ cfg, session, channel, ts, position, callbacks, paused, fit, s
   });
   const clockOn = (show && !locked && !inPip) || scrub !== null;
   const now = useClock(player, clockOn);
+  const captionsOn = !!text.captions;
+  useEffect(() => {
+    try { player.timeUpdateEventInterval = clockOn || captionsOn ? 0.25 : 0; } catch {}
+  }, [player, clockOn, captionsOn]);
   const check = useRef(monitor(Date.now()));
   const starved = useRef(buffering(live ? cfg.buffer : 'ondemand', Date.now(), live ? 20000 : 45000));
   const edge = useRef(null);
@@ -401,6 +471,8 @@ function Native({ cfg, session, channel, ts, position, callbacks, paused, fit, s
         allowsPictureInPicture={cfg.pip} startsPictureInPictureAutomatically={cfg.pip}
         onPictureInPictureStart={() => { pip.current = true; setPip(true); controls(false); }}
         onPictureInPictureStop={() => { pip.current = false; setPip(false); actions.pipStopped?.(); }} />
+      {captionsOn && <Captions player={player} captions={text.captions} delay={text.delay} size={text.size}
+        raised={show && !locked && !inPip} />}
       {!inPip && <Surface handlers={gestures} />}
       {info.loading && !stopped && !inPip && <View pointerEvents="none" style={[StyleSheet.absoluteFill, s.center]}>
         <Notice busy /></View>}
@@ -487,7 +559,8 @@ function Native({ cfg, session, channel, ts, position, callbacks, paused, fit, s
             <ChannelRow channel={item} play={() => actions.select(item)} />
           </View>} />
     </View>}
-    {sheet === 'tracks' && <Tracks player={player} close={close} />}
+    {sheet === 'tracks' && <Tracks player={player} close={close} session={session} cfg={cfg} live={live}
+      duration={duration} {...text} />}
     {sheet === 'speed' && <Speed rate={speed} choose={chooseRate} close={close} />}
     {sheet === 'guide' && <Guide channel={channel} cfg={cfg} close={close} />}
     {sheet === 'channels' && <Channels list={session.list} close={close} select={c => { close(); actions.select(c); }} />}
@@ -525,6 +598,12 @@ function UpNext({ next, episode, close, autoplay }) {
   </View>;
 }
 
+function useCaptionSize() {
+  const [size, set] = useState('m');
+  useEffect(() => { Storage.getItem('streamsnap.captionSize').then(v => v && SIZES[v] && set(v)).catch(() => {}); }, []);
+  return [size, v => { set(v); Storage.setItem('streamsnap.captionSize', v).catch(() => {}); }];
+}
+
 export default function Playback({ cfg, session, close, select, watch, record, next, diagnostics, favorite, favorites }) {
   const live = !!session.feeds;
   const [active, setActive] = useState(AppState.currentState !== 'background');
@@ -535,6 +614,10 @@ export default function Playback({ cfg, session, close, select, watch, record, n
   const [feeds, reorder] = useState(session.feeds);
   const [landscape, setLandscape] = useState(!live && cfg.rotate);
   const [note, setNote] = useState('');
+  const [captions, setCaptions] = useState(null);
+  const [offset, setOffset] = useState(0);
+  const [size, setSize] = useCaptionSize();
+  const text = { captions, setCaptions: c => { setCaptions(c); setOffset(0); }, delay: offset, setDelay: setOffset, size, setSize };
   const channel = feeds?.[route.index];
   const position = useRef({ time: session.start || 0, duration: 0 });
   const paused = useRef(false);
@@ -674,6 +757,6 @@ export default function Playback({ cfg, session, close, select, watch, record, n
       <Native key={revision} cfg={cfg} session={session} channel={channel} ts={route.ts}
         position={position} callbacks={callbacks} paused={paused} fit={fit} setFit={setFit}
         portrait={portrait} landscape={landscape} rotate={() => setLandscape(v => !v)}
-        rate={rate} pip={pip} note={setNote} />}
+        rate={rate} pip={pip} note={setNote} text={text} />}
   </View>;
 }

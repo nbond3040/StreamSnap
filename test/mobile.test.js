@@ -124,3 +124,36 @@ test('mobile: Android ranking plays HEVC natively, keeps DTS/TrueHD and Dolby Vi
   assert.deepEqual(order.slice(-2).sort(), ['A', 'B'], `DTS and DV-only last: ${order}`);
   assert.equal(order[0], 'D', 'HEVC 10-bit with AAC plays as it is on a phone');
 });
+
+test('mobile subtitles: same fingerprint as desktop, SRT/VTT parsing, legacy encodings, timing offset', async t => {
+  const subs = require('../mobile/subtitles');
+  const desk = require('../src/lib/subtitles');
+  const head = Buffer.alloc(65536), tail = Buffer.alloc(65536);
+  for (let i = 0; i < head.length; i++) { head[i] = (i * 31) & 255; tail[i] = (i * 7 + 3) & 255; }
+  assert.equal(subs.hashOf(9e9, new Uint8Array(head), new Uint8Array(tail)), desk.hashOf(9e9, head, tail));
+  const srt = '1\r\n00:00:01,000 --> 00:00:03,500\r\n<i>Hello</i> {\\an8}there\r\n\r\n2\r\n00:00:03,000 --> 00:00:05,000\r\nSecond &amp; line\r\n';
+  const cues = subs.parse(srt);
+  assert.deepEqual(cues, [{ start: 1, end: 3.5, text: 'Hello there' }, { start: 3, end: 5, text: 'Second & line' }]);
+  assert.equal(subs.at(cues, 3.2), 'Hello there\nSecond & line');
+  assert.equal(subs.at(cues, 0.5), '');
+  assert.equal(subs.at(cues, 2.6, 1.5), 'Hello there', 'delay moves lines later');
+  assert.equal(subs.at(cues, 1.2, 1.5), '');
+  assert.equal(subs.parse('WEBVTT\n\n00:01.000 --> 00:02.000 align:start\nVTT line')[0].start, 1);
+  assert.equal(subs.decode(new Uint8Array([0x43, 0x61, 0x66, 0xe9, 0x20, 0x93, 0x6f, 0x6b, 0x94])), 'Café “ok”');
+  assert.equal(subs.decode(new Uint8Array(Buffer.from('﻿Música ✓'))), 'Música ✓');
+  // Search: file fingerprint first, then title-only when the host refuses ranges.
+  const seen = [];
+  t.mock.method(global, 'fetch', async (url, opts) => {
+    seen.push(String(url));
+    if (String(url).startsWith('https://media.example')) return new Response('no', { status: 200 });
+    return Response.json({ subtitles: [
+      { id: 'a', url: 'https://subs.example/a.srt', lang: 'eng' },
+      { id: 'b', url: 'https://subs.example/b.srt', lang: 'eng', m: 'h' },
+      { id: 'c', url: 'https://subs.example/c.srt', lang: 'spa' },
+      { id: 'd', url: 'http://subs.example/d.srt', lang: 'eng' },
+    ] });
+  });
+  const found = await subs.search({ type: 'series', id: 'tt1:2:3', lang: 'en', source: { uri: 'https://media.example/f.mkv' }, filename: 'Show.S02E03.mkv' });
+  assert.deepEqual(found.map(s => [s.id, s.match]), [['b', 'file'], ['a', 'title']]);
+  assert.equal(seen.at(-1), 'https://opensubtitles-v3.strem.io/subtitles/series/tt1:2:3/filename=Show.S02E03.mkv.json');
+});
