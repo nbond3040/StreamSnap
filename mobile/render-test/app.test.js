@@ -1,0 +1,129 @@
+'use strict';
+const { MOBILE } = require('./setup');
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const React = require('react');
+const TR = require('react-test-renderer');
+const store = require('expo-secure-store');
+const act = TR.act;
+const words = r => r.root.findAll(n => n.type === 'Text').map(n => [].concat(n.props.children).join('')).join(' | ');
+const has = (r, re, yes = true) => { const w = words(r); assert.equal(re.test(w), yes, (yes ? 'missing ' : 'unexpected ') + re + ' in: ' + w.slice(0, 900)); };
+const byLabel = (r, label) => r.root.findAll(n => typeof n.type === 'string' && n.props.accessibilityLabel === label);
+const press = (r, label) => { const [n] = byLabel(r, label); assert.ok(n, 'no button ' + label + ' in ' + words(r).slice(0, 300)); act(() => { n.props.onPress(); }); };
+const flush = async (n = 8) => { for (let i = 0; i < n; i++) await act(async () => { await new Promise(r => setImmediate(r)); }); };
+const tabPress = (r, name) => { const n = r.root.findAll(x => x.type === 'Pressable' && words({ root: x }).includes(name))[0]; act(() => { n.props.onPress(); }); };
+
+const meta = (id, name, extra = {}) => ({ id, name, poster: 'https://img.example/' + id + '.jpg', background: 'https://img.example/bg-' + id + '.jpg', releaseInfo: '2024', description: 'About ' + name, ...extra });
+function fakeFetch(url) {
+  url = String(url);
+  if (url.includes('/catalog/') && url.includes('search=Jane')) return Response.json({ metas: [meta('tt8', 'Jane Film'), meta('tt9', 'Unrelated Jane')] });
+  if (url.includes('cinemeta') && url.includes('/catalog/movie/')) return Response.json({ metas: url.includes('search=') ? [meta('tt7', 'Found Film')] : [meta('tt1', 'Big Movie'), meta('tt2', 'Other Movie')] });
+  if (url.includes('cinemeta') && url.includes('/catalog/series/')) return Response.json({ metas: [meta('tt3', 'Big Show')] });
+  if (url.includes('kitsu') && url.includes('/catalog/')) return Response.json({ metas: [meta('kitsu:1', 'Anime One', { kitsu_id: 1 })] });
+  if (url.includes('/meta/movie/tt8')) return Response.json({ meta: meta('tt8', 'Jane Film', { cast: ['Jane Doe'] }) });
+  if (url.includes('/meta/movie/tt9')) return Response.json({ meta: meta('tt9', 'Unrelated Jane', { cast: ['Someone Else'] }) });
+  if (url.includes('/meta/movie/')) return Response.json({ meta: meta('tt7', 'Found Film', { cast: ['Jane Doe', 'John Roe'], director: ['Ann Director'] }) });
+  if (url.includes('/meta/')) return Response.json({ meta: meta('tt3', 'Big Show', { videos: [{ id: 'tt3:1:1', season: 1, episode: 1, title: 'Pilot', released: '2024-01-01' }] }) });
+  return new Response('{}', { status: 404 });
+}
+
+test('app: Home rows, global search and opening a title', async t => {
+  t.mock.method(global, 'fetch', async url => fakeFetch(url));
+  await store.setItemAsync('streamsnap.config', JSON.stringify({ realDebridKey: 'x' }));
+  const App = require(MOBILE + '/App.js').default;
+  let r;
+  await act(async () => { r = TR.create(React.createElement(App)); });
+  await flush();
+  has(r, /Popular movies/);
+  has(r, /Big Movie/);
+  has(r, /Big Show/);
+  has(r, /Anime One/);
+  has(r, /POPULAR NOW/);
+  const [input] = r.root.findAll(n => n.type === 'TextInput' && /Search movies, series/.test(n.props.placeholder));
+  act(() => input.props.onChangeText('found'));
+  act(() => input.props.onSubmitEditing());
+  await flush();
+  has(r, /Found Film/);
+  has(r, /Movies/);
+  press(r, 'Found Film');
+  await flush();
+  has(r, /My list/);
+  has(r, /CAST/);
+  has(r, /Ann Director/);
+  assert.ok(r.root.findAll(n => n.type === 'Image' && n.props.source?.uri === 'https://img.example/bg-tt7.jpg').length, 'backdrop');
+  press(r, 'More from Jane Doe');
+  for (let i = 0; i < 10 && !/Jane Film/.test(words(r)); i++) await flush();
+  has(r, /Jane Film/);
+  has(r, /Unrelated Jane/, false);
+  has(r, /best-known work/);
+  act(() => r.unmount());
+});
+
+test('app: Live TV hides groups, shows channel numbers and now/next', async t => {
+  const now = Math.floor(Date.now() / 1000);
+  t.mock.method(global, 'fetch', async url => {
+    const u = new URL(String(url));
+    const action = u.searchParams.get('action');
+    if (action === 'get_live_categories') return Response.json([{ category_id: 1, category_name: 'News' }, { category_id: 2, category_name: 'Shopping' }]);
+    if (action === 'get_live_streams') return Response.json([
+      { stream_id: 11, num: 101, name: 'World News', category_id: '1' },
+      { stream_id: 12, num: 102, name: 'Buy Stuff', category_id: '2' }]);
+    if (action === 'get_short_epg') return Response.json({ epg_listings: [
+      { title: Buffer.from('Morning Show').toString('base64'), start_timestamp: now - 600, stop_timestamp: now + 600 },
+      { title: Buffer.from('Late Show').toString('base64'), start_timestamp: now + 600, stop_timestamp: now + 1800 }] });
+    return fakeFetch(url);
+  });
+  await store.setItemAsync('streamsnap.config', JSON.stringify({ base: 'tv.example', user: 'u', pass: 'p' }));
+  const App = require(MOBILE + '/App.js').default;
+  let r;
+  await act(async () => { r = TR.create(React.createElement(App)); });
+  await flush();
+  has(r, /World News/);
+  has(r, /Buy Stuff/);
+  has(r, /#101/);
+  // Now/next arrives for visible rows.
+  const list = r.root.findAll(n => n.props.onViewableItemsChanged && n.props.data)[0];
+  act(() => list.props.onViewableItemsChanged({ viewableItems: list.props.data.map(item => ({ item })) }));
+  await act(async () => { await new Promise(res => setTimeout(res, 800)); });
+  await flush();
+  has(r, /Morning Show/);
+  has(r, /Next .*Late Show/);
+  press(r, 'All groups');
+  press(r, 'Hide Shopping');
+  press(r, 'Close');
+  await flush(2);
+  has(r, /Buy Stuff/, false);
+  has(r, /World News/);
+  act(() => r.unmount());
+});
+
+test('app: appearance changes re-theme the app and keep you where you were; other settings save on change', async t => {
+  t.mock.method(global, 'fetch', async url => fakeFetch(url));
+  await store.setItemAsync('streamsnap.config', JSON.stringify({ realDebridKey: 'x' }));
+  const App = require(MOBILE + '/App.js').default;
+  const ui = require(MOBILE + '/ui.js');
+  let r;
+  await act(async () => { r = TR.create(React.createElement(App)); });
+  await flush();
+  tabPress(r, 'Settings');
+  await flush(2);
+  has(r, /Appearance/);
+  const darkBg = ui.C.bg;
+  const light = r.root.findAll(n => n.type === 'Pressable' && words({ root: n }) === 'Light')[0];
+  act(() => { light.props.onPress(); });
+  await flush(3);
+  assert.notEqual(ui.C.bg, darkBg);
+  assert.equal(ui.C.light, true);
+  assert.equal(ui.s.root.backgroundColor, ui.C.bg);
+  has(r, /Appearance/, true);
+  // Player controls stay dark.
+  assert.equal(ui.CD.light, false);
+  press(r, 'Ocean');
+  await flush(3);
+  const sw = r.root.findAll(n => n.type === 'Switch' && n.props.accessibilityLabel === 'Turn movies and shows to landscape')[0];
+  act(() => sw.props.onValueChange(false));
+  await flush(3);
+  assert.equal(JSON.parse(await store.getItemAsync('streamsnap.config')).rotate, false, 'saved without pressing Save');
+  act(() => r.unmount());
+  ui.applyTheme({}, 'dark');
+});
