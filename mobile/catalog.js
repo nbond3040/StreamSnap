@@ -111,6 +111,8 @@ async function browse(cfg, page, signal) {
     const film = type === 'movie' || (anime && (meta.subtype === 'movie' || episodes.length <= 1));
     return { ...title({ ...meta, id }, film ? 'movie' : 'series', anime), episodes: film ? [] : episodes,
       description: meta.description, genres: meta.genres || [], runtime: meta.runtime, rating: meta.imdbRating,
+      background: https(meta.background), cast: (meta.cast || []).slice(0, 12), director: meta.director || [],
+      year: meta.year || meta.releaseInfo,
       credits: [...(meta.director || []), ...(meta.cast || [])].slice(0, 8).join(' · ') };
   }
   if (page.kind === 'sources') {
@@ -152,9 +154,11 @@ function warning(s) {
   return '';
 }
 
+const https = v => typeof v === 'string' && /^https:\/\/[^\s]+$/i.test(v) ? v : '';
 function title(m, type, anime) {
   return { id: m.id || (anime && 'kitsu:' + m.kitsu_id), type, anime: !!anime,
-    name: String(m.name || m.title || m.id), subtitle: String(m.releaseInfo || m.year || ''), logo: m.poster || '' };
+    name: String(m.name || m.title || m.id), subtitle: String(m.releaseInfo || m.year || ''), logo: m.poster || '',
+    background: https(m.background), description: typeof m.description === 'string' ? m.description : '' };
 }
 
 async function providerList(cfg, slot, signal) {

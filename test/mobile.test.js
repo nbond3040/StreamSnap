@@ -157,3 +157,30 @@ test('mobile subtitles: same fingerprint as desktop, SRT/VTT parsing, legacy enc
   assert.deepEqual(found.map(s => [s.id, s.match]), [['b', 'file'], ['a', 'title']]);
   assert.equal(seen.at(-1), 'https://opensubtitles-v3.strem.io/subtitles/series/tt1:2:3/filename=Show.S02E03.mkv.json');
 });
+
+test('mobile Home: resume what is unfinished, offer the next episode, flag new episodes in My list', () => {
+  const { home } = require('../mobile/home-model');
+  const { progress } = require('../mobile/model');
+  const show = { id: 'tt9', type: 'series', name: 'Show', logo: '' };
+  const film = { id: 'tt5', type: 'movie', name: 'Film', logo: '' };
+  const ep = (season, episode, released, upcoming = false) => ({ id: 'tt9:' + season + ':' + episode, season, episode, name: 'E' + episode, released, upcoming });
+  const now = Date.parse('2026-12-12T00:00:00Z');
+  const episodes = [ep(1, 1, '2026-01-01'), ep(1, 2, '2026-01-08'), ep(1, 3, '2026-12-05'), ep(1, 4, '2027-01-01', true)];
+  let history = progress([], show, episodes[0], 0, 0, true);
+  history = progress(history, film, null, 1200, 6000);
+  history = progress(history, show, episodes[1], 0, 0, true);
+  const data = { history, saved: [show], dismissed: [] };
+  assert.deepEqual(home.seriesToCheck(data).map(t => t.id), ['tt9', 'tt5']);
+  const info = new Map([['tt9', { episodes, background: 'https://img.example/b.jpg' }]]);
+  const { cont, saved, hero } = home.rows(data, info, now);
+  assert.deepEqual(cont.map(c => [c.key, !!c.next, c.note]), [['tt9:1:3', true, 'Up next · S1 · E3'], ['tt5', false, '80 min left']]);
+  assert.equal(cont[0].title.episodes.length, 4);
+  assert.equal(saved[0].fresh, true);
+  assert.equal(hero.label, 'UP NEXT');
+  // Dismissed, or nothing released after the last one watched: no up-next card.
+  assert.equal(home.rows({ ...data, dismissed: ['tt9:1:3'] }, info, now).cont.length, 1);
+  const caught = progress(history, show, episodes[2], 0, 0, true);
+  const after = home.rows({ ...data, history: caught }, info, now);
+  assert.deepEqual(after.cont.map(c => c.key), ['tt5']);
+  assert.equal(after.saved[0].fresh, undefined, 'watched: not new');
+});

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { FlatList, ScrollView, Text, useWindowDimensions, View } from 'react-native';
 import { browse } from './catalog';
+import Home from './Home';
 import { compact, mediaId, progress, tag } from './model';
 import { Art, Button, C, Choices, Header, Icon, Notice, Search, Tap, elapsed, s, useRequest } from './ui';
 
@@ -44,8 +45,16 @@ function Catalog({ page, open, history }) {
 
 const genres = ['Action', 'Animation', 'Comedy', 'Crime', 'Documentary', 'Drama', 'Family', 'Fantasy', 'Horror',
   'Mystery', 'Romance', 'Sci-Fi', 'Thriller'];
-export function Discover({ open, data }) {
-  const [kind, select] = useState('movie');
+export function Discover(props) {
+  const [kind, select] = useState('home');
+  if (kind === 'home') return <View style={s.flex}>
+    <View style={{ paddingHorizontal: 14, paddingBottom: 6 }}><Choices value={kind} choose={select} items={kinds} /></View>
+    <Home {...props} browseKind={select} />
+  </View>;
+  return <Browse {...props} kind={kind} select={select} />;
+}
+const kinds = [['home', 'Home'], ['movie', 'Movies'], ['series', 'Series'], ['anime', 'Anime']];
+function Browse({ open, data, kind, select }) {
   const [term, type] = useState('');
   const [query, search] = useState('');
   const [filter, choose] = useState('');
@@ -53,7 +62,7 @@ export function Discover({ open, data }) {
   const page = { kind, query, genre: anime ? '' : filter, sort: anime ? filter : '' };
   return <View style={s.flex}>
     <View style={{ paddingHorizontal: 14, gap: 6, paddingBottom: 8 }}>
-      <Choices value={kind} choose={v => { select(v); choose(''); }} items={[['movie', 'Movies'], ['series', 'Series'], ['anime', 'Anime']]} />
+      <Choices value={kind} choose={v => { select(v); choose(''); }} items={kinds} />
       <Search placeholder={'Search ' + (kind === 'movie' ? 'movies' : kind)} value={term} change={type} submit={search} />
       {!query && <Choices key={kind} value={filter} choose={choose} items={anime ?
         [['', 'Trending'], ['popular', 'Popular'], ['airing', 'Airing'], ['rating', 'Top rated']] :

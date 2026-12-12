@@ -45,7 +45,10 @@ function Shell({ initial }) {
   const [request, find] = useState(null);
   const [session, watch] = useState(null);
   const diagnostics = useRef({ stalls: 0, switches: 0, log: [] }).current;
-  const channels = useChannels(cfg, tab === 'live' || tab === 'nba');
+  // Once loaded, the channel list stays: Home search and favourites use it too.
+  const [wantChannels, want] = useState(false);
+  useEffect(() => { if (tab === 'live' || tab === 'nba' || tab === 'discover') want(true); }, [tab]);
+  const channels = useChannels(cfg, wantChannels);
   const downloads = useDownloads(edit, !!session);
   const writes = useRef(Promise.resolve());
   useEffect(() => {
