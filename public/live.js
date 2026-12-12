@@ -555,9 +555,21 @@ const Live = (() => {
   async function pollSession() {
     if (!sid || $('#livePlayer').hidden) return;
     const mine = sid;
-    try { const st = await api(`/live/session?sid=${mine}`); if (mine === sid) { sess = st; showSource({ provider: st.provider, providerIdx: st.providerIdx }); } } catch { /* next time */ }
+    const v = $('#liveVideo'), ahead = v && v.buffered.length ? Math.max(0, v.buffered.end(v.buffered.length - 1) - v.currentTime) : 0;
+    try { const st = await api(`/live/session?sid=${mine}&ahead=${ahead.toFixed(1)}`); if (mine === sid) { sess = st; showSource({ provider: st.provider, providerIdx: st.providerIdx }); } } catch { /* next time */ }
   }
   setInterval(pollSession, 8000);
+  // Audio delay for the channel playing ([ earlier, ] later, \ back to 0): remembered per channel (copies of a channel carry the
+  // sound at different offsets), applied a moment after the last press by a seamless rejoin
+  let delayNow = 0, delayTimer = null;
+  function nudgeAudio(d) {
+    if (!sid) return;
+    delayNow = d == null ? 0 : Math.max(-3000, Math.min(3000, ((sess && sess.audioDelay) ?? delayNow) + d));
+    if (sess) sess.audioDelay = delayNow;
+    toast(delayNow ? `Sound ${Math.abs(delayNow)} ms ${delayNow > 0 ? 'later' : 'earlier'} on this channel ([ ] to adjust, \\ to reset)` : 'Sound back in its original timing on this channel');
+    clearTimeout(delayTimer);
+    delayTimer = setTimeout(() => api('/live/audiodelay', { sid, ms: delayNow }).then(() => Diag.log('live.audiodelay.set', { ms: delayNow })).catch((err) => toast(err.message)), 700);
+  }
   async function switchSource(reason = 'manual') {
     if (!sid) return;
     try {
@@ -1027,6 +1039,7 @@ const Live = (() => {
     else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); setVol((video.muted ? 0 : video.volume) + (e.key === 'ArrowRight' ? 0.05 : -0.05)); }   // the controls show while keys are pressed, slider included
     else if (e.key.toLowerCase() === 'r') refresh();
     else if (e.key.toLowerCase() === 'b' && !$('#lpSwap').hidden) switchSource('manual');
+    else if (e.key === '[' || e.key === ']' || e.key === '\\') nudgeAudio(e.key === '\\' ? null : e.key === ']' ? 50 : -50);
     else if (e.key.toLowerCase() === 'p') pip();
     else if (e.key.toLowerCase() === 'u' && vsrAvailable()) setVsr(!vsrWanted());
     else if (e.key === 'Escape' && !document.fullscreenElement) close();

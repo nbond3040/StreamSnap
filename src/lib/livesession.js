@@ -95,7 +95,7 @@ class Source {
   push(buf) {
     const now = Date.now();
     if (!this.firstData) this.firstData = now;
-    this.lastData = now;
+    this.lastData = now; this.quietWaitLogged = false;
     this.ring.push({ n: this.n++, t: now, buf, epoch: this.epoch }); this.ringBytes += buf.length;
     while (this.ring.length > 2 && (now - this.ring[0].t > RING_MS || this.ringBytes > RING_MAX)) this.ringBytes -= this.ring.shift().buf.length;
     this.wake();
@@ -255,9 +255,29 @@ class Session {
     const recording = providers.list(this.cfg).filter((p) => recs.has(p.idx)).map((p) => p.label);
     return { provider: a ? a.label : '', providerIdx: a ? a.p : 0, channel: a ? a.id : this.primary, via: a ? a.via : '', recording,
       standby: s ? { label: s.label, channel: s.id, state: s.healthy() ? 'ready' : s.state, same: this.sameAsActive(s.id) } : null, providers: providers.list(this.cfg).length,
-      lag: a ? a.lag : 0, cushion: this.extra };
+      lag: a ? a.lag : 0, cushion: this.extra, audioDelay: a ? livehistory.audioDelay(a.id) : 0 };
   }
 
+  /** Quiet, but the player still has plenty to play (it reports its buffer): a late segment usually turns up, and every switch is
+   *  a jump (six switches in five minutes once, each at 17-18 s of quiet, with 24-27 s still buffered). Held until the player is
+   *  down to 15 s, or 35 s of quiet. */
+  holdQuiet(a, now) {
+    const left = this.playerBuffer();
+    if (!(left != null && left > 15 && now - a.lastData < 35000)) return false;
+    if (!a.quietWaitLogged) { a.quietWaitLogged = true; diag.log('live.quiet.wait', { key: a.key, secs: Math.round((now - a.lastData) / 1000), buffered: Math.round(left) }); }
+    return true;
+  }
+  /** The player says how much it has buffered (with each status poll): what's left now, counting the time since. */
+  noteBuffer(s) { if (s >= 0) this.buffered = { s, at: Date.now() }; }
+  playerBuffer() { const b = this.buffered; return b && Date.now() - b.at < 30000 ? b.s - (Date.now() - b.at) / 1000 : null; }
+  /** The viewer moved the sound on the channel playing: applied by rejoining on the same connection (seamless). */
+  setAudioDelay(ms) {
+    const a = this.active; if (!a) return null;
+    livehistory.setAudioDelay(a.id, ms);
+    diag.log('live.audiodelay', { key: a.key, ms: livehistory.audioDelay(a.id) });
+    if (this.pipe) this.pipe.finish();
+    return livehistory.audioDelay(a.id);
+  }
   /** The player asks for (more of) this tune's stream. */
   async serve(res, req = {}) {
     this.detachedAt = 0;
@@ -425,7 +445,7 @@ class Session {
       // the active source stopped sending, or ended: move to the standby if it's ready; else end the response, and the player's
       // next request reconnects this one (and joins on where it left off)
       if (a.state === 'live') livehistory.watched(a.p, 1000);
-      if (a.state === 'live' && now - a.lastData > a.silentMs()) {
+      if (a.state === 'live' && now - a.lastData > a.silentMs() && !this.holdQuiet(a, now)) {
         const sb = this.standby, fresh = !!(sb && sb.fresh());
         diag.log('live.source.silent', { key: a.key, secs: Math.round((now - a.lastData) / 1000), via: a.via, standby: sb ? (fresh ? 'receiving' : sb.healthy() ? 'quiet too' : sb.state) : null });
         livehistory.incident(a.p, 'silent');
@@ -562,7 +582,8 @@ class Pipe {
     while (this.tail.length > 1 && (now - this.tail[0].t > TAIL_MS || this.tailSize > TAIL_MAX)) this.tailSize -= this.tail.shift().buf.length;
   }
   async start(at, note) {
-    const { src, res, session } = this, { delayMs, maxH, maxFps, vsr: vsrMode, vsrSkip } = session.opts;
+    const { src, res, session } = this, { maxH, maxFps, vsr: vsrMode, vsrSkip } = session.opts;
+    const delayMs = (session.opts.delayMs || 0) + livehistory.audioDelay(src.id);   // (the viewer's audio delay for this channel)
     const info = await src.info();
     if (this.stopped) return;
     await gpuenc.detect();

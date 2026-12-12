@@ -744,7 +744,14 @@ function createServer(port) {
     // The playing tune's providers: which one is playing, and what's standing by (the player shows it)
     async 'GET /api/live/session'(req, q) {
       const ss = livesession.get(q.get('sid') || '');
+      if (ss && q.get('ahead') != null) ss.noteBuffer(Math.max(0, Math.min(300, Number(q.get('ahead')) || 0)));   // the player's buffer
       return ss ? ss.status() : { provider: '', standby: null };
+    },
+    // the viewer's audio delay for the channel playing (kept per channel; applied by a seamless rejoin)
+    async 'POST /api/live/audiodelay'(req) {
+      const b = await readBody(req), ss = livesession.get(String(b.sid || ''));
+      if (!ss) throw new HttpError(404, 'Nothing is playing.');
+      return { ms: ss.setAudioDelay(Number(b.ms) || 0) };
     },
     // Switch to the stand-by now: the viewer's button, or the player seeing the stream stall over and over
     async 'POST /api/live/switch'(req) {

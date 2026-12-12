@@ -60,7 +60,8 @@ const DEFAULTS = {
   themeMode: 'dark',           // dark | light | system
   pureBlack: false,            // true-black backgrounds in dark mode
   uiRaster: 'cpu',             // Linux: the app's pages drawn on the processor (cpu) or the graphics card (gpu); video uses the graphics card either way
-  windowSystem: 'wayland',     // Linux on Wayland: wayland (native: XWayland flashed white on a KDE laptop with two graphics chips) | x11 (XWayland)
+  windowSystem: 'x11',         // Linux on Wayland: x11 (XWayland) | wayland (native: on a KDE laptop with two graphics chips its graphics process
+                               // couldn't make buffers, restarted three times and Chromium fell back to drawing everything on the processor)
   windowSystemSet: false,      // chosen in Settings: until then the default above applies (older configs saved 'x11' as theirs)
 };
 

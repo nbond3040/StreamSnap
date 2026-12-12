@@ -235,3 +235,27 @@ test('RTX Video Super Resolution in trouble: off for the rest of the tune, the s
   assert.equal(started.length, 1);
   assert.deepEqual(started[0].slice(2), [{ n: 3, off: 0 }, { reason: 'silent' }], 'from the same point, with the same note');
 });
+
+test('a quiet copy is not switched away from while the player still has plenty buffered', async (t) => {
+  const clock = withClock(t);
+  const ss = session(t, [P2 + 7]);
+  const a = ss.active = fakeSource(1), b = ss.standby = fakeSource(P2 + 7);
+  for (const s of [a, b]) { s.via = 'hls'; s.target = 11; s.lastSegDur = 11; }
+  ss.pipe = { src: a, finishing: false, lastSentAt: Date.now(), tailBytes: () => null, finish() {}, kill() {} };
+  ss.noteBuffer(27); b.lastData = Date.now() - 3000;
+  a.lastData = Date.now() - 18000;
+  await ss.tick();
+  assert.equal(ss.active, a, '27 s buffered: wait for the late segment');
+  clock.advance(10000); b.lastData = Date.now() - 2000;   // nothing came; the player is now down to ~17 s
+  await ss.tick();
+  assert.equal(ss.active, a);
+  clock.advance(3000); b.lastData = Date.now() - 2000;    // ~14 s left: switch now
+  await ss.tick();
+  assert.equal(ss.active, b); assert.equal(ss.switchNote.reason, 'silent');
+});
+
+test('the audio delay is kept per channel', () => {
+  livehistory.setAudioDelay(4242, 250); livehistory.setAudioDelay(P2 + 4242, -100);
+  assert.equal(livehistory.audioDelay(4242), 250); assert.equal(livehistory.audioDelay(P2 + 4242), -100); assert.equal(livehistory.audioDelay(1), 0);
+  livehistory.setAudioDelay(4242, 99999); assert.equal(livehistory.audioDelay(4242), 3000, 'capped');
+});
