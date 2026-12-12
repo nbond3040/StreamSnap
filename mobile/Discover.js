@@ -186,6 +186,7 @@ export function Sources({ cfg, request, close, settings, data, watch, downloads 
       renderItem={({ item }) => <View style={[s.row, s.item]}>
         <Tap style={[s.flex, { gap: 4 }]} onPress={() => play(item)}>
           <Text style={s.name}>{item.name}</Text>
+          {!!item.warn && <Text style={[s.small, { color: C.warn }]}>{item.warn}</Text>}
           <Text style={s.small} numberOfLines={3}>{item.subtitle}</Text>
         </Tap>
         {!saved && <Button plain icon="download-outline" label={'Download ' + item.name} disabled={!!downloads.job}

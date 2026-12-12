@@ -54,6 +54,10 @@ function parseStream(s) {
     languageLine: lines.slice(info + 1).join(' '),
     cached: /\[RD\+\]/.test(name),
     hdr: /\b(hdr10\+?|hdr|dv|dolby[ .-]?vision)\b/i.test(text),
+    // Dolby Vision, and whether an HDR10 picture comes with it: a phone without Dolby Vision shows a DV-only file (profile 5, most
+    // web releases tagged just "DV") in wrong, purple-green colours, but plays the HDR10 layer of a "DV HDR10" one
+    dv: /\b(dv|dovi|dolby[ .-]?vision)\b/i.test(text),
+    hdr10: /\b(hdr10\+?|hdr)\b/i.test(text),
     cam: /\b(cam|camrip|hdcam|ts|hdts|telesync|tc|scr|screener|hdtc)\b/i.test(text),
     source,
     codec,

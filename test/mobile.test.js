@@ -88,3 +88,17 @@ test('HTTPS remains the default and validation errors never echo a pasted login'
     assert.throws(() => settings({ ...input, base }), e => !/viewer|fixture|stream\.example/.test(e.message));
   }
 });
+
+test('mobile: Android ranking plays HEVC natively, keeps DTS/TrueHD and Dolby Vision-only files last', () => {
+  const { selectStreams } = require('../src/lib/select');
+  const { parseStream } = require('../src/lib/stream-options');
+  const mk = (title) => parseStream({ name: 'Torrentio\n1080p [RD+]', title: `${title}\n👤 50 💾 4 GB ⚙️ X`, url: 'https://x.example/' + encodeURIComponent(title) });
+  const files = ['Show.S01E01.1080p.WEB-DL.DTS-HD.MA.5.1.x265-A.mkv', 'Show.S01E01.1080p.WEB-DL.DV.x265.DDP5.1-B.mkv',
+    'Show.S01E01.1080p.WEB-DL.DV.HDR10.x265.DDP5.1-C.mkv', 'Show.S01E01.1080p.WEB-DL.x265.10bit.AAC-D.mkv'].map(mk);
+  assert.equal(files[1].dv, true); assert.equal(files[1].hdr10, false); assert.equal(files[2].hdr10, true);
+  const rules = { nativeLanguage: 'en', includeMultiAudio: true, assumeUntaggedNative: true, hdrPolicy: 'allow', resolutions: ['1080p'] };
+  const pick = selectStreams(files, rules, { ffmpeg: false, device: 'android' }).picks[0];
+  const order = [pick.stream, ...pick.alternatives].map((s) => s.filename.slice(-5, -4));
+  assert.deepEqual(order.slice(-2).sort(), ['A', 'B'], `DTS and DV-only last: ${order}`);
+  assert.equal(order[0], 'D', 'HEVC 10-bit with AAC plays as it is on a phone');
+});

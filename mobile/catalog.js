@@ -120,13 +120,16 @@ async function browse(cfg, page, signal) {
     const rules = { nativeLanguage: cfg.nativeLanguage, includeMultiAudio: cfg.multi, assumeUntaggedNative: true,
       hdrPolicy: cfg.hdr, resolutions: qualities.slice(qualities.indexOf(cfg.quality)) };
     const candidates = page.anime ? forKind(streams, page.audio || cfg.animeAudio) : streams;
-    let { picks } = selectStreams(candidates, rules, { ffmpeg: false, ignoreLanguage: page.anime });
+    // (device: what this phone decodes itself: HEVC yes, DTS/TrueHD sound and Dolby Vision-only pictures no; src/lib/select.js)
+    const device = typeof navigator !== 'undefined' && navigator.product === 'ReactNative' && require('react-native').Platform.OS === 'android' ? 'android' : undefined;
+    let { picks } = selectStreams(candidates, rules, { ffmpeg: false, device, ignoreLanguage: page.anime });
     const fallback = !picks.length && !page.anime;
-    if (fallback) picks = selectStreams(candidates, rules, { ffmpeg: false, ignoreLanguage: true }).picks;
+    if (fallback) picks = selectStreams(candidates, rules, { ffmpeg: false, device, ignoreLanguage: true }).picks;
     return picks.flatMap(p => [p.stream, ...p.alternatives].map((s, i) => ({
       id: p.resolution + '-' + i, name: [p.resolution, s.hdr && 'HDR', s.codec, s.audio,
         page.anime && classify(s).kind.toUpperCase(), s.size && (s.size / 1e9).toFixed(1) + ' GB'].filter(Boolean).join(' · '),
       subtitle: s.filename, fallback, size: s.size, source: { uri: s.url, contentType: 'progressive' },
+      warn: warning(s),
     })));
   }
   const anime = page.kind === 'anime';
@@ -137,6 +140,15 @@ async function browse(cfg, page, signal) {
   const { metas } = await json(list + (parts.length ? '/' + parts.join('&') : '') + '.json', signal);
   return (metas || []).map(m => title(m, anime ? (m.subtype === 'movie' ? 'movie' : 'series') : page.kind, anime))
     .filter(m => anime ? /^kitsu:\d+$/.test(m.id) : /^tt\d+$/.test(m.id));
+}
+
+// What may not work on this device, from the ranking's notes (src/lib/select.js, Android profile)
+function warning(s) {
+  const n = s.notes || [];
+  if (n.includes('no-audio')) return 'Sound may not play on this device (' + (s.audio === 'truehd' ? 'TrueHD' : 'DTS') + ')';
+  if (n.includes('dolby-vision-only')) return 'Dolby Vision only: colours may look wrong on this device';
+  if (n.includes('av1')) return 'AV1: needs a recent device';
+  return '';
 }
 
 function title(m, type, anime) {

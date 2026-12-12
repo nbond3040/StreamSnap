@@ -11,7 +11,21 @@ const LANG_SCORE = { tagged: 15, multi: 5, untagged: 0 };
 // transcode, which is slower to start and can be CPU-bound. Larger frames cost more to transcode.
 const PIXELS = { '2160p': 4, '1440p': 2.2, '1080p': 1, '720p': 0.45, '576p': 0.3, '480p': 0.25, '360p': 0.15 };
 const NATIVE_AUDIO = new Set(['', 'aac', 'opus']);
+// An Android phone or TV box plays the file itself (no conversion): HEVC and 10-bit are decoded in hardware, AV1 only on newer
+// devices, Dolby Digital (AC3/E-AC3) on most but not all, DTS and TrueHD on almost none (the video plays silent), and Dolby Vision
+// without an HDR10 layer in the wrong colours.
+const ANDROID_AUDIO = { '': 0, aac: 0, opus: 0, ac3: 3, eac3: 4, dts: 35, truehd: 35 };
+function androidPlayability(s) {
+  let pen = 0; const notes = [];
+  if (s.codec === 'av1') { pen += 6; notes.push('av1'); }
+  const a = ANDROID_AUDIO[s.audio] ?? 6;
+  if (a >= 30) notes.push('no-audio'); else if (a) notes.push('audio-maybe');
+  pen += a;
+  if (s.dv && !s.hdr10) { pen += 30; notes.push('dolby-vision-only'); }
+  return { pen, notes };
+}
 function playability(s, opts) {
+  if (opts.device === 'android') return androidPlayability(s);
   let pen = 0; const notes = [];
   const px = PIXELS[s.resolution] || 1;
   if (s.codec === 'hevc' || s.codec === 'av1') { pen += 6 * px + (s.bit10 ? 3 * px : 0); notes.push('transcode'); }
