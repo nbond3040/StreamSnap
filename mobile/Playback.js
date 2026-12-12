@@ -240,7 +240,8 @@ function Seek({ time, buffered, duration, seek, hold }) {
 
 // One touch surface over the video: tap shows or hides the controls,
 // double-tap on either side jumps (further taps keep adding), a sideways drag
-// scrubs, and a pinch switches between fitting and filling the screen.
+// scrubs, a vertical swipe changes channel (live), and a pinch switches
+// between fitting and filling the screen.
 function Surface({ handlers }) {
   const h = useRef(handlers);
   h.current = handlers;
@@ -278,9 +279,11 @@ function Surface({ handlers }) {
           h.current.scrubStart();
         }
         if (g.mode === 'scrub') h.current.scrub(st.dx);
+        if (g.mode === null && h.current.swipe && Math.abs(st.dy) > 50 && Math.abs(st.dy) > 2 * Math.abs(st.dx)) g.mode = 'swipe';
       },
       onPanResponderRelease: (e, st) => {
         if (g.mode === 'scrub') return h.current.scrubEnd(true);
+        if (g.mode === 'swipe') return h.current.swipe(st.dy < 0 ? 1 : -1);
         if (g.mode === 'pinch') {
           if (g.scale > 1.15) h.current.pinch('cover');
           else if (g.scale < 0.87) h.current.pinch('contain');
@@ -453,6 +456,8 @@ function Native({ cfg, session, channel, ts, position, callbacks, paused, fit, s
     scrubStart: () => setScrub({ from: player.currentTime, to: player.currentTime }),
     scrubEnd: commit => setScrub(v => { if (commit && v) seekTo(v.to); return null; }),
     pinch: locked ? null : mode => setFit(mode),
+    // Live: swipe up for the next channel, down for the previous one.
+    swipe: live && !locked ? dir => actions.step(dir) : null,
   };
   function pictureInPicture() {
     controls(false);

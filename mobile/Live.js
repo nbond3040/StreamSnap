@@ -98,9 +98,9 @@ function useOnAir(cfg, visible, enabled, now) {
   return cache;
 }
 
-export function ChannelRow({ channel: c, play, info, favorite, saved, programme }) {
+export function ChannelRow({ channel: c, play, info, favorite, saved, programme, progress, next, number }) {
   const title = c.label || c.name;
-  const meta = [provider(c), c.group || c.category, c.start && clock(c.start),
+  const meta = [number && c.num && '#' + c.num, provider(c), c.group || c.category, c.start && clock(c.start),
     c.feeds?.length > 1 && c.feeds.length + ' feeds'].filter(Boolean).join('  ·  ');
   return <View style={[s.row, s.item, { gap: 0 }]}>
     <Tap style={[s.row, s.flex, { minHeight: 50 }]} label={'Play ' + title} onPress={play} onLongPress={info}>
@@ -108,6 +108,9 @@ export function ChannelRow({ channel: c, play, info, favorite, saved, programme 
       <View style={s.flex}>
         <Text style={s.name} numberOfLines={2}>{title}</Text>
         {!!programme && <Text style={[s.text, { color: C.mint }]} numberOfLines={1}>{programme}</Text>}
+        {progress > 0 && <View style={{ height: 3, borderRadius: 2, backgroundColor: C.line, marginVertical: 2 }}>
+          <View style={{ height: 3, borderRadius: 2, backgroundColor: C.mint, width: Math.min(100, progress * 100) + '%' }} /></View>}
+        {!!next && <Text style={s.small} numberOfLines={1}>Next  {next}</Text>}
         <Text style={s.small} numberOfLines={1}>{meta}</Text>
       </View>
     </Tap>
@@ -116,18 +119,31 @@ export function ChannelRow({ channel: c, play, info, favorite, saved, programme 
       icon={saved ? 'star' : 'star-outline'} color={saved ? '#ffd477' : C.dim} onPress={favorite} />}
   </View>;
 }
-function Categories({ items, choose, close }) {
+function Categories({ items, choose, close, hidden, hide }) {
   const [query, set] = useState('');
+  const shown = items.filter(c => c.toLowerCase().includes(query.toLowerCase()));
   return <Sheet title="Channel groups" close={close}>
-    <View style={{ paddingHorizontal: 16 }}><Search value={query} change={set} placeholder="Find a group" /></View>
+    <View style={{ paddingHorizontal: 16, gap: 6 }}>
+      <Search value={query} change={set} placeholder="Find a group" />
+      {hide && <Text style={s.small}>Tap the eye to hide groups you never watch from All and from search.{hidden.size ? ' ' + hidden.size + ' hidden.' : ''}</Text>}
+    </View>
     <FlatList keyboardShouldPersistTaps="handled" contentContainerStyle={s.box}
-      data={['All groups', ...items.filter(c => c.toLowerCase().includes(query.toLowerCase()))]}
-      keyExtractor={(_, i) => String(i)} renderItem={({ item, index }) =>
-        <Tap style={{ minHeight: 44 }} onPress={() => choose(index ? item : '')}><Text style={s.name}>{item}</Text></Tap>} />
+      data={['', ...shown]} keyExtractor={(item, i) => i + ':' + item} renderItem={({ item }) => {
+        const off = hidden?.has(item);
+        return <View style={[s.row, { minHeight: 44 }]}>
+          <Tap style={[s.flex, { minHeight: 44, justifyContent: 'center' }]} onPress={() => choose(item)}>
+            <Text style={[s.name, off && { color: C.dim, textDecorationLine: 'line-through' }]}>{item || 'All groups'}</Text>
+          </Tap>
+          {hide && !!item && <Button plain icon={off ? 'eye-off-outline' : 'eye-outline'} color={off ? C.dim : C.ink}
+            label={(off ? 'Show ' : 'Hide ') + item} onPress={() => hide(item, !off)} />}
+        </View>;
+      }} />
+    {hide && hidden.size > 0 && <View style={{ padding: 16 }}>
+      <Button text="Show every group again" onPress={() => hide(null, false)} /></View>}
   </Sheet>;
 }
 
-export function Live({ cfg, channels, data, favorite, play, settings, visible }) {
+export function Live({ cfg, channels, data, edit, favorite, play, settings, visible }) {
   const { index, busy, error, refresh } = channels;
   const [mode, change] = useState('all');
   const [group, setGroup] = useState('');
@@ -144,6 +160,11 @@ export function Live({ cfg, channels, data, favorite, play, settings, visible })
   const onChange = useRef(({ viewableItems }) => view(viewableItems.map(v => v.item))).current;
   const term = useDeferredValue(query.trim().toLowerCase());
   const saved = useMemo(() => new Set(data.favorites), [data.favorites]);
+  const hidden = useMemo(() => new Set(data.hiddenGroups || []), [data.hiddenGroups]);
+  function hide(name, on) {
+    edit(d => ({ ...d, hiddenGroups: name === null ? [] :
+      on ? [...new Set([...(d.hiddenGroups || []), name])] : (d.hiddenGroups || []).filter(g => g !== name) }));
+  }
   const bucket = mode === 'events' ? Math.floor(now / 300000) : 0;
   const rows = useMemo(() => {
     if (mode === 'lineup') return networks(index);
@@ -153,9 +174,10 @@ export function Live({ cfg, channels, data, favorite, play, settings, visible })
     return index.rows;
   }, [index, mode, data.favorites, data.recent, bucket, visible]);
   const groups = useMemo(() => [...new Set(rows.map(c => c.group || c.category))].sort(), [rows]);
-  const filtered = useMemo(() => rows.filter(c => (!group || (c.group || c.category) === group) &&
+  // Hidden groups leave All and search; picking one from the list still shows it.
+  const filtered = useMemo(() => rows.filter(c => (group ? (c.group || c.category) === group : mode !== 'all' || !hidden.has(c.group || c.category)) &&
     (!term || (c.name + ' ' + (c.label || '') + ' ' + c.category).toLowerCase().includes(term) || String(c.num) === term)),
-  [rows, group, term]);
+  [rows, group, term, hidden, mode]);
   function watch(c) { open(null); play(c, filtered); }
   if (!cfg.base) return <Notice title="Connect your TV service" text="Add an Xtream login to see live channels, events and programme listings.">
     <Button primary icon="add" text="Add provider" onPress={settings} /></Notice>;
@@ -175,10 +197,16 @@ export function Live({ cfg, channels, data, favorite, play, settings, visible })
       ListEmptyComponent={<Notice busy={busy} title={busy ? 'Loading channels' : 'No channels here'}
         text={busy ? '' : error ? 'Check your login in Settings.' : mode === 'saved' ? 'Tap a star to save a channel.' :
           mode === 'lineup' || mode === 'events' ? 'These groups use US network and event names. Try All for every channel.' : 'Try a different group or search.'} />}
-      renderItem={({ item }) => <ChannelRow channel={item} play={() => watch(item)} info={() => open(item)}
-        saved={saved.has(item.id)} favorite={() => favorite(item.id)}
-        programme={cache.get(item.id)?.shows.find(v => v.start <= now && v.end > now)?.title} />} />
-    {sheet === 'groups' ? <Categories items={groups} choose={v => { setGroup(v); open(null); }} close={() => open(null)} />
+      renderItem={({ item }) => {
+        const shows = cache.get(item.id)?.shows || [];
+        const on = shows.find(v => v.start <= now && v.end > now);
+        const next = shows.find(v => v.start >= (on?.end || now));
+        return <ChannelRow channel={item} play={() => watch(item)} info={() => open(item)} number={mode === 'all'}
+          saved={saved.has(item.id)} favorite={() => favorite(item.id)} programme={on?.title}
+          progress={on && (now - on.start) / (on.end - on.start)} next={next && clock(next.start) + '  ' + next.title} />;
+      }} />
+    {sheet === 'groups' ? <Categories items={groups} hidden={hidden} hide={mode === 'all' ? hide : null}
+      choose={v => { setGroup(v); open(null); }} close={() => open(null)} />
       : sheet && <Guide cfg={cfg} channel={sheet} close={() => open(null)} watch={() => watch(sheet)} />}
   </View>;
 }
