@@ -30,7 +30,7 @@ function Provider({ draft, update }) {
   </>;
 }
 // Saved as soon as they change. Logins and keys wait for Save settings.
-const AUTO = new Set(['failover', 'buffer', 'multi', 'autoplay', 'quality', 'hdr', 'animeAudio', 'rotate', 'pip', 'nativeLanguage']);
+const AUTO = new Set(['autoSource', 'failover', 'buffer', 'multi', 'autoplay', 'quality', 'hdr', 'animeAudio', 'rotate', 'pip', 'nativeLanguage']);
 const VERSION = require('./app.json').expo.version;
 
 function Appearance({ look, later }) {
@@ -129,6 +129,8 @@ export default function Settings({ cfg, save, data, edit, diagnostics, look, dow
         <Text style={s.small}>With a free TMDB key: cast photos, everything a person has made, and other films in a franchise.</Text>
         <Button icon="language" text={LANGS[draft.nativeLanguage].name} onPress={() => showLanguage(true)} />
         {toggle('multi', 'Include multi-audio releases')}
+        {toggle('autoSource', 'Pick the best source automatically')}
+        <Text style={s.small}>Play starts the best match for your settings (or the release you were watching). Use the list button, or long-press an episode, to choose yourself.</Text>
         {toggle('autoplay', 'Autoplay next episode')}
         <Text style={s.name}>Maximum resolution</Text>
         {options('quality', qualities.map(v => [v, v]))}

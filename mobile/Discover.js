@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { FlatList, Image, ScrollView, Text, useWindowDimensions, View } from 'react-native';
 import { browse, cast, collection, person } from './catalog';
 import Home from './Home';
-import { compact, mediaId, progress, tag } from './model';
+import { bestSource, compact, mediaId, progress, tag } from './model';
 import { Art, Button, C, Choices, Header, Icon, Notice, Search, Tap, elapsed, s, useBack, useRequest } from './ui';
 
 function Posters({ items, open, history, footer, empty, header }) {
@@ -194,6 +194,8 @@ export function Details({ cfg, item, close, sources, edit, data, open }) {
             <Button primary style={s.flex} icon="play" disabled={!film && (!episode || episode.upcoming)}
               text={[resume ? 'Resume' : 'Play', tag(episode), resume && elapsed(resume.position)].filter(Boolean).join(' · ')}
               onPress={() => sources(title, episode)} />
+            <Button icon="list" label="Choose a source" onPress={() => sources(title, episode, false)}
+              disabled={!film && (!episode || episode.upcoming)} />
             {film && <Button icon={records.get(item.id)?.done ? 'checkmark-circle' : 'checkmark-circle-outline'}
               label={records.get(item.id)?.done ? 'Mark unwatched' : 'Mark watched'} onPress={() => mark()} />}
           </View>
@@ -221,10 +223,11 @@ export function Details({ cfg, item, close, sources, edit, data, open }) {
       renderItem={({ item: ep }) => {
         const r = records.get(ep.id);
         return <View style={[s.row, s.item]}>
-          <Tap style={[s.flex, { minHeight: 46 }]} disabled={ep.upcoming} onPress={() => sources(title, ep)}>
+          <Tap style={[s.flex, { minHeight: 46 }]} disabled={ep.upcoming} onPress={() => sources(title, ep)}
+            onLongPress={() => sources(title, ep, false)}>
             <Text style={s.name}>{ep.episode}. {ep.name}</Text>
             <Text style={s.small}>{ep.upcoming ? 'Upcoming · ' + ep.released.slice(0, 10) :
-              r?.done ? 'Watched' : r ? 'Resume at ' + elapsed(r.position) : 'Choose source'}</Text>
+              r?.done ? 'Watched' : r ? 'Resume at ' + elapsed(r.position) : cfg.autoSource ? 'Play' : 'Choose source'}</Text>
           </Tap>
           {!ep.upcoming && <Button plain icon={r?.done ? 'checkmark-circle' : 'checkmark-circle-outline'}
             color={r?.done ? C.mint : C.dim} label={r?.done ? 'Mark unwatched' : 'Mark watched'} onPress={() => mark(ep)} />}
@@ -234,21 +237,35 @@ export function Details({ cfg, item, close, sources, edit, data, open }) {
   </View>;
 }
 
-export function Sources({ cfg, request, close, settings, data, watch, downloads }) {
-  const { title, episode, auto } = request;
+export function Sources({ cfg, request, close, settings, data, watch, downloads, done }) {
+  const { title, episode } = request;
+  const [auto, pickMyself] = useState(request.auto ?? cfg.autoSource);
   const [audio, choose] = useState(request.audio || cfg.animeAudio);
   const id = mediaId(title, episode);
-  const resume = data.history.find(r => r.key === id)?.position || 0;
+  const record = data.history.find(r => r.key === id && !r.done);
+  const resume = record?.position || 0;
   const [start, from] = useState(resume);
   const { busy, error, data: rows, retry } = useRequest(signal =>
     browse(cfg, { kind: 'sources', type: title.type, id, anime: title.anime, audio }, signal), [audio]);
   // Continue entries deliberately omit full episode lists from local storage.
   const details = useRequest(signal => browse(cfg, { ...title, kind: 'details' }, signal),
     [title], !!episode && !title.episodes);
-  const play = row => watch({ title: details.data || title, episode, rows, row, start, audio });
+  const play = (row, notice) => watch({ title: details.data || title, episode, rows, row, start, audio, notice });
+  // Like the desktop app: Play goes straight to the best source. The list is
+  // one tap away, and Change source in the player shows it too.
   useEffect(() => {
-    if (auto && rows?.length && !rows[0].fallback) play(rows[0]);
-  }, [rows]);
+    if (!auto || !rows?.length || (episode && !title.episodes && details.busy)) return;
+    const row = bestSource(rows, record?.release);
+    play(row, row.fallback ? 'No release in your language. Playing ' + row.name : '');
+    done?.();
+  }, [rows, auto, details.busy]);
+  if (auto && !error && (busy || rows?.length)) return <View style={s.page}>
+    <Header title={title.name} back={close} />
+    <Notice busy title={[tag(episode), resume ? 'Resuming at ' + elapsed(resume) : ''].filter(Boolean).join(' · ') || title.name}
+      text="Finding the best stream…">
+      <Button text="Choose a source" icon="list" onPress={() => pickMyself(false)} />
+    </Notice>
+  </View>;
   const saved = data.downloads.some(v => v.key === id);
   return <View style={s.page}>
     <Header title={title.name} back={close} />

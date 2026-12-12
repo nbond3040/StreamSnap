@@ -87,9 +87,10 @@ function Shell({ initial, remember, look }) {
     watch({ item: c, list, feeds: feedsFor(channels.index, c) });
   }
   function record(v, position, done) {
-    edit(d => ({ ...d, history: progress(d.history, v.title, v.episode, position.time, position.duration, done) }));
+    edit(d => ({ ...d, history: progress(d.history, v.title, v.episode, position.time, position.duration, done, v.row?.subtitle) }));
   }
-  function sources(title, episode, auto = false, audio) {
+  // auto: play the best source straight away (Settings → On demand), false: show the list.
+  function sources(title, episode, auto, audio) {
     watch(null);
     find({ title, episode, auto, audio });
   }
@@ -125,7 +126,7 @@ function Shell({ initial, remember, look }) {
         <View style={{ flex: item || request ? 1 : 0 }}>
           {item && <Details key={item.id} {...shared} item={item} close={back} />}
           {request && !sourceSettings && <Sources key={request.episode?.id || request.title.id} {...shared}
-            settings={() => showSettings(true)} request={request} close={back} watch={onDemand} />}
+            settings={() => showSettings(true)} request={request} close={back} watch={onDemand} done={() => find(null)} />}
           {sourceSettings && <View style={s.page}>
             <Header title="Settings" back={back} />
             <Settings {...shared} save={save} diagnostics={diagnostics} look={look} />

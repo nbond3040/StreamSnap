@@ -54,11 +54,13 @@ function compact(title, episode) {
   if (episode) result.episode = { id: episode.id, season: episode.season, episode: episode.episode, name: episode.name };
   return result;
 }
-function progress(history, title, episode, position, duration, done = false) {
+function progress(history, title, episode, position, duration, done = false, release) {
   if (!done && (!Number.isFinite(position) || position < 1)) return history;
   const key = mediaId(title, episode);
   const record = { ...compact(title, episode), key, position: done ? 0 : Math.floor(position),
     duration: Number.isFinite(duration) ? Math.floor(duration) : 0, done };
+  // The release that was playing, so resuming picks the same file (its timing and subtitles match).
+  if (release && !done) record.release = String(release).slice(0, 300);
   return [record, ...history.filter(r => r.key !== key)].slice(0, 500);
 }
 function library(value = {}, favorites = []) {
@@ -70,5 +72,11 @@ function changeProvider(data, cfg, next) {
   const keep = id => !reset[Number(id[0])];
   return { ...data, favorites: data.favorites.filter(keep), recent: data.recent.filter(keep) };
 }
-module.exports = { indexChannels, networks, schedule, gameChannels, feedsFor, liveRoute, bufferOptions,
+// The source Play starts: the release you were watching when resuming, else
+// the top of the ranked list (already limited to your maximum resolution).
+function bestSource(rows, release) {
+  if (!rows?.length) return null;
+  return (release && rows.find(r => r.subtitle === release)) || rows[0];
+}
+module.exports = { bestSource, indexChannels, networks, schedule, gameChannels, feedsFor, liveRoute, bufferOptions,
   tag, mediaId, compact, progress, library, changeProvider };

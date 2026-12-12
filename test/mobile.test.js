@@ -201,3 +201,16 @@ test('mobile cast photos and franchises come from TMDB with a key, nothing witho
   assert.equal(await collection(cfg, 'tt42'), null);
   assert.ok(seen.every(p => p.startsWith('/3/')));
 });
+
+test('mobile Play picks the best source, or the release you were watching when resuming', () => {
+  const { bestSource, progress } = require('../mobile/model');
+  const rows = [{ id: 'a', subtitle: 'Film.2160p.mkv' }, { id: 'b', subtitle: 'Film.1080p.mkv' }];
+  assert.equal(bestSource([], 'x'), null);
+  assert.equal(bestSource(rows).id, 'a');
+  assert.equal(bestSource(rows, 'Film.1080p.mkv').id, 'b');
+  assert.equal(bestSource(rows, 'Gone.mkv').id, 'a', 'that release is no longer offered');
+  const film = { id: 'tt5', type: 'movie', name: 'Film', logo: '' };
+  const h = progress([], film, null, 600, 6000, false, 'Film.1080p.mkv');
+  assert.equal(h[0].release, 'Film.1080p.mkv');
+  assert.equal(progress(h, film, null, 0, 0, true)[0].release, undefined, 'finished: start fresh next time');
+});

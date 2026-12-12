@@ -581,7 +581,7 @@ function Native({ cfg, session, channel, ts, position, callbacks, paused, fit, s
 }
 
 function SourceRow({ row, current, onPress }) {
-  return <Tap style={s.item} onPress={onPress}>
+  return <Tap style={s.item} label={row.name} onPress={onPress}>
     <Text style={[s.name, current && { color: C.mint }]}>{row.name}</Text>
     <Text style={s.small}>{row.subtitle}</Text>
     {!!row.warn && <Text style={[s.small, { color: C.warn }]}>{row.warn}</Text>}
@@ -619,7 +619,7 @@ export default function Playback({ cfg, session, close, select, watch, record, n
   const [route, routeTo] = useState({ index: 0, ts: false });
   const [feeds, reorder] = useState(session.feeds);
   const [landscape, setLandscape] = useState(!live && cfg.rotate);
-  const [note, setNote] = useState('');
+  const [note, setNote] = useState(session.notice || '');
   const [captions, setCaptions] = useState(null);
   const [offset, setOffset] = useState(0);
   const [size, setSize] = useCaptionSize();

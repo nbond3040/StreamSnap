@@ -46,7 +46,7 @@ function settings(input) {
   return { ...main, backup, nativeLanguage: lang, realDebridKey: (input.realDebridKey || '').trim(),
     tmdbKey: (input.tmdbKey || '').trim(),
     buffer: ['quick', 'balanced', 'stable'].includes(input.buffer) ? input.buffer : 'stable',
-    autoplay: input.autoplay !== false, rotate: input.rotate !== false, pip: input.pip !== false,
+    autoplay: input.autoplay !== false, autoSource: input.autoSource !== false, rotate: input.rotate !== false, pip: input.pip !== false,
     multi: input.multi !== false, failover: input.failover !== false,
     hdr: ['avoid', 'allow', 'only'].includes(input.hdr) ? input.hdr : 'avoid',
     quality: qualities.includes(input.quality) ? input.quality : '2160p',

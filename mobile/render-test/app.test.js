@@ -16,6 +16,9 @@ const tabPress = (r, name) => { const n = r.root.findAll(x => x.type === 'Pressa
 const meta = (id, name, extra = {}) => ({ id, name, poster: 'https://img.example/' + id + '.jpg', background: 'https://img.example/bg-' + id + '.jpg', releaseInfo: '2024', description: 'About ' + name, ...extra });
 function fakeFetch(url) {
   url = String(url);
+  if (url.includes('/stream/movie/tt7')) return Response.json({ streams: [
+    { name: '[RD+] 1080p', title: 'Found.Film.1080p.WEB.h264.aac.mkv', url: 'https://media.example/1080' },
+    { name: '[RD+] 720p', title: 'Found.Film.720p.WEB.h264.aac.mkv', url: 'https://media.example/720' }] });
   if (url.includes('/catalog/') && url.includes('search=Jane')) return Response.json({ metas: [meta('tt8', 'Jane Film'), meta('tt9', 'Unrelated Jane')] });
   if (url.includes('cinemeta') && url.includes('/catalog/movie/')) return Response.json({ metas: url.includes('search=') ? [meta('tt7', 'Found Film')] : [meta('tt1', 'Big Movie'), meta('tt2', 'Other Movie')] });
   if (url.includes('cinemeta') && url.includes('/catalog/series/')) return Response.json({ metas: [meta('tt3', 'Big Show')] });
@@ -132,4 +135,47 @@ test('app: appearance changes re-theme the app and keep you where you were; othe
   assert.deepEqual([stored.rotate, stored.pip, stored.autoplay], [false, false, false]);
   act(() => r.unmount());
   ui.applyTheme({}, 'dark');
+});
+
+test('app: Play goes straight to the best source; resume picks the same release; the list is one tap away', async t => {
+  t.mock.method(global, 'fetch', async url => fakeFetch(url));
+  await store.setItemAsync('streamsnap.config', JSON.stringify({ realDebridKey: 'x' }));
+  const storage = require('@react-native-async-storage/async-storage');
+  await storage.setItem('streamsnap.library', JSON.stringify({ history: [] }));
+  const video = require('expo-video');
+  const App = require(MOBILE + '/App.js').default;
+  let r;
+  await act(async () => { r = TR.create(React.createElement(App)); });
+  await flush();
+  const [input] = r.root.findAll(n => n.type === 'TextInput' && /Search movies, series/.test(n.props.placeholder));
+  act(() => input.props.onChangeText('found'));
+  act(() => input.props.onSubmitEditing());
+  await flush();
+  press(r, 'Found Film');
+  await flush();
+  press(r, 'Play');
+  for (let i = 0; i < 10 && !r.root.findAll(n => n.type === 'VideoView').length; i++) await flush();
+  assert.ok(r.root.findAll(n => n.type === 'VideoView').length, 'player opened without a list');
+  assert.equal(video._players.at(-1).source.uri, 'https://media.example/1080');
+  has(r, /CHOOSE SOURCE/, false);
+  // Watch the 720p release for a while, then come back.
+  press(r, 'Change source');
+  press(r, words(r).match(/720p[^|]*/)[0].trim());
+  await flush();
+  const p = video._players.at(-1);
+  assert.equal(p.source.uri, 'https://media.example/720');
+  act(() => { p.status = 'readyToPlay'; p.duration = 6000; p.currentTime = 300; p.emit('statusChange', { status: 'readyToPlay' }); });
+  await act(async () => { await new Promise(res => setTimeout(res, 1100)); });
+  await act(async () => { await new Promise(res => setTimeout(res, 1100)); });
+  press(r, 'Back');
+  await flush();
+  press(r, 'Resume · 5:00');
+  for (let i = 0; i < 10 && !r.root.findAll(n => n.type === 'VideoView').length; i++) await flush();
+  assert.equal(video._players.at(-1).source.uri, 'https://media.example/720', 'same release as before');
+  press(r, 'Back');
+  await flush();
+  press(r, 'Choose a source');
+  await flush();
+  has(r, /CHOOSE SOURCE/);
+  act(() => r.unmount());
 });
