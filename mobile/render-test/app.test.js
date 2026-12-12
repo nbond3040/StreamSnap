@@ -124,6 +124,12 @@ test('app: appearance changes re-theme the app and keep you where you were; othe
   act(() => sw.props.onValueChange(false));
   await flush(3);
   assert.equal(JSON.parse(await store.getItemAsync('streamsnap.config')).rotate, false, 'saved without pressing Save');
+  // Two quick changes: both are kept.
+  const sw2 = label => r.root.findAll(n => n.type === 'Switch' && n.props.accessibilityLabel === label)[0];
+  act(() => { sw2('Picture-in-picture when leaving the app').props.onValueChange(false); sw2('Autoplay next episode').props.onValueChange(false); });
+  await flush(4);
+  const stored = JSON.parse(await store.getItemAsync('streamsnap.config'));
+  assert.deepEqual([stored.rotate, stored.pip, stored.autoplay], [false, false, false]);
   act(() => r.unmount());
   ui.applyTheme({}, 'dark');
 });

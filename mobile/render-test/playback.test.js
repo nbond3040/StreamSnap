@@ -166,6 +166,8 @@ test('backgrounding without PiP releases the player', t => {
   const p = last();
   act(() => RN.AppState._emit('background'));
   tick(t, 1000);
+  assert.equal(p.released, false, 'waits for a possible picture-in-picture start');
+  tick(t, 600);
   assert.equal(p.released, true);
   act(() => RN.AppState._emit('active'));
   assert.notEqual(last(), p);

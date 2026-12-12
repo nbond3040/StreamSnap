@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Alert, KeyboardAvoidingView, Platform, ScrollView, Share, Switch, Text, TextInput, View } from 'react-native';
 import { LANGS } from '../src/lib/language';
 import { settings, qualities, isHttp } from './catalog';
@@ -79,9 +79,16 @@ export default function Settings({ cfg, save, data, edit, diagnostics, look, dow
     'Live TV · ' + diagnostics.stalls + ' interruptions · ' + diagnostics.switches + ' automatic feed switches',
     ...diagnostics.log.map(v => new Date(v.time).toISOString() + '  P' + v.slot + '  ' + v.format + '  #' + v.attempt + '  ' + v.reason),
   ].join('\n');
+  // Quick successive changes build on each other, not on the last stored copy.
+  const stored = useRef(cfg);
+  const pending = useRef(0);
+  useEffect(() => { if (!pending.current) stored.current = cfg; }, [cfg]);
   function change(name, v) {
     set(d => ({ ...d, [name]: v }));
-    if (AUTO.has(name)) save(settings({ ...cfg, [name]: v }), true).catch(() => {});
+    if (!AUTO.has(name)) return;
+    stored.current = settings({ ...stored.current, [name]: v });
+    pending.current++;
+    save(stored.current, true).catch(() => {}).finally(() => { pending.current--; });
   }
   const toggle = (key, name) => <View style={s.spaced}>
     <Text style={s.name}>{name}</Text>

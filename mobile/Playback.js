@@ -720,7 +720,7 @@ export default function Playback({ cfg, session, close, select, watch, record, n
       // Entering picture-in-picture also sends the app to the background.
       // The PiP start event can arrive just after, so wait for it before
       // releasing the player.
-      timer = setTimeout(() => { if (!pip.current) setActive(false); }, 800);
+      timer = setTimeout(() => { if (!pip.current) setActive(false); }, 1500);
     });
     return () => { clearTimeout(timer); sub.remove(); callbacks.current.save(); };
   }, []);
