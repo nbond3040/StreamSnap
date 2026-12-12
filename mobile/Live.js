@@ -9,7 +9,9 @@ const provider = c => c.slot ? 'P2' : 'P1';
 export function useChannels(cfg, enabled) {
   const [lists, set] = useState([]);
   const [version, refresh] = useState(0);
-  const providers = useMemo(() => [cfg, cfg.backup].filter(p => p.base), [cfg]);
+  // Only a login change reloads the lists, not other settings saved alongside.
+  const logins = JSON.stringify([cfg.base, cfg.user, cfg.pass, cfg.backup.base, cfg.backup.user, cfg.backup.pass]);
+  const providers = useMemo(() => [cfg, cfg.backup].filter(p => p.base), [logins]);
   useEffect(() => {
     set([]);
     if (!enabled) return;
@@ -68,7 +70,7 @@ export function Guide({ cfg, channel, close, watch }) {
 // drop work on tab changes, backgrounding, or entry to the player.
 function useOnAir(cfg, visible, enabled, now) {
   const [cache, set] = useState(new Map());
-  useEffect(() => set(new Map()), [cfg]);
+  useEffect(() => set(new Map()), [cfg.base, cfg.user, cfg.backup.base, cfg.backup.user]);
   useEffect(() => {
     if (!enabled || !visible.length) return;
     let gone = false;

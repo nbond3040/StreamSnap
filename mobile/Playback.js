@@ -11,7 +11,7 @@ import Storage from '@react-native-async-storage/async-storage';
 import { bufferOptions, liveRoute, mediaId, tag } from './model';
 import * as subtitles from './subtitles';
 import { buffering, fallback, monitor, retryDelay } from './recovery';
-import { Button, C, Header, Icon, Notice, Search, Sheet, Tap, clock, elapsed, s, useBack, useRequest } from './ui';
+import { Button, C, CD, Header, Icon, Notice, Search, Sheet, Tap, clock, ds, elapsed, s, useBack, useRequest } from './ui';
 
 function useProgramme(cfg, channel) {
   const [programme, set] = useState(null);
@@ -215,7 +215,7 @@ function Seek({ time, buffered, duration, seek, hold }) {
   const fraction = duration ? clamp(shown / duration, 0, 1) : 0;
   const bubble = clamp(width * fraction - 38, 0, Math.max(0, width - 76));
   return <View style={s.row}>
-    <Text style={[s.small, { minWidth: 46, color: C.ink }]}>{elapsed(shown)}</Text>
+    <Text style={[ds.small, { minWidth: 46, color: CD.ink }]}>{elapsed(shown)}</Text>
     <View style={{ flex: 1, height: 44, justifyContent: 'center' }} onLayout={e => measure(e.nativeEvent.layout.width)}
       accessible accessibilityRole="adjustable" accessibilityLabel="Playback position"
       accessibilityValue={{ text: elapsed(shown) + ' of ' + elapsed(duration) }}
@@ -231,10 +231,10 @@ function Seek({ time, buffered, duration, seek, hold }) {
         width: drag === null ? 14 : 20, height: drag === null ? 14 : 20, borderRadius: 10, backgroundColor: C.accent }} />
       {drag !== null && <View pointerEvents="none" style={{ position: 'absolute', bottom: 42, left: bubble, width: 76,
         paddingVertical: 5, borderRadius: 10, backgroundColor: '#000c', alignItems: 'center' }}>
-        <Text style={[s.name, { fontVariant: ['tabular-nums'] }]}>{elapsed(drag)}</Text>
+        <Text style={[ds.name, { fontVariant: ['tabular-nums'] }]}>{elapsed(drag)}</Text>
       </View>}
     </View>
-    <Text style={[s.small, { minWidth: 46, textAlign: 'right' }]}>{elapsed(duration)}</Text>
+    <Text style={[ds.small, { minWidth: 46, textAlign: 'right' }]}>{elapsed(duration)}</Text>
   </View>;
 }
 
@@ -465,6 +465,7 @@ function Native({ cfg, session, channel, ts, position, callbacks, paused, fit, s
   }
   function chooseRate(r) { rate.current = r; player.playbackRate = r; setSpeed(r); }
   const button = (icon, label, onPress, extra) => <Button plain icon={icon} label={label} onPress={onPress} {...extra} />;
+  const vbutton = (icon, label, onPress) => <Button plain color={CD.ink} icon={icon} label={label} onPress={onPress} />;
   const title = live ? channel.label || channel.name : session.title.name;
   const line = live ? ['P' + (channel.slot + 1), ts ? 'TS' : 'HLS', programme] :
     [tag(session.episode), session.row.name, speed !== 1 && speed + '×'];
@@ -484,65 +485,65 @@ function Native({ cfg, session, channel, ts, position, callbacks, paused, fit, s
       {!!jump && <View pointerEvents="none" style={[StyleSheet.absoluteFill, { flexDirection: 'row',
         justifyContent: jump.side < 0 ? 'flex-start' : 'flex-end', alignItems: 'center', paddingHorizontal: '12%' }]}>
         <View style={[s.center, { backgroundColor: '#0008', borderRadius: 60, width: 110, height: 110, gap: 2 }]}>
-          <Icon name={jump.side < 0 ? 'play-back' : 'play-forward'} size={28} />
-          <Text style={s.name}>{jump.side < 0 ? '−' : '+'}{jump.total}s</Text>
+          <Icon name={jump.side < 0 ? 'play-back' : 'play-forward'} size={28} color="#fff" />
+          <Text style={ds.name}>{jump.side < 0 ? '−' : '+'}{jump.total}s</Text>
         </View>
       </View>}
       {scrub !== null && <View pointerEvents="none" style={[StyleSheet.absoluteFill, s.center]}>
         <View style={{ backgroundColor: '#000b', borderRadius: 16, paddingHorizontal: 18, paddingVertical: 10, alignItems: 'center' }}>
-          <Text style={[s.title, { fontVariant: ['tabular-nums'] }]}>{elapsed(scrub.to)}</Text>
-          <Text style={s.text}>{scrub.to >= scrub.from ? '+' : '−'}{elapsed(Math.abs(scrub.to - scrub.from))}</Text>
+          <Text style={[ds.title, { fontVariant: ['tabular-nums'] }]}>{elapsed(scrub.to)}</Text>
+          <Text style={ds.text}>{scrub.to >= scrub.from ? '+' : '−'}{elapsed(Math.abs(scrub.to - scrub.from))}</Text>
         </View>
       </View>}
       {!!actions.note && !inPip && <View pointerEvents="none" style={{ position: 'absolute', top: 64, left: 0, right: 0, alignItems: 'center' }}>
-        <Text style={[s.name, { backgroundColor: '#000c', borderRadius: 12, overflow: 'hidden', paddingHorizontal: 14, paddingVertical: 8 }]}>
+        <Text style={[ds.name, { backgroundColor: '#000c', borderRadius: 12, overflow: 'hidden', paddingHorizontal: 14, paddingVertical: 8 }]}>
           {actions.note}</Text>
       </View>}
       {info.nearEnd && actions.next && !show && !inPip && <View style={{ position: 'absolute', right: 18, bottom: 22 }}>
-        <Button primary icon="play-skip-forward" text="Next episode" onPress={actions.next} />
+        <Button primary color="#fff" icon="play-skip-forward" text="Next episode" onPress={actions.next} />
       </View>}
       {show && locked && !inPip && <View pointerEvents="box-none" style={[StyleSheet.absoluteFill, s.center]}>
-        <Button icon="lock-closed" text="Tap to unlock" style={{ backgroundColor: '#000b' }}
+        <Button color={CD.ink} icon="lock-closed" text="Tap to unlock" style={{ backgroundColor: '#000b' }}
           onPress={() => { lock(false); reset(n => n + 1); }} />
       </View>}
       {show && !locked && !inPip && <View style={[StyleSheet.absoluteFill, { justifyContent: 'space-between' }]} pointerEvents="box-none"
         onTouchStart={() => reset(n => n + 1)}>
         <View style={[s.row, bar, { paddingHorizontal: 4, paddingVertical: 4 }]}>
-          {button('chevron-back', 'Back', actions.close)}
-          <View style={s.flex}><Text style={s.name} numberOfLines={1}>{title}</Text>
-            <Text style={s.small} numberOfLines={1}>{[info.height && info.height + 'p', ...line].filter(Boolean).join(' · ')}</Text>
+          {vbutton('chevron-back', 'Back', actions.close)}
+          <View style={s.flex}><Text style={ds.name} numberOfLines={1}>{title}</Text>
+            <Text style={ds.small} numberOfLines={1}>{[info.height && info.height + 'p', ...line].filter(Boolean).join(' · ')}</Text>
           </View>
           {live && <Tap label={behind > 15 ? 'Jump to live' : 'Live'} onPress={goLive}
-            style={[s.row, { gap: 6, paddingHorizontal: 10, minHeight: 40, borderRadius: 10, backgroundColor: behind > 15 ? C.high : 'transparent' }]}>
-            <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: behind > 15 ? C.dim : '#ff5a5f' }} />
-            <Text style={[s.small, { color: C.ink, fontWeight: '800' }]}>{behind > 15 ? '−' + elapsed(behind) + '  GO LIVE' : 'LIVE'}</Text>
+            style={[s.row, { gap: 6, paddingHorizontal: 10, minHeight: 40, borderRadius: 10, backgroundColor: behind > 15 ? CD.high : 'transparent' }]}>
+            <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: behind > 15 ? CD.dim : '#ff5a5f' }} />
+            <Text style={[ds.small, { color: CD.ink, fontWeight: '800' }]}>{behind > 15 ? '−' + elapsed(behind) + '  GO LIVE' : 'LIVE'}</Text>
           </Tap>}
-          {cfg.pip && button('browsers-outline', 'Picture in picture', pictureInPicture)}
-          {button(landscape ? 'phone-portrait-outline' : 'phone-landscape-outline', landscape ? 'Allow portrait' : 'Rotate to landscape', rotate)}
-          {!portrait && button(fit === 'contain' ? 'expand' : 'contract', fit === 'contain' ? 'Fill screen' : 'Fit screen',
+          {cfg.pip && vbutton('browsers-outline', 'Picture in picture', pictureInPicture)}
+          {vbutton(landscape ? 'phone-portrait-outline' : 'phone-landscape-outline', landscape ? 'Allow portrait' : 'Rotate to landscape', rotate)}
+          {!portrait && vbutton(fit === 'contain' ? 'expand' : 'contract', fit === 'contain' ? 'Fill screen' : 'Fit screen',
             () => setFit(fit === 'contain' ? 'cover' : 'contain'))}
         </View>
         <View pointerEvents="box-none" style={[s.row, { justifyContent: 'center', gap: 28 }]}>
-          <Button icon={live ? 'play-skip-back' : 'play-back'} text={live ? '' : String(JUMP)} label={live ? 'Previous channel' : 'Back ' + JUMP + ' seconds'}
+          <Button color={CD.ink} icon={live ? 'play-skip-back' : 'play-back'} text={live ? '' : String(JUMP)} label={live ? 'Previous channel' : 'Back ' + JUMP + ' seconds'}
             style={{ backgroundColor: '#0007' }} onPress={() => live ? actions.step(-1) : player.seekBy(-JUMP)} />
-          <Button primary style={{ minWidth: 68, minHeight: 68, borderRadius: 34 }} icon={stopped ? 'play' : 'pause'}
+          <Button primary color="#fff" style={{ minWidth: 68, minHeight: 68, borderRadius: 34 }} icon={stopped ? 'play' : 'pause'}
             label={stopped ? 'Play' : 'Pause'} onPress={toggle} />
-          <Button icon={live ? 'play-skip-forward' : 'play-forward'} text={live ? '' : String(JUMP)} label={live ? 'Next channel' : 'Forward ' + JUMP + ' seconds'}
+          <Button color={CD.ink} icon={live ? 'play-skip-forward' : 'play-forward'} text={live ? '' : String(JUMP)} label={live ? 'Next channel' : 'Forward ' + JUMP + ' seconds'}
             style={{ backgroundColor: '#0007' }} onPress={() => live ? actions.step(1) : player.seekBy(JUMP)} />
         </View>
         <View style={[bar, { paddingVertical: 2 }]}>
           {!live && <Seek time={now.time} buffered={now.buffered || 0} duration={duration} seek={seekTo} hold={hold} />}
           <View style={[s.row, { justifyContent: 'space-between', gap: 2, flexWrap: 'wrap' }]}>
-            {button('lock-open-outline', 'Lock controls', () => { lock(true); reset(n => n + 1); })}
-            {live && button('list', 'Channels', () => open('channels'))}
-            {live && button('calendar-outline', 'Programme guide', () => open('guide'))}
-            {live && !portrait && button(actions.saved ? 'star' : 'star-outline', 'Favorite channel', actions.favorite)}
-            {button('chatbox-ellipses-outline', 'Audio and captions', () => open('tracks'))}
-            {!live && button('speedometer-outline', 'Playback speed', () => open('speed'))}
-            {button('refresh', live ? 'Reload live feed' : 'Resync', actions.restart)}
+            {vbutton('lock-open-outline', 'Lock controls', () => { lock(true); reset(n => n + 1); })}
+            {live && vbutton('list', 'Channels', () => open('channels'))}
+            {live && vbutton('calendar-outline', 'Programme guide', () => open('guide'))}
+            {live && !portrait && vbutton(actions.saved ? 'star' : 'star-outline', 'Favorite channel', actions.favorite)}
+            {vbutton('chatbox-ellipses-outline', 'Audio and captions', () => open('tracks'))}
+            {!live && vbutton('speedometer-outline', 'Playback speed', () => open('speed'))}
+            {vbutton('refresh', live ? 'Reload live feed' : 'Resync', actions.restart)}
             {(live ? session.feeds.length > 1 : session.rows.length > 1) &&
-              button('swap-horizontal', live ? 'Change feed' : 'Change source', () => open('feeds'))}
-            {!live && actions.next && button('play-skip-forward', 'Next episode', actions.next)}
+              vbutton('swap-horizontal', live ? 'Change feed' : 'Change source', () => open('feeds'))}
+            {!live && actions.next && vbutton('play-skip-forward', 'Next episode', actions.next)}
           </View>
         </View>
       </View>}
@@ -744,7 +745,7 @@ export default function Playback({ cfg, session, close, select, watch, record, n
     return () => clearTimeout(timer);
   }, [active, waiting, delay]);
   const others = !live && waiting ? (session.rows || []).filter(r => r !== session.row).slice(0, 4) : [];
-  return <View style={[s.page, { backgroundColor: '#000' }]}>
+  return <View style={[s.page, !waiting && !done && { backgroundColor: '#000' }]}>
     {!active ? null : done ? <UpNext episode={session.next} next={next} close={close} autoplay={cfg.autoplay} /> :
       waiting ? <ScrollView contentContainerStyle={{ flexGrow: 1 }}>
         <Header title={live ? channel.name : session.title.name} back={close} />

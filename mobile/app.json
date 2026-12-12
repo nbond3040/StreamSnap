@@ -8,7 +8,7 @@
       "ios"
     ],
     "orientation": "default",
-    "userInterfaceStyle": "dark",
+    "userInterfaceStyle": "automatic",
     "icon": "../public/icons/512.png",
     "ios": {
       "bundleIdentifier": "com.nbond3040.streamsnap",

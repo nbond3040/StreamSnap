@@ -1,8 +1,9 @@
 import 'react-native-url-polyfill/auto';
 import React, { useEffect, useRef, useState } from 'react';
-import { Alert, StatusBar, Text, useWindowDimensions, View } from 'react-native';
+import { Alert, Appearance, StatusBar, Text, useColorScheme, useWindowDimensions, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import * as SecureStore from 'expo-secure-store';
+import * as SystemUI from 'expo-system-ui';
 import Storage from '@react-native-async-storage/async-storage';
 import { settings } from './catalog';
 import { changeProvider, feedsFor, library, progress } from './model';
@@ -11,7 +12,7 @@ import { Live, NBA, useChannels } from './Live';
 import { Discover, Details, Library, Sources } from './Discover';
 import Settings from './Settings';
 import Playback from './Playback';
-import { s, C, Button, Header, Icon, Notice, Tap, useBack } from './ui';
+import { s, C, Button, Header, Icon, Notice, Tap, applyTheme, useBack } from './ui';
 
 const configKey = 'streamsnap.config';
 const libraryKey = 'streamsnap.library';
@@ -34,12 +35,12 @@ function Navigation({ tab, choose, rail }) {
   </View>;
 }
 
-function Shell({ initial }) {
+function Shell({ initial, remember, look }) {
   const { width, height } = useWindowDimensions();
   const rail = width >= 760 || (width > height && height < 520);
   const [cfg, configure] = useState(initial.cfg);
   const [data, edit] = useState(initial.data);
-  const [tab, choose] = useState(cfg.base ? 'live' : cfg.realDebridKey ? 'discover' : 'settings');
+  const [tab, choose] = useState(initial.tab || (cfg.base ? 'live' : cfg.realDebridKey ? 'discover' : 'settings'));
   const [item, open] = useState(null);
   const [sourceSettings, showSettings] = useState(false);
   const [request, find] = useState(null);
@@ -50,16 +51,19 @@ function Shell({ initial }) {
   useEffect(() => { if (tab === 'live' || tab === 'nba' || tab === 'discover') want(true); }, [tab]);
   const channels = useChannels(cfg, wantChannels);
   const downloads = useDownloads(edit, !!session);
+  // A theme change remounts the screens; this is what they come back to.
+  useEffect(() => { remember({ cfg, data, tab, playing: !!session || !!downloads.job }); }, [cfg, data, tab, session, downloads.job]);
   const writes = useRef(Promise.resolve());
   useEffect(() => {
     writes.current = writes.current.then(() => Storage.setItem(libraryKey, JSON.stringify(data)))
       .catch(() => Alert.alert('Could not save your library'));
   }, [data]);
   function navigate(id) { choose(id); open(null); find(null); }
-  async function save(next) {
+  async function save(next, stay = false) {
     await SecureStore.setItemAsync(configKey, JSON.stringify(next));
     edit(d => changeProvider(d, cfg, next));
     configure(next);
+    if (stay) return;
     if (sourceSettings) {
       showSettings(false);
       find({ ...request, auto: false, audio: next.animeAudio });
@@ -116,7 +120,7 @@ function Shell({ initial }) {
           {tab === 'nba' && <NBA {...shared} />}
           {tab === 'discover' && <Discover {...shared} />}
           {tab === 'library' && <Library {...shared} offline={offline} />}
-          {tab === 'settings' && <Settings {...shared} save={save} diagnostics={diagnostics} />}
+          {tab === 'settings' && <Settings {...shared} save={save} diagnostics={diagnostics} look={look} />}
         </View>
         <View style={{ flex: item || request ? 1 : 0 }}>
           {item && <Details key={item.id} {...shared} item={item} close={back} />}
@@ -124,7 +128,7 @@ function Shell({ initial }) {
             settings={() => showSettings(true)} request={request} close={back} watch={onDemand} />}
           {sourceSettings && <View style={s.page}>
             <Header title="Settings" back={back} />
-            <Settings {...shared} save={save} diagnostics={diagnostics} />
+            <Settings {...shared} save={save} diagnostics={diagnostics} look={look} />
           </View>}
         </View>
         {downloads.job && <View style={[s.row, { paddingHorizontal: 14, backgroundColor: C.high }]}>
@@ -141,21 +145,55 @@ function Shell({ initial }) {
   </View>;
 }
 
+const lookKey = 'streamsnap.appearance';
 export default function App() {
   const [initial, set] = useState(null);
   const [error, failed] = useState(false);
+  const [appearance, setAppearance] = useState(null);
+  const [version, remount] = useState(0);
+  const scheme = useColorScheme();
+  const latest = useRef(null);
+  const applied = useRef('');
   async function load() {
     failed(false);
     try {
-      const [config, data, favorites] = await Promise.all([SecureStore.getItemAsync(configKey),
-        Storage.getItem(libraryKey), Storage.getItem('streamsnap.favorites')]);
+      const [config, data, favorites, look] = await Promise.all([SecureStore.getItemAsync(configKey),
+        Storage.getItem(libraryKey), Storage.getItem('streamsnap.favorites'), Storage.getItem(lookKey).catch(() => null)]);
       await cleanPartials().catch(() => {});
+      const a = look ? JSON.parse(look) : {};
+      applyTheme(a, Appearance.getColorScheme());
+      SystemUI.setBackgroundColorAsync(C.bg).catch(() => {});
+      applied.current = JSON.stringify([a, Appearance.getColorScheme()]);
+      setAppearance(a);
       set({ cfg: settings(JSON.parse(config) || {}), data: library(JSON.parse(data) || {}, JSON.parse(favorites) || []) });
     } catch { failed(true); }
   }
   useEffect(() => { load(); }, []);
-  return <SafeAreaProvider><SafeAreaView style={s.root}>
-    <StatusBar barStyle="light-content" />
-    {initial ? <Shell initial={initial} /> : <Notice busy={!error} title={error && 'Cannot open device storage'} retry={error && load} />}
+  // Re-theme when the appearance or (in System mode) the phone's light/dark
+  // setting changes, but never in the middle of playback.
+  const [playing, setPlaying] = useState(false);
+  useEffect(() => {
+    if (!appearance || playing) return;
+    const key = JSON.stringify([appearance, scheme]);
+    if (key === applied.current) return;
+    applied.current = key;
+    applyTheme(appearance, scheme);
+    SystemUI.setBackgroundColorAsync(C.bg).catch(() => {});
+    if (latest.current) set({ ...latest.current });
+    remount(n => n + 1);
+  }, [appearance, scheme, playing]);
+  const look = appearance && { value: appearance, set: next => {
+    const a = { ...appearance, ...next };
+    setAppearance(a);
+    Storage.setItem(lookKey, JSON.stringify(a)).catch(() => {});
+  } };
+  function remember(state) {
+    latest.current = state;
+    if (state.playing !== playing) setPlaying(state.playing);
+  }
+  return <SafeAreaProvider><SafeAreaView key={version} style={s.root}>
+    <StatusBar barStyle={C.light ? 'dark-content' : 'light-content'} />
+    {initial ? <Shell initial={initial} remember={remember} look={look} /> :
+      <Notice busy={!error} title={error && 'Cannot open device storage'} retry={error && load} />}
   </SafeAreaView></SafeAreaProvider>;
 }

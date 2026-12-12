@@ -4,27 +4,73 @@ import { ActivityIndicator, BackHandler, Image, KeyboardAvoidingView, Modal, Pla
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Ionicons from '@expo/vector-icons/Ionicons';
 
-export const C = { bg: '#0c0e17', panel: '#191d2c', high: '#262b40', line: '#2c3044',
-  ink: '#f6f7ff', dim: '#aeb5cc', accent: '#beafff', action: '#6841d9', mint: '#68e2bd', warn: '#ffb7a8' };
-export const s = StyleSheet.create({
-  flex: { flex: 1 }, root: { flex: 1, backgroundColor: C.bg },
-  page: { ...StyleSheet.absoluteFillObject, backgroundColor: C.bg },
+// Colours come from the appearance settings (same presets as the desktop app).
+// C and s are mutated in place by applyTheme, and App remounts the screens so
+// every view picks up the new values.
+export const PRESETS = {
+  violet: { name: 'Violet', h: 229, sat: 28, ah: 252 },
+  blue: { name: 'Blue', h: 222, sat: 26, ah: 216 },
+  ocean: { name: 'Ocean', h: 196, sat: 28, ah: 194 },
+  green: { name: 'Green', h: 150, sat: 20, ah: 148 },
+  orange: { name: 'Orange', h: 24, sat: 22, ah: 24 },
+  rose: { name: 'Rose', h: 336, sat: 22, ah: 338 },
+  graphite: { name: 'Graphite', h: 230, sat: 4, ah: 222 },
+};
+export const HUES = [0, 20, 40, 60, 90, 130, 165, 190, 210, 235, 265, 290, 315, 340];
+const hsl = (h, sat, l) => {
+  sat /= 100; l /= 100;
+  const k = n => (n + h / 30) % 12, a = sat * Math.min(l, 1 - l);
+  const f = n => Math.round(255 * (l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1))));
+  return '#' + [f(0), f(8), f(4)].map(v => v.toString(16).padStart(2, '0')).join('');
+};
+export function palette({ color = 'violet', hue = 200, tint = true, mode = 'dark', black = false } = {}, scheme = 'dark') {
+  const p = color === 'custom' ? { h: hue, sat: tint ? 22 : 4, ah: hue } : PRESETS[color] || PRESETS.violet;
+  const light = mode === 'light' || (mode === 'system' && scheme === 'light');
+  const { h, sat, ah } = p;
+  if (light) return { light: true, bg: hsl(h, sat, 96), panel: hsl(h, sat, 99), high: hsl(h, sat + 8, 90), line: hsl(h, sat, 84),
+    ink: hsl(h, 30, 10), dim: hsl(h, 12, 36), accent: hsl(ah, 70, 42), action: hsl(ah, 66, 50), mint: hsl(162, 72, 30), warn: hsl(8, 72, 42) };
+  return { light: false, bg: black ? '#000000' : hsl(h, sat, 7), panel: hsl(h, sat, black ? 8 : 13), high: hsl(h, sat - 3, black ? 14 : 20),
+    line: hsl(h, sat - 6, black ? 17 : 22), ink: hsl(h, 60, 98), dim: hsl(h, 16, 74), accent: hsl(ah, 100, 84),
+    action: hsl(ah, 66, 55), mint: hsl(162, 68, 65), warn: hsl(10, 100, 83) };
+}
+export const C = palette();
+function styles(c) {
+  return {
+  flex: { flex: 1 }, root: { flex: 1, backgroundColor: c.bg },
+  page: { ...StyleSheet.absoluteFillObject, backgroundColor: c.bg },
   row: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   spaced: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   box: { padding: 16, gap: 14, alignSelf: 'center', width: '100%', maxWidth: 760 },
-  panel: { backgroundColor: C.panel, borderRadius: 18, padding: 16, gap: 12 },
+  panel: { backgroundColor: c.panel, borderRadius: 18, padding: 16, gap: 12 },
   center: { alignItems: 'center', justifyContent: 'center', padding: 20, gap: 12 },
-  title: { fontSize: 25, color: C.ink, fontWeight: '800', letterSpacing: -0.5, flexShrink: 1 },
-  h: { color: C.ink, fontSize: 18, fontWeight: '700', flexShrink: 1 },
-  name: { color: C.ink, fontSize: 15, lineHeight: 21, fontWeight: '600', flexShrink: 1 },
-  text: { color: C.dim, fontSize: 14, lineHeight: 21 },
-  small: { color: C.dim, fontSize: 12, lineHeight: 17 },
-  kicker: { color: C.mint, fontSize: 12, letterSpacing: 1.3, fontWeight: '700' },
-  input: { color: C.ink, fontSize: 16, minHeight: 48, paddingHorizontal: 14, backgroundColor: C.high, borderRadius: 12 },
-  item: { minHeight: 64, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: C.line },
+  title: { fontSize: 25, color: c.ink, fontWeight: '800', letterSpacing: -0.5, flexShrink: 1 },
+  h: { color: c.ink, fontSize: 18, fontWeight: '700', flexShrink: 1 },
+  name: { color: c.ink, fontSize: 15, lineHeight: 21, fontWeight: '600', flexShrink: 1 },
+  text: { color: c.dim, fontSize: 14, lineHeight: 21 },
+  small: { color: c.dim, fontSize: 12, lineHeight: 17 },
+  kicker: { color: c.mint, fontSize: 12, letterSpacing: 1.3, fontWeight: '700' },
+  input: { color: c.ink, fontSize: 16, minHeight: 48, paddingHorizontal: 14, backgroundColor: c.high, borderRadius: 12 },
+  item: { minHeight: 64, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: c.line },
   button: { minHeight: 46, minWidth: 46, flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
-    borderRadius: 14, gap: 7, paddingHorizontal: 12, backgroundColor: C.high },
-});
+    borderRadius: 14, gap: 7, paddingHorizontal: 12, backgroundColor: c.high },
+};
+}
+export const s = styles(C);
+// The player draws over video, so its controls always use the dark palette.
+export const CD = palette();
+export const ds = styles(CD);
+function refill(target, next) {
+  for (const k of Object.keys(next)) {
+    for (const p of Object.keys(target[k])) delete target[k][p];
+    Object.assign(target[k], next[k]);
+  }
+}
+export function applyTheme(appearance, scheme) {
+  Object.assign(C, palette(appearance, scheme));
+  Object.assign(CD, palette({ ...appearance, mode: 'dark' }));
+  refill(s, styles(C));
+  refill(ds, styles(CD));
+}
 export function Icon({ name, color = C.ink, size = 22 }) {
   return <Ionicons name={name} size={size} color={color} />;
 }

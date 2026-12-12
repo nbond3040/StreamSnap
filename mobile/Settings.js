@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Alert, KeyboardAvoidingView, Platform, ScrollView, Share, Switch, Text, TextInput, View } from 'react-native';
 import { LANGS } from '../src/lib/language';
 import { settings, qualities, isHttp } from './catalog';
-import { s, C, Button, Choices, Sheet, Tap, Icon } from './ui';
+import { s, C, Button, Choices, HUES, PRESETS, Sheet, Tap, Icon, palette } from './ui';
 
 function Field({ label, value, change, secret, url }) {
   return <View style={{ gap: 5 }}>
@@ -29,17 +29,60 @@ function Provider({ draft, update }) {
     <Field label="Password" secret {...field('pass')} />
   </>;
 }
-export default function Settings({ cfg, save, data, edit, diagnostics }) {
+// Saved as soon as they change. Logins and keys wait for Save settings.
+const AUTO = new Set(['failover', 'buffer', 'multi', 'autoplay', 'quality', 'hdr', 'animeAudio', 'rotate', 'pip', 'nativeLanguage']);
+const VERSION = require('./app.json').expo.version;
+
+function Appearance({ look, later }) {
+  const a = { color: 'violet', mode: 'dark', black: false, hue: 200, tint: true, ...look.value };
+  const dot = (key, colour, label, selected, onPress) => <Tap key={key} label={label} selected={selected} onPress={onPress}
+    style={{ alignItems: 'center', gap: 4, width: 64 }}>
+    <View style={{ width: 40, height: 40, borderRadius: 20, backgroundColor: colour, borderWidth: selected ? 3 : 0, borderColor: C.ink }} />
+    <Text style={s.small} numberOfLines={1}>{label}</Text>
+  </Tap>;
+  return <View style={s.panel}>
+    <View style={s.row}><Icon name="color-palette-outline" color={C.mint} /><Text style={s.h}>Appearance</Text></View>
+    <Choices value={a.mode} choose={mode => look.set({ mode })} items={[['dark', 'Dark'], ['light', 'Light'], ['system', 'System']]} />
+    <Text style={s.name}>Colour</Text>
+    <View style={[s.row, { flexWrap: 'wrap', gap: 8 }]}>
+      {Object.entries(PRESETS).map(([id, p]) => dot(id, palette({ color: id }).action, p.name, a.color === id, () => look.set({ color: id })))}
+      {dot('custom', palette({ color: 'custom', hue: a.hue }).action, 'Custom', a.color === 'custom', () => look.set({ color: 'custom' }))}
+    </View>
+    {a.color === 'custom' && <>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+        {HUES.map(h => <Tap key={h} label={'Hue ' + h} selected={a.hue === h} onPress={() => look.set({ hue: h })}>
+          <View style={{ width: 34, height: 34, borderRadius: 17, backgroundColor: palette({ color: 'custom', hue: h }).action,
+            borderWidth: a.hue === h ? 3 : 0, borderColor: C.ink }} />
+        </Tap>)}
+      </ScrollView>
+      <View style={s.spaced}><Text style={s.name}>Tint the background too</Text>
+        <Switch accessibilityLabel="Tint the background too" value={a.tint !== false} onValueChange={tint => look.set({ tint })}
+          trackColor={{ true: C.action }} /></View>
+    </>}
+    {a.mode !== 'light' && <View style={s.spaced}>
+      <View style={s.flex}><Text style={s.name}>True black background</Text>
+        <Text style={s.small}>Saves power on OLED screens.</Text></View>
+      <Switch accessibilityLabel="True black background" value={!!a.black} onValueChange={black => look.set({ black })}
+        trackColor={{ true: C.action }} />
+    </View>}
+    {later && <Text style={[s.small, { color: C.warn }]}>The new look appears when the download finishes.</Text>}
+  </View>;
+}
+
+export default function Settings({ cfg, save, data, edit, diagnostics, look, downloads }) {
   const [draft, set] = useState(cfg);
   const [more, expand] = useState(!!cfg.backup.base);
   const [report, showReport] = useState(false);
   const [language, showLanguage] = useState(false);
   const [saving, busy] = useState(false);
-  const summary = ['StreamSnap 0.4.1 · ' + Platform.OS + ' ' + Platform.Version,
+  const summary = ['StreamSnap ' + VERSION + ' · ' + Platform.OS + ' ' + Platform.Version,
     'Live TV · ' + diagnostics.stalls + ' interruptions · ' + diagnostics.switches + ' automatic feed switches',
     ...diagnostics.log.map(v => new Date(v.time).toISOString() + '  P' + v.slot + '  ' + v.format + '  #' + v.attempt + '  ' + v.reason),
   ].join('\n');
-  const change = (name, v) => set(d => ({ ...d, [name]: v }));
+  function change(name, v) {
+    set(d => ({ ...d, [name]: v }));
+    if (AUTO.has(name)) save(settings({ ...cfg, [name]: v }), true).catch(() => {});
+  }
   const toggle = (key, name) => <View style={s.spaced}>
     <Text style={s.name}>{name}</Text>
     <Switch accessibilityLabel={name} value={draft[key]} onValueChange={v => change(key, v)}
@@ -56,6 +99,7 @@ export default function Settings({ cfg, save, data, edit, diagnostics }) {
   }
   return <KeyboardAvoidingView style={s.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
     <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.box}>
+      {look && <Appearance look={look} later={!!downloads?.job} />}
       <View style={s.panel}>
         <View style={s.row}><Icon name="tv-outline" color={C.mint} /><Text style={s.h}>Live TV</Text></View>
         <Text style={s.text}>Enter the address exactly as your Xtream provider supplied it. Without a prefix, the app uses HTTPS.</Text>
