@@ -667,6 +667,21 @@ const Live = (() => {
   // A channel that doesn't start is tried again twice by itself (providers refuse or stay silent for a moment while a previous
   // connection is still counted against the plan) before the error shows. Picking a channel, or Try again, starts the count afresh.
   let autoRetries = 0, retryFor = null, gameList = null, gameTried = new Set();
+  // Automatic re-tunes (retries, moving to a game's next feed): at most 3 in 30 s at once, then a growing pause, and none after 6
+  // in 2 minutes. In the Dec 13 report the app started a live stream 20 times in a minute, each dying after a second, until it crashed.
+  const autoTunes = [];
+  function autoTune(why, fn, delay = 0) {
+    const now = Date.now();
+    while (autoTunes.length && now - autoTunes[0] > 120000) autoTunes.shift();
+    if (autoTunes.length >= 6) { Diag.log('live.storm', { why, tunes: autoTunes.length, stopped: true }); return false; }
+    const recent = autoTunes.filter((t) => now - t < 30000).length;
+    const wait = Math.max(delay, recent >= 3 ? Math.min(20000, 5000 * 2 ** (recent - 3)) : 0);
+    if (recent >= 3) { Diag.log('live.storm', { why, tunes: autoTunes.length, waitMs: wait }); status('spin', 'Reconnecting…'); }
+    autoTunes.push(now + wait);
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(fn, wait);
+    return true;
+  }
   function tune(keep, ch) {
     let next = ch || playlist[idx];
     if (next && next.copies) next = expand(next);
@@ -882,22 +897,26 @@ const Live = (() => {
       Diag.log('live.autoretry', { key: `live:${current.id}`, attempt: autoRetries, reason: String(msg).slice(0, 100) });
       status('spin', `The channel didn’t start. Trying again (${autoRetries} of 2)…`);
       const mine = current;
-      retryTimer = setTimeout(() => { if (current === mine && !$('#livePlayer').hidden) tune(true, mine); }, 1500 * autoRetries);
-      return;
+      if (autoTune('retry', () => { if (current === mine && !$('#livePlayer').hidden) tune(true, mine); }, 1500 * autoRetries)) return;
+      return status('err', 'The channel keeps failing to start. The provider may be having trouble.', () => { autoTunes.length = 0; autoRetries = 0; retryFor = null; tune(false, current); });
     }
     // opened from a game card: move on to that game's next channel instead of stopping here
     if (gameList) {
       gameTried.add(current.id);
       const i = gameList.findIndex((c) => !gameTried.has(c.id));
       if (i >= 0) {
-        toast(`${disp(current)} didn’t play. Trying ${disp(gameList[i])}…`);
-        Diag.log('live.fallthrough', { from: `live:${current.id}`, to: `live:${gameList[i].id}` });
-        const j = playlist.findIndex((c) => c.id === gameList[i].id);
-        if (j >= 0) idx = j;   // a lineup copy isn't in the list itself: ↑/↓ carry on from its row
-        return tune(false, gameList[i]);
+        const next = gameList[i];
+        const go = () => {
+          toast(`${disp(current)} didn’t play. Trying ${disp(next)}…`);
+          Diag.log('live.fallthrough', { from: `live:${current.id}`, to: `live:${next.id}` });
+          const j = playlist.findIndex((c) => c.id === next.id);
+          if (j >= 0) idx = j;   // a lineup copy isn't in the list itself: ↑/↓ carry on from its row
+          tune(false, next);
+        };
+        if (autoTune('fallthrough', go)) return;
       }
     }
-    status('err', msg, () => { autoRetries = 0; retryFor = null; tune(false, current); });
+    status('err', msg, () => { autoTunes.length = 0; autoRetries = 0; retryFor = null; tune(false, current); });
   }
   // playback health: restart the channel once on its own, then explain and offer the options
   const warn = $('#lpWarn');

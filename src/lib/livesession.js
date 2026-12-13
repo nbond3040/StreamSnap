@@ -344,9 +344,25 @@ class Session {
       src = this.active;
     }
     if (src.state === 'connecting') await src.wait(live.FIRST_BYTE_MS());
+    // Two responses in a row that died within 3 s of their first byte (the Dec 13 storms: 1 s and 5.5 MB each, over and over):
+    // joining this connection again only repeats it. A fresh connection to the provider, from its start, is what recovered.
+    if (this.quick >= 2 && src.state === 'live') {
+      diag.log('live.fresh', { key: src.key, quick: this.quick });
+      this.quick = 0;
+      if (!(await src.open())) return this.refuse(res, src.error);
+      if (this.closed) return res.destroy();
+      return this.startPipe(res, src, { n: src.epochStart, off: 0, overlap: 0, how: 'fresh' });
+    }
     const at = await this.joinAt(src, req.ahead);
     if (this.closed) return res.destroy();
     return this.startPipe(res, src, at);
+  }
+  /** A response ended: one that lasted under 3 s after its first byte counts towards a fresh start (serve). */
+  pipeEnded(p) {
+    if (!p.firstAt) return;
+    const life = Date.now() - p.firstAt;
+    this.quick = life < 3000 ? (this.quick || 0) + 1 : 0;
+    if (life < 3000) diag.log('live.short', { key: p.src.key, ms: life, how: p.how || '' });
   }
   refuse(res, err) {
     const { code = 502, reason = 'Couldn’t play this channel.' } = err || {};
@@ -640,9 +656,9 @@ class Session {
 class Pipe {
   constructor(session, res, src, at, note) {
     this.session = session; this.res = res; this.src = src; this.epoch = src.epoch;
-    this.cursor = { n: at.n, off: at.off }; this.tail = []; this.tailSize = 0; this.lastSentAt = 0;
+    this.cursor = { n: at.n, off: at.off }; this.tail = []; this.tailSize = 0; this.lastSentAt = 0; this.how = at.how || 'start';
     this.stopped = false; this.finishing = false;
-    res.once('close', () => this.kill());
+    res.once('close', () => { session.pipeEnded(this); this.kill(); });
     this.start(at, note).catch(() => {
       this.kill();
       if (!res.destroyed) session.refuse(res, { code: 502, reason: 'Live conversion failed.' });
@@ -694,7 +710,7 @@ class Pipe {
     // time, while the player waited with nothing left (stalls of 50 and 85 s). 5 s without one: this response carries on without it.
     const vsrSlow = up && setTimeout(() => { if (!got && !this.stopped) this.vsrGiveUp('no picture after 5 s', false, at, note); }, 5000);
     ff.stdout.once('data', (first) => {
-      got = true; clearTimeout(deadline); clearTimeout(vsrSlow);
+      got = true; clearTimeout(deadline); clearTimeout(vsrSlow); this.firstAt = Date.now();
       if (encoder === 'nvenc') gpuenc.worked();
       if (src.via === 'hls') { live.hlsState.worked = true; live.hlsState.bad.delete(src.key); }
       chanquality.played(src.id);

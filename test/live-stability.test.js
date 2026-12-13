@@ -125,3 +125,27 @@ test('eight hours of simulated live data stay bounded, even when paused, and quo
   assert.equal(revoked, 1);
   assert.equal(getEventListeners(video, 'waiting').length, 0);
 });
+
+test('two responses dying within 3 s of their first byte: the next request reconnects the source fresh instead of joining again', async () => {
+  const { EventEmitter } = require('events');
+  const s = new Session('storm', {}, 10);
+  let opened = 0, joined = 0, started = null;
+  s.active = { key: '10', state: 'live', healthy: () => true, fresh: () => true, open: async () => { opened++; return true; }, close() {}, epochStart: 42 };
+  s.joinAt = async () => { joined++; return { n: 1, off: 0, overlap: 0, how: 'continue' }; };
+  s.startPipe = (res, src, at) => { started = at; };
+  const res = () => Object.assign(new EventEmitter(), { headersSent: false, destroy() {} });
+  const now = Date.now();
+  s.pipeEnded({ firstAt: now - 1000, src: s.active, how: 'sound' });
+  await s.serve(res(), {});
+  assert.equal(joined, 1, 'one quick death: an ordinary join');
+  s.pipeEnded({ firstAt: now - 900, src: s.active, how: 'continue' });
+  s.pipeEnded({ firstAt: now - 800, src: s.active, how: 'continue' });
+  await s.serve(res(), {});
+  assert.equal(opened, 1);
+  assert.equal(joined, 1);
+  assert.deepEqual(started, { n: 42, off: 0, overlap: 0, how: 'fresh' });
+  assert.equal(s.quick, 0);
+  s.pipeEnded({ firstAt: Date.now() - 60000, src: s.active });
+  assert.equal(s.quick, 0, 'a response that played resets the count');
+  s.close();
+});
