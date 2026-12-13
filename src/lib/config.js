@@ -60,7 +60,10 @@ const DEFAULTS = {
   themeCustomTint: true,       // custom colour: tint the background too (false: neutral grey surfaces)
   themeMode: 'dark',           // dark | light | system
   pureBlack: false,            // true-black backgrounds in dark mode
-  uiRaster: 'cpu',             // Linux: the app's pages drawn on the processor (cpu) or the graphics card (gpu); video uses the graphics card either way
+  uiRaster: 'cpu',             // Linux: the app's pages drawn on the processor (cpu) or the graphics card (gpu)
+  windowVideoDecode: 'auto',   // Linux: video decoded in the window by the processor (auto, cpu) or the graphics chip (gpu): lib/gpusetup.js
+  windowCompositing: 'gpu',    // Linux: the window composited on the graphics chip (gpu) or the processor (cpu, the self-check's last step)
+  windowDrawNote: '',          // why the self-check last changed one of the two above (shown in Settings and the diagnostics)
   windowSystem: 'x11',         // Linux on Wayland: x11 (XWayland) | wayland (native: on a KDE laptop with two graphics chips its graphics process
                                // couldn't make buffers, restarted three times and Chromium fell back to drawing everything on the processor)
   windowSystemSet: false,      // chosen in Settings: until then the default above applies (older configs saved 'x11' as theirs)

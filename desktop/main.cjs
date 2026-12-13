@@ -16,32 +16,17 @@ app.setName('StreamSnap');
 if (process.platform === 'linux') app.setDesktopName('streamsnap.desktop');
 if (process.platform === 'linux') app.commandLine.appendSwitch('class', 'streamsnap'); // lets the desktop match the window to the menu entry and icon
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
-// Hardware video decoding on Linux; software decoding of big 1080p/4K files is what makes video lag behind audio.
-// HEVC: decoded on the graphics chip where it can be (most of today's releases are HEVC; otherwise they're re-encoded on the CPU)
-// (Chromium has renamed the Linux decode switch over time: both names are given, an unknown one is ignored.)
-if (process.platform === 'linux') app.commandLine.appendSwitch('enable-features', 'VaapiVideoDecoder,VaapiVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxGL,VaapiIgnoreDriverChecks,PlatformHEVCDecoderSupport');
-if (process.platform === 'linux') app.commandLine.appendSwitch('ignore-gpu-blocklist');
-// The pages (not the video) drawn on the processor: drawn on the graphics card (an AMD laptop chip), parts of the window flashed white
-// and the window crashed three times in Chromium's graphics-card image decoder. A still page costs the processor next to nothing.
-// Settings > General > Advanced switches it back (uiRaster).
+// How the window is drawn on Linux (lib/gpusetup.js): who decodes video in the window, which graphics chip, whether pages and
+// the compositor use the graphics chip. Decided before Chromium starts.
 const startCfg = (() => { try { return require('../src/lib/config').loadConfig(); } catch { return {}; } })();
-if (process.platform === 'linux' && startCfg.uiRaster !== 'gpu') app.commandLine.appendSwitch('disable-gpu-rasterization');
-// Two graphics chips (a laptop: AMD drives the screen, NVIDIA converts video): Chromium's buffers and its video decoding on the chip
-// that drives the display (the one the computer started its screen on). On native Wayland it made them on the other one:
-// "Cannot create bo ... SCANOUT", the graphics process restarting, pages failing to upload (drawn white).
-const renderNodes = (() => {
-  if (process.platform !== 'linux') return { nodes: [], pick: null };
-  try {
-    const base = '/sys/class/drm';
-    const nodes = fs.readdirSync(base).filter((n) => /^renderD\d+$/.test(n)).sort().map((n) => {
-      const dev = fs.realpathSync(path.join(base, n, 'device'));
-      const read = (f) => { try { return fs.readFileSync(path.join(dev, f), 'utf8').trim(); } catch { return ''; } };
-      return { node: `/dev/dri/${n}`, vendor: read('vendor'), bootVga: read('boot_vga') === '1' };
-    });
-    return { nodes, pick: nodes.length > 1 ? (nodes.find((x) => x.bootVga) || null) : null };
-  } catch { return { nodes: [], pick: null }; }
-})();
-if (renderNodes.pick && !process.env.STREAMSNAP_NO_RENDER_NODE) app.commandLine.appendSwitch('render-node-override', renderNodes.pick.node);
+const gpusetup = require('../src/lib/gpusetup');
+const renderNodes = (() => { const nodes = process.platform === 'linux' ? gpusetup.scanNodes() : []; return { nodes, pick: gpusetup.pickNode(nodes) }; })();
+const drawPlan = gpusetup.plan(startCfg, { nodes: renderNodes.nodes });
+if (drawPlan.features.length) app.commandLine.appendSwitch('enable-features', drawPlan.features.join(','));
+if (drawPlan.disable.length) app.commandLine.appendSwitch('disable-features', drawPlan.disable.join(','));
+for (const [k, v] of drawPlan.switches) v === undefined ? app.commandLine.appendSwitch(k) : app.commandLine.appendSwitch(k, v);
+// (removed before the graphics process starts: it inherits this environment)
+const stripped = drawPlan.strip.map((k) => { const v = process.env[k]; delete process.env[k]; return `${k}=${v}`; });
 // Native Wayland instead of XWayland (Settings > General > Advanced): picked before Chromium starts, so the launcher passes it; a
 // start without it (the packaged launcher) restarts once with it
 const ozoneArgs = (cfg) => (process.platform === 'linux' && process.env.WAYLAND_DISPLAY && cfg.windowSystem === 'wayland' ? ['--ozone-platform=wayland'] : []);
@@ -64,6 +49,7 @@ function freePort(preferred) {
 }
 
 let win = null;
+const appStarted = Date.now(), waylandState = {};
 async function start() {
   const port = await freePort(Number(process.env.STREAMSNAP_PORT || 7878));
   const server = require('../src/server').createServer(port);
@@ -111,7 +97,9 @@ function logDrawing(diag) {
       vendor: dev.vendorId ? `0x${dev.vendorId.toString(16)}` : '', driver: dev.driverVersion || aux.driverVersion || '', gl: String(aux.glRenderer || '').slice(0, 80),
       glVersion: String(aux.glVersion || '').slice(0, 60), compositing: status.gpu_compositing, rasterization: status.rasterization, video: status.video_decode,
       pagesOn: app.commandLine.hasSwitch('disable-gpu-rasterization') ? 'processor' : 'graphics card',
-      renderNode: renderNodes.pick ? `${renderNodes.pick.node} (${renderNodes.pick.vendor})` : '', renderNodes: renderNodes.nodes.map((x) => `${x.node.slice(9)}=${x.vendor}${x.bootVga ? '*' : ''}`).join(' '), windowSystem: process.argv.some((a) => a === '--ozone-platform=wayland') ? 'wayland' : 'x11',
+      videoDecodeIn: drawPlan.decode === 'gpu' ? 'graphics chip' : 'processor', compositingOn: drawPlan.compositing === 'gpu' ? 'graphics chip' : 'processor',
+      ...(stripped.length ? { stripped: stripped.join(' ') } : {}), ...(startCfg.windowDrawNote ? { note: startCfg.windowDrawNote } : {}),
+      renderNode: renderNodes.pick ? `${renderNodes.pick.node} (${renderNodes.pick.vendor})` : '', renderNodes: renderNodes.nodes.map((x) => `${x.node.slice(9)}=${x.vendor}${x.screen ? ' screen' : ''}${x.bootVga ? ' boot' : ''}`).join(', '), windowSystem: process.argv.some((a) => a === '--ozone-platform=wayland') ? 'wayland' : 'x11',
       notOn: off.join('; ').slice(0, 200), flags: process.argv.slice(2).filter((a) => a.startsWith('--')).join(' ').slice(0, 200) });
   }).catch(() => {}), 20000).unref();
 }
@@ -126,6 +114,7 @@ function watchChromiumLog(diag) {
   const SIGNS = { buffers: /Cannot create bo|could not create backing|Buffer handle is null/, uploads: /SharedImage failed|non-existent mailbox/,
     gpuExit: /Exiting GPU process|GPU process exited unexpectedly/, contextLost: /context lost|ContextLost|lost context/i, vaapi: /vaapi|VA-API|libva/i };
   let pos = 0;
+  const flood = {};
   setInterval(() => {
     let st; try { st = fs.statSync(file); } catch { return; }
     if (st.size < pos) pos = 0;
@@ -140,6 +129,13 @@ function watchChromiumLog(diag) {
       if (k) { counts[k] = (counts[k] || 0) + 1; if (!sample) sample = line.replace(/^\[[^\]]*\]\s*/, '').slice(0, 160); } else other++;
     }
     if (Object.keys(counts).length) diag.log('chromium.errors', { ...counts, other, sample });
+    // frames failing minute after minute (the white flashes): one step down the drawing ladder for the next start (lib/gpusetup.js)
+    const cfgNow = require('../src/lib/config').loadConfig();
+    const step = gpusetup.floodCheck(flood, counts.buffers || 0, cfgNow);
+    if (step) {
+      diag.log('gpu.selfcheck', { failuresPerMin: counts.buffers || 0, step: step.step, decode: drawPlan.decode, compositing: drawPlan.compositing });
+      if (step.patch) { try { require('../src/lib/config').saveConfig(step.patch); } catch { /* read-only */ } }
+    }
   }, 60000).unref();
 }
 
@@ -181,6 +177,11 @@ function watchForCrashes(url) {
     if (d.reason !== 'clean-exit') diag.log('app.crash', { proc: d.type, name: d.name || d.serviceName || '', reason: d.reason, exitCode: d.exitCode });
     // the graphics process restarting (even "cleanly": it exits on purpose after a driver error): the window goes blank meanwhile
     else if (d.type === 'GPU') diag.log('app.gpu.restart', { reason: d.reason, exitCode: d.exitCode });
+    // native Wayland whose graphics process keeps failing as it starts (21 times on Dec 11): XWayland from the next start
+    if (d.type === 'GPU' && d.reason !== 'clean-exit') {
+      const back = gpusetup.waylandCheck(waylandState, Date.now(), appStarted, process.argv.includes('--ozone-platform=wayland'));
+      if (back) { diag.log('gpu.selfcheck', { step: 'XWayland from the next start', why: back.windowDrawNote }); try { require('../src/lib/config').saveConfig(back); } catch { /* read-only */ } }
+    }
   });
   logDrawing(diag);
   watchChromiumLog(diag);
