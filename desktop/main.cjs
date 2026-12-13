@@ -72,6 +72,7 @@ async function start() {
   win.webContents.setWindowOpenHandler(({ url: u }) => { if (/^https?:/.test(u)) shell.openExternal(u); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e, u) => { if (!u.startsWith(url)) { e.preventDefault(); shell.openExternal(u); } });
   win.on('page-title-updated', (e) => e.preventDefault());
+  watchNetErrors(url);
   watchForCrashes(url);
   await win.loadURL(url);
   if (SMOKE) {
@@ -140,6 +141,26 @@ function watchChromiumLog(diag) {
 }
 
 /**
+ * The window's requests to StreamSnap's own server that fail, with Chromium's reason (net::ERR_...). The page only ever sees
+ * "Failed to fetch": in the Dec 13 report every new stream failed that way for a minute before the crash, although the server had
+ * sent each one. Cancelled requests (the page changing channel) aren't failures.
+ */
+function watchNetErrors(url) {
+  const diag = require('../src/lib/diag');
+  let minute = 0, n = 0;
+  try {
+    win.webContents.session.webRequest.onErrorOccurred({ urls: [url + 'api/*'] }, (d) => {
+      if (d.error === 'net::ERR_ABORTED') return;
+      const m = Math.floor(Date.now() / 60000);
+      if (m !== minute) { minute = m; n = 0; }
+      if (++n > 20) return;
+      let p = ''; try { p = new URL(d.url).pathname.replace(/\/\d+(?=\/|$)/g, '/:n').slice(0, 60); } catch { /* odd url */ }
+      diag.log('net.error', { path: p, error: d.error, method: d.method });
+    });
+  } catch { /* no webRequest */ }
+}
+
+/**
  * A crashed or frozen window used to leave a blank or stuck StreamSnap with nothing in the diagnostics. Now every crash of the
  * window or of Chromium's helper processes (graphics, video decoding, network) is logged, a crashed window is reloaded by itself
  * (it then offers to carry on with whatever was playing), and a window that stays frozen is restarted the same way.
@@ -193,10 +214,28 @@ function watchForCrashes(url) {
   // The last run ended without quitting (the whole app crashed, was killed, or the computer went down)?
   if (SMOKE) return;
   const marker = path.join(require('../src/lib/config').dir, 'run.json');
+  const { Crumbs, sample, trend } = require('../src/lib/crumbs');
+  const crumbs = new Crumbs(path.join(require('../src/lib/config').dir, 'crumbs.json'));
+  const brief = (s) => s && { procs: s.procs.map(({ type, mb, fds, maps }) => ({ type, mb, fds, maps })), server: s.node, shm: s.shm, live: s.live };
   try {
     const last = JSON.parse(fs.readFileSync(marker, 'utf8'));
-    if (last && !last.clean) diag.log('app.unclean', { lastStart: last.start, dumps: dumpsSince(last.start) });
+    if (last && !last.clean) {
+      diag.log('app.unclean', { lastStart: last.start, dumps: dumpsSince(last.start) });
+      // what each process held in the last minutes before it went down, and what was growing
+      const prev = crumbs.previous();
+      if (prev && prev.list.length) {
+        const end = prev.list[prev.list.length - 1];
+        diag.log('app.crumbs', { lastSampleAgoS: Math.round((Date.now() - end.t) / 1000), minutes: Math.round((end.t - prev.list[0].t) / 60000), limits: prev.limits, last: brief(end), grew: trend(prev.list).slice(0, 6) });
+      }
+    }
   } catch { /* first run */ }
+  let resLogged = 0;
+  setInterval(() => {
+    let s; try { s = sample(app.getAppMetrics(), process.memoryUsage(), { live: require('../src/lib/health').active() }); } catch { return; }
+    crumbs.add(s);
+    // in the ordinary report too, every 5 minutes (what grows over an evening shows without a crash)
+    if (Date.now() - resLogged >= 5 * 60000) { resLogged = Date.now(); diag.log('app.res', brief(s)); }
+  }, 15000).unref();
   reportDumps(diag);
   const started = Date.now();
   const write = (clean) => { try { fs.writeFileSync(marker, JSON.stringify({ pid: process.pid, start: started, clean })); } catch { /* read-only */ } };

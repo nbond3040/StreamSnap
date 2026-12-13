@@ -163,11 +163,20 @@ function summarize(events, sinceMs) {
     findings.push(`Processor use by StreamSnap (% of one core; ${cpu[cpu.length - 1].cores || '?'} cores): window avg ${avg('window')} / peak ${peak('window')}, graphics avg ${avg('gpu')} / peak ${peak('gpu')}, app avg ${avg('app')} / peak ${peak('app')}, converters avg ${avg('ffmpeg')} / peak ${peak('ffmpeg')}.`);
   }
   // crash dumps read at start (desktop/main.cjs): which process, the signal, and where (symbolized with Electron's debug symbols)
+  const crumbs = ev.filter((e) => e.type === 'app.crumbs');
+  for (const c of crumbs.slice(-2)) {
+    const procs = ((c.last && c.last.procs) || []).map((p) => `${p.type} ${p.mb} MB${p.fds != null ? `, ${p.fds} files` : ''}${p.maps != null ? `, ${p.maps} maps` : ''}`).join('; ');
+    findings.push(`Before the app went down (last sample ${c.lastSampleAgoS} s earlier): ${procs || 'no process data'}${c.last && c.last.shm ? `; shared memory ${c.last.shm.usedMB} of ${c.last.shm.sizeMB} MB` : ''}${(c.grew || []).length ? `; growing: ${c.grew.map((g) => `${g.what} ${g.from} → ${g.to}`).join(', ')}` : '; nothing was growing'}.`);
+  }
+  const nerr = ev.filter((e) => e.type === 'net.error');
+  if (nerr.length) { const by = {}; for (const e of nerr) by[e.error] = (by[e.error] || 0) + 1; findings.push(`The window's requests to the app failed ${nerr.length} time(s): ${Object.entries(by).map(([k, n]) => `${k} ×${n}`).join(', ')}.`); }
+  const selfc = ev.filter((e) => e.type === 'gpu.selfcheck');
+  if (selfc.length) findings.push(`The drawing self-check acted ${selfc.length} time(s): ${[...new Set(selfc.map((e) => e.step))].join('; ')}.`);
   const dumps = ev.filter((e) => e.type === 'app.crashdump');
   if (dumps.length) findings.push(`Crash dumps: ${dumps.length} (${[...new Set(dumps.map((e) => `${e.proc} ${e.signal} at ${e.at}`))].slice(0, 4).join('; ')}).`);
   // how the window is drawn (desktop session, graphics driver, what Chromium turned on): flicker and white patches come from here
   const gi = ev.filter((e) => e.type === 'gpu.info').slice(-1)[0];
-  if (gi) findings.push(`Window drawing: ${gi.session || 'unknown'} session${gi.wayland && gi.ozone.startsWith('x11') ? ' (the window runs through XWayland)' : ''}${gi.desktop ? `, ${gi.desktop}` : ''}; graphics ${gi.vendor === '0x10de' ? 'NVIDIA' : gi.vendor === '0x1002' ? 'AMD' : gi.vendor === '0x8086' ? 'Intel' : gi.vendor || 'unknown'} ${gi.driver || ''}; compositing ${gi.compositing}, rasterization ${gi.rasterization}, video decoding ${gi.video}.`);
+  if (gi) findings.push(`Window drawing: ${gi.session || 'unknown'} session${gi.wayland && gi.ozone.startsWith('x11') ? ' (the window runs through XWayland)' : ''}${gi.desktop ? `, ${gi.desktop}` : ''}; graphics ${gi.vendor === '0x10de' ? 'NVIDIA' : gi.vendor === '0x1002' ? 'AMD' : gi.vendor === '0x8086' ? 'Intel' : gi.vendor || 'unknown'} ${gi.driver || ''}; compositing ${gi.compositing}, rasterization ${gi.rasterization}, video decoding ${gi.video}${gi.videoDecodeIn ? ` (in the window: ${gi.videoDecodeIn})` : ''}${gi.renderNode ? `; pinned to ${gi.renderNode}` : ''}${gi.stripped ? `; removed ${gi.stripped}` : ''}.`);
   // two providers: how often the stand-by was there, how often playback moved to it and why, and how the joins lined up
   const sess = ev.filter((e) => e.type === 'live.session'), sw = ev.filter((e) => e.type === 'live.switch'), joins = ev.filter((e) => e.type === 'live.join');
   if (sess.some((e) => e.providers > 1) || sw.length) {
