@@ -149,3 +149,22 @@ test('two responses dying within 3 s of their first byte: the next request recon
   assert.equal(s.quick, 0, 'a response that played resets the count');
   s.close();
 });
+
+test('the first response after a switch dies at once: the next request goes back to the copy that was left, still standing by', async () => {
+  const { EventEmitter } = require('events');
+  const s = new Session('revert', {}, 10);
+  const src = (id, p) => ({ id, key: String(id), p, label: 'P' + (p + 1), state: 'live', healthy: () => true, fresh: () => true, close() {}, open: async () => true, epochStart: 1 });
+  const a = src(10, 0), b = src(20, 1);
+  s.active = a; s.standby = b;
+  s.promote('slow', true);                    // a slow switch: 10 stays connected as the standby
+  assert.equal(s.active, b); assert.equal(s.standby, a);
+  let joinedOn = null;
+  s.joinAt = async (x) => { joinedOn = x; return { n: 1, off: 0, overlap: 0, how: 'sound' }; };
+  s.startPipe = () => {};
+  s.pipeEnded({ firstAt: Date.now() - 900, src: b, how: 'sound' });
+  await s.serve(Object.assign(new EventEmitter(), { headersSent: false, destroy() {} }), {});
+  assert.equal(s.active, a, 'back on the copy that was playing');
+  assert.equal(joinedOn, a);
+  assert.ok(s.shunned ? s.shunned(20) : true);
+  s.close();
+});

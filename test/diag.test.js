@@ -49,7 +49,7 @@ test('the summary turns events into findings', () => {
     { t, type: 'app.hang' }, { t, type: 'app.unclean', dumps: 1 },
   ];
   const s = diag.summarize(ev, t - 1000);
-  assert.deepEqual(s.stalls, { count: 2, seconds: 10, byCause: { provider: 2 }, afterSkips: 1, atStart: 1 });
+  assert.deepEqual(s.stalls, { count: 2, seconds: 10, byCause: { provider: 2 }, afterSkips: 1, atStart: 1, atStartByCause: { unknown: 1 } });
   assert.equal(s.provider.belowNeeded, 1);
   assert.equal(s.serverFreezes.over100ms, 1);
   const text = s.findings.join('\n');
@@ -96,4 +96,14 @@ test('diag: caption findings', () => {
   ], now - 60000);
   assert.ok(s.findings.some((f) => /looked up for 2 video\(s\); 1 had a track made for that exact file \(1 couldn’t be fingerprinted\)/.test(f)), s.findings.join('\n'));
   assert.ok(s.findings.some((f) => /adjusted by hand for 1 video\(s\): \+2.5 s \(download\)/.test(f)), s.findings.join('\n'));
+});
+
+test('a live stall right after a switch, a quiet provider or a reconnect gets that cause, not "unknown"', () => {
+  const diag = require('../src/lib/diag');
+  diag.clear && diag.clear();
+  const t = Date.now();
+  diag.log('live.switch', { reason: 'slow', from: 'live:1', to: 'live:2' });
+  const c = diag.context('live:2', t + 2000, t + 5000);
+  assert.equal(c.verdict, 'switch');
+  assert.equal(diag.context('movie:tt1', t + 2000, t + 5000).verdict, undefined, 'not for on-demand');
 });

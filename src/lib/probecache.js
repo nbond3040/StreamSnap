@@ -17,12 +17,11 @@ function load() {
 }
 function save() {
   require('./idle').whenIdle('probe-cache', () => {
-    try {
-      fs.mkdirSync(config.dir, { recursive: true, mode: 0o700 });
-      const tmp = file() + '.tmp';
-      fs.writeFileSync(tmp, JSON.stringify([...map.entries()]), { mode: 0o600 });
-      fs.renameSync(tmp, file());
-    } catch { /* a read-only home is fine: we just won't remember */ }
+    // (written in the background, like lib/jsonstore.js: a synchronous write holds up every stream while the disk is busy)
+    let text; try { text = JSON.stringify([...map.entries()]); } catch { return; }
+    const tmp = file() + '.tmp';
+    fs.promises.mkdir(config.dir, { recursive: true, mode: 0o700 }).then(() => fs.promises.writeFile(tmp, text, { mode: 0o600 }))
+      .then(() => fs.promises.rename(tmp, file())).catch(() => { /* a read-only home is fine: we just won't remember */ });
   }, 2000);
 }
 

@@ -209,7 +209,8 @@ function summarize(events, sinceMs) {
   if (!real.length) findings.push('No stalls recorded in this period.');
   return {
     period: { from: new Date(sinceMs).toISOString(), to: new Date().toISOString() },
-    stalls: { count: real.length, seconds: secs(real), byCause: by, afterSkips: stalls.filter((s) => s.afterSeek).length, atStart: stalls.filter((s) => s.atStart).length },
+    stalls: { count: real.length, seconds: secs(real), byCause: by, afterSkips: stalls.filter((s) => s.afterSeek).length, atStart: stalls.filter((s) => s.atStart).length,
+      atStartByCause: stalls.filter((s) => s.atStart).reduce((m, s) => { const k = s.verdict || 'unknown'; m[k] = (m[k] || 0) + 1; return m; }, {}) },
     provider: { samples: health.length, belowNeeded: starved.length, medianKbps: median(health.map((h) => h.inKbps)) },
     serverFreezes: { over100ms: loopBad.length, worstMs: loops.length ? Math.max(...loops.map((l) => l.max)) : 0 },
     slowWork: Object.entries(slow.reduce((m, s) => { m[s.name] = Math.max(m[s.name] || 0, s.ms); return m; }, {})).map(([name, worstMs]) => ({ name, worstMs })),
@@ -240,7 +241,23 @@ function context(key, from, to) {
     else if (e.type === 'health' && (!key || e.key === key) && e.t >= from - 6000) last = e;
   }
   for (const [k, n] of running) if (n > 0) overlapping.add(k);
-  return { busy: [...overlapping], verdict: last ? last.verdict : undefined, inKbps: last ? last.inKbps : undefined, needKbps: last ? last.needKbps : undefined };
+  let verdict = last ? last.verdict : undefined;
+  // Live: the stream's own verdict needs 5 s of it, and most live stalls come right after a switch or a join (a new stream).
+  // What the live session did around the stall says more.
+  if (/^live:/.test(key) && (!verdict || verdict === 'unknown' || verdict === 'ok')) verdict = liveCause(from, to) || verdict;
+  return { busy: [...overlapping], verdict, inKbps: last ? last.inKbps : undefined, needKbps: last ? last.needKbps : undefined };
+}
+const LIVE_CAUSES = [
+  ['switch', ['live.switch', 'live.rescue']],
+  ['provider', ['live.source.silent', 'live.slow', 'live.source.ended', 'live.quiet.wait', 'live.silent']],
+  ['reconnect', ['live.mse.reconnect', 'live.mse.retry', 'live.reopen', 'live.fresh']],
+  ['join', ['live.join', 'live.short']],
+];
+function liveCause(from, to) {
+  const seen = new Set();
+  for (const e of ring) { if (e.t > to) break; if (e.t >= from - 15000) seen.add(e.type); }
+  const hit = LIVE_CAUSES.find(([, types]) => types.some((x) => seen.has(x)));
+  return hit ? hit[0] : null;
 }
 
 /** The last day, from memory only: cheap enough for the Settings page to ask any time. */

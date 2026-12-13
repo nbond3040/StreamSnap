@@ -42,12 +42,13 @@ const { PROVIDER_UA } = require('./xtream');
 // what each source keeps of what it received (the join is searched in this): 45 s, at most 150 MB. (Cut to 64 MB once while looking
 // for a memory leak; the app process holding these stayed at ~250-290 MB in the reports, the leak was in the window: put back.)
 const RING_MS = 45000, RING_MAX = 150e6;
+const JOIN_MS = 32000;   // what a join or an upgrade searches of the new copy (lib/align.js compares the last 20-25 s)
 const TAIL_MS = 25000, TAIL_MAX = 60e6;     // what a response remembers of what it sent (A's side of the join)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sessions = new Map();
 const PLACEHOLDER = 'This event isn’t on yet: the provider is showing a placeholder.';
 // how long a copy that let the viewer down is passed over, by what happened
-const SHUN_MS = { silent: 20000, ended: 20000, lost: 30000, stalls: 60000, slow: 60000, failed: 180000, placeholder: 3600000 };
+const SHUN_MS = { revert: 60000, silent: 20000, ended: 20000, lost: 30000, stalls: 60000, slow: 60000, failed: 180000, placeholder: 3600000 };
 // falling behind real time: the provider still sends, but less broadcast than time passes (seconds lost over the last 2 minutes)
 const SLOW_LAG = 6, SLOW_FOR_MS = 20000;
 
@@ -117,7 +118,12 @@ class Source {
     return Date.now() - this.lastData < (this.via === 'hls' && this.target ? this.target * 1000 + 5000 : 5000);
   }
   silentMs() { return this.via === 'hls' && this.target ? (this.target + 6) * 1000 : 6000; }
-  epochBytes() { const e = this.ring.filter((x) => x.epoch === this.epoch); return { first: e.length ? e[0].n : this.n, buf: Buffer.concat(e.map((x) => x.buf)) }; }
+  /** This connection's data as one buffer (from entry `first`). recentMs: only the last that many ms of it: the matching compares
+   *  25 s of what the viewer got, and copying all 45 s for each of up to six tries made hundreds of MB of copies per join. */
+  epochBytes(recentMs = 0) {
+    const now = Date.now(), e = this.ring.filter((x) => x.epoch === this.epoch && (!recentMs || now - x.t <= recentMs));
+    return { first: e.length ? e[0].n : this.n, buf: Buffer.concat(e.map((x) => x.buf)) };
+  }
   /** Entry number and offset of byte `pos` counted from entry `first`. */
   locate(first, pos) {
     let i = Math.max(0, first - this.base), at = 0;
@@ -343,6 +349,10 @@ class Session {
       else { diag.log('live.reopen', { key: src.key, was: src.state }); if (!(await src.open())) return this.refuse(res, src.error); }
       src = this.active;
     }
+    if (this.revert) {
+      this.revert = false;
+      if (this.standby && this.standby.fresh()) { diag.log('live.revert', { from: `live:${src.id}`, to: `live:${this.standby.id}` }); this.promote('revert'); src = this.active; this.quick = 0; }
+    }
     if (src.state === 'connecting') await src.wait(live.FIRST_BYTE_MS());
     // Two responses in a row that died within 3 s of their first byte (the Dec 13 storms: 1 s and 5.5 MB each, over and over):
     // joining this connection again only repeats it. A fresh connection to the provider, from its start, is what recovered.
@@ -362,7 +372,13 @@ class Session {
     if (!p.firstAt) return;
     const life = Date.now() - p.firstAt;
     this.quick = life < 3000 ? (this.quick || 0) + 1 : 0;
-    if (life < 3000) diag.log('live.short', { key: p.src.key, ms: life, how: p.how || '' });
+    if (life >= 3000) return;
+    // (a join failing, not the provider: it doesn't count against the provider's record)
+    diag.log('live.short', { key: p.src.key, ms: life, how: p.how || '' });
+    // the first response after a switch died at once, and the copy it left is still standing by and receiving: go back to it
+    // (the next request joins the known-good one, rather than the one that just failed)
+    const sb = this.standby;
+    if (p.src === this.active && this.switchedAt && Date.now() - this.switchedAt < 20000 && sb && sb.id === this.leftId && sb.fresh()) this.revert = true;
   }
   refuse(res, err) {
     const { code = 502, reason = 'Couldn’t play this channel.' } = err || {};
@@ -383,7 +399,7 @@ class Session {
     // known to carry a different broadcast: searching would only cost seconds of the player's cushion (7.7 s once)
     const known = prev.src !== src ? this.sameAs(src.id, prev.src.id) : null;
     for (; tries < 6 && !this.closed && known !== false && Date.now() - t0 < budget; tries++) {
-      const { first, buf } = src.epochBytes();
+      const { first, buf } = src.epochBytes(JOIN_MS);
       const ta = Date.now();
       const j = buf.length > 400_000 ? await align.joinPoint(tail, buf).catch(() => null) : null;
       alignMs += Date.now() - ta;
@@ -425,7 +441,7 @@ class Session {
    *  connected as the new standby. */
   promote(reason, keepOld = false) {
     const old = this.active, next = this.standby;
-    this.active = next; this.active.role = 'active'; this.standby = null; this.switchedAt = Date.now();
+    this.active = next; this.active.role = 'active'; this.standby = null; this.switchedAt = Date.now(); this.leftId = old.id;
     if (['stalls', 'slow', 'silent', 'ended', 'failed', 'placeholder'].includes(reason)) this.leftFor.set(old.id, Date.now());
     if (keepOld && old.healthy()) { old.role = 'standby'; this.standby = old; }
     else { old.close(); this.shun(old.id, reason === 'ended' && old.state === 'failed' ? 'failed' : reason); }   // (moved off for a recording: nothing wrong with it)
@@ -514,10 +530,18 @@ class Session {
       } else if (a.slow() && now - this.slowAt > 90000) {
         // still sending, but slower than the broadcast plays: move to a standby that keeps up (the slow one stays as the standby).
         // A standby known to carry a different broadcast only once it's getting serious (the jump in the game is worth it then).
-        const s = this.standby, ok = s && s.healthy() && s.lag < 3 && (this.sameAsActive(s.id) !== false || a.lag >= 12);
+        // Only when it pays: the standby is receiving now and keeping up, isn't behind what the viewer has (when measured), and the
+        // player's cushion is getting short (or the lag serious). A switch is a join, and joins are where streams died: 18 slow
+        // switches started two of the four reconnect storms in the Dec 13 report, mostly at a lag of about 6 s with 20+ s buffered.
+        const s = this.standby, ln = s && this.lines.get(s.id), buf = this.playerBuffer();
+        const ahead = ln && ln.vs === a.id && now - ln.at < 180000 && Number.isFinite(ln.aheadBy) ? ln.aheadBy : null;
+        const why = !s ? 'no standby' : !s.fresh() ? 'standby not receiving' : s.lag >= 2 ? `standby behind too (${s.lag} s)`
+          : !(this.sameAsActive(s.id) !== false || a.lag >= 12) ? 'standby is a different broadcast'
+          : ahead != null && ahead < 1 ? `standby not ahead (${ahead} s)`
+          : buf != null && buf >= 15 && a.lag < 10 ? `player has ${Math.round(buf)} s buffered` : '';
+        const ok = !why;
         this.slowAt = now;
-        diag.log('live.slow', { key: a.key, lag: a.lag, via: a.via, standby: s ? s.key : null, switching: !!ok,
-          ...(s && !ok ? { why: !s.healthy() ? 'standby not receiving' : s.lag >= 3 ? `standby behind too (${s.lag} s)` : 'standby is a different broadcast' } : {}) });
+        diag.log('live.slow', { key: a.key, lag: a.lag, via: a.via, standby: s ? s.key : null, switching: ok, ...(why && s ? { why } : {}), ...(ahead != null ? { ahead } : {}) });
         livehistory.incident(a.p, 'slow');
         if (ok) this.switchTo('slow', true);
       }
@@ -543,7 +567,7 @@ class Session {
         const qa = chanquality.get(a.id), qs = chanquality.get(sb.id);
         if (qa && qs && chanquality.points(qs) - chanquality.points(qa) >= 15 && this.sameAsActive(sb.id) !== false) {
           this.upgradeTried = now;
-          const tail = this.pipe.tailBytes(), { buf } = sb.epochBytes();
+          const tail = this.pipe.tailBytes(), { buf } = sb.epochBytes(JOIN_MS);
           const j = tail && tail.length > 200_000 ? await align.joinPoint(tail, buf).catch(() => null) : null;
           diag.log('live.upgrade', { from: `live:${a.id}`, to: `live:${sb.id}`, from_q: chanquality.label(qa), to_q: chanquality.label(qs), lines_up: !!j, ...(left ? { back: true, steadyS: Math.round(steady / 1000) } : {}) });
           if (j && this.standby === sb && this.switchTo('better', true)) { this.upgrades = (this.upgrades || 0) + 1; this.leftFor.delete(sb.id); }
@@ -626,7 +650,7 @@ class Session {
         // the standby receives the moment the viewer just got (sent at pipe.lastSentAt) about `aheadBy` s before its newest data
         const delta = (s.lastData - r.aheadBy * 1000) - pipe.lastSentAt;
         const d = prevLn && prevLn.same && prevLn.vs === a.id && Number.isFinite(prevLn.delta) ? prevLn.delta * 0.5 + delta * 0.5 : delta;
-        this.lines.set(s.id, { vs: a.id, at: Date.now(), same: true, delta: d });
+        this.lines.set(s.id, { vs: a.id, at: Date.now(), same: true, delta: d, aheadBy: r.aheadBy });
         this.lineUp(s.id, a.id, true);
         await this.measureSync(a, s, tail);
       } else {
