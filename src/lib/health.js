@@ -144,10 +144,13 @@ let ticks = 0;
  * whenever the total is high.
  */
 function appCpu() {
-  if (!process.versions.electron) return null;
+  const list = require('./host').appMetrics();
+  if (!list) return null;
   try {
     const by = { window: 0, gpu: 0, app: 0, other: 0 };
-    for (const p of require('electron').app.getAppMetrics()) by[{ Tab: 'window', GPU: 'gpu', Browser: 'app' }[p.type] || 'other'] += (p.cpu && (p.cpu.percentCPUUsage ?? p.cpu.percentUsage)) || 0;
+    // (the server's own utility process counts as the app, with Chromium's main process)
+    const kind = (p) => ({ Tab: 'window', GPU: 'gpu', Browser: 'app' })[p.type] || (p.type === 'Utility' && /streamsnap/i.test(p.serviceName || p.name || '') ? 'app' : 'other');
+    for (const p of list) by[kind(p)] += (p.cpu && (p.cpu.percentCPUUsage ?? p.cpu.percentUsage)) || 0;
     const ff = [...streams.values()].reduce((n, e) => n + (e.cpuPct || 0), 0);
     return { window: Math.round(by.window), gpu: Math.round(by.gpu), app: Math.round(by.app), other: Math.round(by.other), ffmpeg: Math.round(ff), cores: os.cpus().length };
   } catch { return null; }

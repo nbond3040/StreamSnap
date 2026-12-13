@@ -50,10 +50,73 @@ function freePort(preferred) {
 
 let win = null;
 const appStarted = Date.now(), waylandState = {};
+let serverStatus = { live: 0 };
+
+/**
+ * The server in its own process (desktop/server-host.cjs): Chromium's main process only shows the window. Its freezes (a 2.5 s save
+ * once) held up the window's main thread, and its live buffers shared memory with Chromium's, whose main process ran out of memory
+ * on Dec 13. It answers the few things it asks of the app (lib/host.js), and is started again if it ends unexpectedly (the window
+ * then reloads and offers to carry on). STREAMSNAP_SERVER_IN_MAIN=1: the old way, in this process.
+ */
+function startServer(port) {
+  if (process.env.STREAMSNAP_SERVER_IN_MAIN) {
+    const server = require('../src/server').createServer(port);
+    return new Promise((r) => server.listen(port, '127.0.0.1', r));
+  }
+  const { utilityProcess } = require('electron');
+  const diag = require('../src/lib/diag');
+  const restarts = [];
+  let metricsTimer = null;
+  const launch = () => new Promise((resolve, reject) => {
+    const child = utilityProcess.fork(path.join(__dirname, 'server-host.cjs'), [String(port)], { serviceName: 'StreamSnap server', stdio: 'inherit', env: process.env });
+    let ready = false;
+    child.on('message', async (m) => {
+      if (!m || typeof m !== 'object') return;
+      if (m.ready) { ready = true; resolve(child); }
+      else if (m.failed) reject(new Error(m.failed));
+      else if (m.status) serverStatus = m.status;
+      else if (m.restart) global.streamsnapRestart();
+      else if (m.ask === 'gpu') {
+        let value = null;
+        try { value = { status: app.getGPUFeatureStatus(), info: await app.getGPUInfo('complete').catch(() => null) }; } catch { /* no GPU info */ }
+        child.postMessage({ reply: m.id, value });
+      }
+    });
+    const push = () => { try { child.postMessage({ metrics: app.getAppMetrics().map((p) => ({ type: p.type, pid: p.pid, name: p.name, serviceName: p.serviceName, cpu: p.cpu, memory: p.memory })) }); } catch { /* gone */ } };
+    clearInterval(metricsTimer); metricsTimer = setInterval(push, 5000); push();
+    child.once('exit', (code) => {
+      clearInterval(metricsTimer);
+      if (!ready) return reject(new Error(`the server stopped as it started (${code})`));
+      if (quitting) return;
+      diag.log('app.crash', { proc: 'server', reason: 'exited', exitCode: code });
+      const now = Date.now();
+      while (restarts.length && now - restarts[0] > 300000) restarts.shift();
+      if (restarts.length >= 3) { diag.log('app.recover', { why: 'server', done: false, reason: 'the server keeps stopping' }); return; }
+      restarts.push(now);
+      launch().then(() => { diag.log('app.recover', { why: 'server', done: true }); if (win && !win.isDestroyed()) win.loadURL(`http://127.0.0.1:${port}/?recovered=1`).catch(() => {}); })
+        .catch((e) => diag.log('app.recover', { why: 'server', done: false, reason: String(e.message).slice(0, 100) }));
+    });
+  });
+  return launch();
+}
+let quitting = false;
+app.on('before-quit', () => { quitting = true; });
+
+/** Chromium's main thread held up (it draws and routes the window): logged when it's late by a quarter of a second or more. */
+function watchMainThread() {
+  const diag = require('../src/lib/diag');
+  let last = Date.now();
+  setInterval(() => {
+    const now = Date.now(), late = now - last - 1000;
+    last = now;
+    if (late >= 250) diag.log('mainloop', { lateMs: late });
+  }, 1000).unref();
+}
+
 async function start() {
   const port = await freePort(Number(process.env.STREAMSNAP_PORT || 7878));
-  const server = require('../src/server').createServer(port);
-  await new Promise((r) => server.listen(port, '127.0.0.1', r));
+  await startServer(port);
+  watchMainThread();
   const url = `http://127.0.0.1:${port}/`;
   Menu.setApplicationMenu(null);
   win = new BrowserWindow({
@@ -231,7 +294,8 @@ function watchForCrashes(url) {
   } catch { /* first run */ }
   let resLogged = 0;
   setInterval(() => {
-    let s; try { s = sample(app.getAppMetrics(), process.memoryUsage(), { live: require('../src/lib/health').active() }); } catch { return; }
+    const inMain = !!process.env.STREAMSNAP_SERVER_IN_MAIN;
+    let s; try { s = sample(app.getAppMetrics(), inMain ? process.memoryUsage() : serverStatus.mem, { live: inMain ? require('../src/lib/health').active() : serverStatus.live }); } catch { return; }
     crumbs.add(s);
     // in the ordinary report too, every 5 minutes (what grows over an evening shows without a crash)
     if (Date.now() - resLogged >= 5 * 60000) { resLogged = Date.now(); diag.log('app.res', brief(s)); }

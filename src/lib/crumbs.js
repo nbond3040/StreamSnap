@@ -36,10 +36,10 @@ function limits() {
   return out;
 }
 
-/** metrics: Electron's app.getAppMetrics(). node: process.memoryUsage() of the main process. */
+/** metrics: Electron's app.getAppMetrics(). node: process.memoryUsage() of the server's process. */
 function sample(metrics, node, extra = {}) {
   const procs = metrics.filter((p) => ['Browser', 'Tab', 'GPU', 'Utility'].includes(p.type))
-    .map((p) => proc(p.pid, p.type === 'Utility' ? (p.serviceName || p.name || 'utility').replace(/^.*\./, '') : p.type, (p.memory && p.memory.workingSetSize) || 0));
+    .map((p) => proc(p.pid, p.type !== 'Utility' ? p.type : /streamsnap/i.test(p.name || '') ? 'Server' : (p.serviceName || p.name || 'utility').replace(/^.*\./, ''), (p.memory && p.memory.workingSetSize) || 0));
   return { t: Date.now(), procs, node: node && { rssMB: Math.round(node.rss / 1048576), heapMB: Math.round(node.heapUsed / 1048576),
     externalMB: Math.round(node.external / 1048576), buffersMB: Math.round((node.arrayBuffers || 0) / 1048576) }, shm: shm(), ...extra };
 }

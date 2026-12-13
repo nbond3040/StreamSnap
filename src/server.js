@@ -6,6 +6,7 @@ const os = require('os');
 const crypto = require('crypto');
 const { Readable } = require('stream');
 const { spawn, execFile } = require('child_process');
+const host = require('./lib/host');
 const config = require('./lib/config');
 const cinemeta = require('./lib/cinemeta');
 const torrentio = require('./lib/torrentio');
@@ -573,11 +574,11 @@ async function embeddedVtt(ref, n, sample = null) {
 
 /** In the desktop app: whether video decoding runs on the graphics chip, and which codecs it can decode there. */
 async function gpuReport() {
-  if (!process.versions.electron) return null;
+  if (!host.desktop()) return null;
   try {
-    const { app } = require('electron');
-    const status = app.getGPUFeatureStatus();
-    const info = await app.getGPUInfo('complete').catch(() => null);
+    const g = await host.gpu();
+    if (!g) return { error: 'the app did not answer' };
+    const { status, info } = g;
     // Electron's names for the decoder list vary between versions: report whatever decode-related entries it has
     const dec = [];
     const walk = (o, at, depth) => {
@@ -633,13 +634,13 @@ function createServer(port) {
     async 'GET /api/vsr'() { await vsr.detect(); return vsr.report(); },
     // Settings' "Restart now" (drawing settings take effect on a restart): only in the app window
     async 'POST /api/app/restart'() {
-      if (typeof global.streamsnapRestart !== 'function') throw new HttpError(400, 'Restart StreamSnap yourself to apply this.');
-      setTimeout(() => global.streamsnapRestart(), 300);
+      if (!host.desktop()) throw new HttpError(400, 'Restart StreamSnap yourself to apply this.');
+      setTimeout(() => host.restart(), 300);
       return { ok: true };
     },
     async 'GET /api/info'() {
       await gpuenc.detect();
-      return { players: player.available(), encoder: gpuenc.report(), vsr: vsr.report(), desktop: { app: !!process.versions.electron, linux: process.platform === 'linux', wayland: !!process.env.WAYLAND_DISPLAY }, languages: Object.fromEntries(Object.entries(LANGS).map(([k, v]) => [k, v.name])) };
+      return { players: player.available(), encoder: gpuenc.report(), vsr: vsr.report(), desktop: { app: host.desktop(), linux: process.platform === 'linux', wayland: !!process.env.WAYLAND_DISPLAY }, languages: Object.fromEntries(Object.entries(LANGS).map(([k, v]) => [k, v.name])) };
     },
     async 'GET /api/catalog'(req, q) {
       return cinemeta.catalog(q.get('type'), { search: q.get('q') || '', genre: q.get('genre') || '', skip: q.get('skip') || 0 });
