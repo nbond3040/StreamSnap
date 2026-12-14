@@ -1,5 +1,6 @@
 'use strict';
 const lineup = require('../src/lib/lineup');
+const netlogos = require('../src/lib/netlogos');
 const events = require('../src/lib/events');
 const nba = require('../src/lib/nba');
 
@@ -8,9 +9,15 @@ function indexChannels(rows) {
   const categories = [...new Map(rows.map(c => [c.cat, { id: c.cat, name: c.category }])).values()];
   return { rows, byId, categories };
 }
+// A Lineup row: its first copy, the network's own logo where there is a correct one (src/lib/netlogos.js), and its other copies
+// (alts), which answer for the programme guide when the first copy's provider has no listings.
 function networks(index) {
-  return lineup.build(index.categories, index.rows).lineup.map(net =>
-    ({ ...index.byId.get(net.ids[0]), label: net.name, group: net.group, feeds: net.ids }));
+  return lineup.build(index.categories, index.rows).lineup.map(net => {
+    const first = index.byId.get(net.ids[0]);
+    const own = netlogos.url(net.name);
+    return { ...first, label: net.name, group: net.group, feeds: net.ids, logo: own || first.logo, netLogo: !!own,
+      alts: net.ids.slice(1, 4).map(id => index.byId.get(id)).filter(Boolean) };
+  });
 }
 function schedule(index, now) {
   return events.collect(index.categories, index.rows, { now }).map(e =>

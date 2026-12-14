@@ -438,6 +438,8 @@ select option { background:var(--s2); color:var(--fg); }
 .lg2-ch .num { text-align:right; color:var(--dim); font-size:.85em; font-variant-numeric:tabular-nums; }
 .lg2-ch .logo { width:2.6em; height:2.6em; border-radius:.6em; background:var(--s3); display:grid; place-items:center; overflow:hidden; font-weight:700; font-size:.85em; color:var(--dim); }
 .lg2-ch .logo img { width:100%; height:100%; object-fit:contain; }
+/* a network's own logo (lib/netlogos.js): drawn for light backgrounds, so on a light tile with a little room, the same on every row */
+.logo.net { background:#f1f2f6 !important; padding:.28em; box-sizing:border-box; }
 .lg2-ch .name { font-size:.92em; line-height:1.2; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; overflow-wrap:anywhere; }
 .lg2-ch .star { background:none; border:0; color:var(--dim); width:2em; height:2em; display:grid; place-items:center; border-radius:50%; padding:0; }
 .lg2-ch .star .ico { width:1.15em; height:1.15em; } .lg2-ch .star:hover { background:var(--s3); color:var(--fg); } .lg2-ch .star.on { color:#ffc94d; }

@@ -6,6 +6,17 @@ import { s, C, Art, Button, Choices, Header, Icon, Notice, Search, Sheet, Tap, c
 
 export const account = (cfg, channel) => channel.slot ? cfg.backup : cfg;
 const provider = c => c.slot ? 'P2' : 'P1';
+/** What's on: the channel's own listings, else (a Lineup row) the first of its other copies that has some. strict: a failure of
+ *  the channel itself is reported (the guide sheet shows it), not taken as "no listings". */
+export async function listings(cfg, c, signal, strict = false) {
+  for (const [i, x] of [c, ...(c.alts || [])].entries()) {
+    let shows = [];
+    try { shows = await guide(account(cfg, x), x.stream, signal); } catch (e) { if (strict && i === 0 && !(c.alts || []).length) throw e; }
+    if (shows.length || (signal && signal.aborted)) return shows;
+  }
+  return [];
+}
+
 export function useChannels(cfg, enabled) {
   const [lists, set] = useState([]);
   const [version, refresh] = useState(0);
@@ -45,7 +56,7 @@ function useMinute() {
 export function Guide({ cfg, channel, close, watch }) {
   const now = useMinute();
   const { data, busy, error, retry } = useRequest(signal =>
-    guide(account(cfg, channel), channel.stream, signal), [cfg, channel, Math.floor(now / 300000)]);
+    listings(cfg, channel, signal, true), [cfg, channel, Math.floor(now / 300000)]);
   return <Sheet title={channel.label || channel.name} close={close}>
     <ScrollView contentContainerStyle={s.box}>
       {watch && <Button icon="play" text="Watch live" primary onPress={watch} />}
@@ -82,7 +93,7 @@ function useOnAir(cfg, visible, enabled, now) {
         const ctrl = new AbortController();
         active.add(ctrl);
         const timer = setTimeout(() => ctrl.abort(), 8000);
-        const shows = await guide(account(cfg, c), c.stream, ctrl.signal).catch(() => []);
+        const shows = await listings(cfg, c, ctrl.signal);
         clearTimeout(timer);
         active.delete(ctrl);
         if (!gone) set(prev => {
@@ -106,7 +117,7 @@ export function ChannelRow({ channel: c, play, info, favorite, saved, programme,
     c.feeds?.length > 1 && c.feeds.length + ' feeds'].filter(Boolean).join('  ·  ');
   return <View style={[s.row, s.item, { gap: 0 }]}>
     <Tap style={[s.row, s.flex, { minHeight: 50 }]} label={'Play ' + title} onPress={play} onLongPress={info}>
-      <Art uri={c.logo} />
+      <Art uri={c.logo} style={c.netLogo && { backgroundColor: '#f1f2f6', padding: 4 }} />
       <View style={s.flex}>
         <Text style={s.name} numberOfLines={2}>{title}</Text>
         {!!programme && <Text style={[s.text, { color: C.mint }]} numberOfLines={1}>{programme}</Text>}

@@ -17,7 +17,7 @@ const Live = (() => {
     const need = ids.filter((id) => { const e = epg.get(id); return !e || e.limit < limit || Date.now() - e.at > 3 * 60 * 1000; });
     for (let i = 0; i < need.length; i += 30) {
       try {
-        const out = await api(`/live/epg?limit=${limit}&ids=` + need.slice(i, i + 30).join(','));
+        const out = await api(`/live/epg?limit=${limit}&ids=` + need.slice(i, i + 30).map((id) => (epgAlts.get(id) || [id]).join('~')).join(','));
         for (const [id, list] of Object.entries(out)) epg.set(Number(id), { at: Date.now(), list, limit });
       } catch { /* the list still works without programme info */ }
     }
@@ -29,6 +29,7 @@ const Live = (() => {
   // The standard lineup (one row per network, the provider's copies behind it) and which categories are plain US TV: unless
   // "Show every channel" is on, local stations, 24/7 loops, event slots and other countries stay out of the list and search.
   let lineupRows = [], copyIds = new Set(), localIds = new Set(), chById = new Map(), every = false;
+  const epgAlts = new Map();   // a Lineup row's id -> all its copies: its listings come from the first copy that has them
   const state = { sel: { type: 'fav' }, q: '', catQ: '' };
   const store = (k, v) => { try { v === undefined ? JSON.parse(localStorage.getItem(k)) : localStorage.setItem(k, JSON.stringify(v)); } catch { /* optional */ } };
   const recall = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
@@ -43,14 +44,16 @@ const Live = (() => {
     every = recall('ss.liveEvery', false);
     hidden = new Set(data.hidden || []);
     chById = new Map(data.channels.map((c) => [c.id, c]));
-    lineupRows = []; copyIds = new Set(); localIds = new Set(data.localIds || []);
+    lineupRows = []; copyIds = new Set(); localIds = new Set(data.localIds || []); epgAlts.clear();
     let num = 0, group = null;
     for (const r of data.lineup || []) {
       const copies = r.ids.map((id) => chById.get(id)).filter(Boolean);
       if (!copies.length) continue;
       if (r.group !== group) { group = r.group; lineupRows.push({ id: -lineupRows.length - 1, name: `## ${group} ##` }); }
       copies.forEach((c) => copyIds.add(c.id));
-      lineupRows.push({ id: copies[0].id, num: ++num, name: r.name, logo: (copies.find((c) => c.logo) || {}).logo || '', cat: copies[0].cat, copies });
+      // the network's own logo (lib/netlogos.js) where there is a correct one, else the first copy's from the provider
+      lineupRows.push({ id: copies[0].id, num: ++num, name: r.name, logo: r.logo || (copies.find((c) => c.logo) || {}).logo || '', netLogo: !!r.logo, cat: copies[0].cat, copies });
+      if (copies.length > 1) epgAlts.set(copies[0].id, copies.map((c) => c.id));
     }
     const counts = new Map();
     for (const c of data.channels) counts.set(c.cat, (counts.get(c.cat) || 0) + 1);
@@ -363,7 +366,7 @@ const Live = (() => {
     }
     function gridRow(ch) {
       const name = disp(ch);
-      const logo = h('span', { class: 'logo' }, ch.logo ? h('img', { src: ch.logo, alt: '', loading: 'lazy', onerror: (e) => e.target.replaceWith(initials(name)) }) : initials(name));
+      const logo = h('span', { class: ch.netLogo ? 'logo net' : 'logo' }, ch.logo ? h('img', { src: ch.logo, alt: '', loading: 'lazy', onerror: (e) => e.target.replaceWith(initials(name)) }) : initials(name));
       const star = h('button', { class: 'star' + (fav.has(ch.id) ? ' on' : ''), title: 'Favorite', onclick: (e) => { e.stopPropagation(); toggleFav(ch.id); } });
       setIcon(star, fav.has(ch.id) ? 'starFill' : 'star');
       return h('div', { class: 'lg2-row', 'data-id': ch.id },
@@ -401,7 +404,7 @@ const Live = (() => {
 
   function row(ch, playable) {
     const name = disp(ch);
-    const logo = h('span', { class: 'logo' }, ch.logo ? h('img', { src: ch.logo, alt: '', loading: 'lazy', onerror: (e) => e.target.replaceWith(initials(name)) }) : initials(name));
+    const logo = h('span', { class: ch.netLogo ? 'logo net' : 'logo' }, ch.logo ? h('img', { src: ch.logo, alt: '', loading: 'lazy', onerror: (e) => e.target.replaceWith(initials(name)) }) : initials(name));
     const star = h('button', { class: 'star' + (fav.has(ch.id) ? ' on' : ''), title: 'Favorite', onclick: (e) => { e.stopPropagation(); toggleFav(ch.id); } });
     setIcon(star, fav.has(ch.id) ? 'starFill' : 'star');
     const el = h('div', { class: 'ch', tabindex: 0, 'data-id': ch.id, title: ch.name, onclick: () => play(ch, playable), onkeydown: (e) => { if (e.key === 'Enter') play(ch, playable); } },
@@ -776,7 +779,7 @@ const Live = (() => {
 
   function guideRow(i) {
     const ch = playlist[i], name = disp(ch);
-    const logo = h('span', { class: 'logo' }, ch.logo ? h('img', { src: ch.logo, alt: '', loading: 'lazy', onerror: (e) => e.target.replaceWith(initials(name)) }) : initials(name));
+    const logo = h('span', { class: ch.netLogo ? 'logo net' : 'logo' }, ch.logo ? h('img', { src: ch.logo, alt: '', loading: 'lazy', onerror: (e) => e.target.replaceWith(initials(name)) }) : initials(name));
     const el = h('div', { class: 'lg-row' + (i === idx ? ' live-now' : ''), 'data-i': i, onclick: () => tuneTo(i), onmouseenter: () => selectGuide(i) },
       h('span', { class: 'num' }, ch.num), logo, h('span', { class: 'who' }, h('b', {}, name), h('span', { class: 'now' }), h('i', { class: 'bar' }, h('u'))), h('span', { class: 'nx' }));
     paintGuideRow(el, ch.id);
@@ -829,7 +832,7 @@ const Live = (() => {
     box.replaceChildren(h('div', { class: 'sc-title' }, h('b', {}, `${ch.num} · ${name}`), ch.id === (current || {}).id && h('span', { class: 'sc-badge' }, 'Watching')), h('div', { class: 'subtle' }, 'Loading schedule…'));
     let list = (sched.get(ch.id) || {}).list;
     if (!list || Date.now() - sched.get(ch.id).at > 3 * 60 * 1000) {
-      try { list = (await api(`/live/epg?ids=${ch.id}&limit=12`))[ch.id] || []; sched.set(ch.id, { at: Date.now(), list }); } catch { list = []; }
+      try { list = (await api(`/live/epg?ids=${(epgAlts.get(ch.id) || [ch.id]).join('~')}&limit=12`))[ch.id] || []; sched.set(ch.id, { at: Date.now(), list }); } catch { list = []; }
     }
     if (playlist[gSel] !== ch) return; // the highlight moved on
     const now = Date.now();

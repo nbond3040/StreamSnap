@@ -27,7 +27,7 @@ test('Live TV end to end against a mock Xtream server', { skip: !haveFfmpeg && '
   fs.mkdirSync(path.join(dir, 'hls'));
   spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=d=30:s=320x180:r=25', '-f', 'lavfi', '-i', 'sine=f=400:d=30', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '50', '-c:a', 'aac',
     '-f', 'segment', '-segment_time', '2', '-segment_format', 'mpegts', path.join(dir, 'hls', 's%03d.ts')]);
-  const mock = spawn('node', [path.join(__dirname, 'devmock.js'), '7991'], { env: { ...process.env, MOCK_VIDEO_DIR: dir }, stdio: 'ignore' });
+  const mock = spawn('node', [path.join(__dirname, 'devmock.js'), '7991'], { env: { ...process.env, MOCK_VIDEO_DIR: dir, MOCK_EPG_NONE: '120' }, stdio: 'ignore' });
   process.env.STREAMSNAP_LIVE_DEADLINE = '4000';
   t.after(() => mock.kill());
   await new Promise((r) => setTimeout(r, 700));
@@ -58,6 +58,12 @@ test('Live TV end to end against a mock Xtream server', { skip: !haveFfmpeg && '
   const epg = await (await fetch(base + '/api/live/epg?ids=101,102')).json();
   assert.equal(epg[101][0].title, 'Morning Show 101'); assert.equal(epg[102].length, 3);
   assert.ok(epg[101][0].start < Date.now() && epg[101][0].end > Date.now(), 'first programme is on now');
+  // a Lineup row asks with all its copies: the first copy (120) has no listings at its provider, the next one (121) answers for the row
+  const row = await (await fetch(base + '/api/live/epg?ids=120~121,101')).json();
+  assert.equal(row[120][0].title, 'Morning Show 121');
+  assert.equal(row[101][0].title, 'Morning Show 101');
+  const esp = b.lineup.find((r) => r.name === 'ESPN');
+  assert.match(esp.logo, /^https:\/\/raw\.githubusercontent\.com\/tv-logo\/tv-logos\/[0-9a-f]{40}\/countries\/united-states\/espn-us\.png$/);
 
   assert.deepEqual((await (await post('/api/live/favorite', { id: 103 })).json()).favorites, [103]);
   assert.deepEqual((await (await post('/api/live/favorite', { id: 103 })).json()).favorites, []);

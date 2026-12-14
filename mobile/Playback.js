@@ -6,7 +6,7 @@ import { VideoView, useVideoPlayer } from 'expo-video';
 import { tagMatches } from '../src/lib/language';
 import { observe } from '../src/lib/feed-score.native';
 import { guide, liveSource } from './catalog';
-import { account, ChannelRow, Guide } from './Live';
+import { account, ChannelRow, Guide, listings } from './Live';
 import Storage from '@react-native-async-storage/async-storage';
 import { bufferOptions, liveRoute, mediaId, tag } from './model';
 import * as subtitles from './subtitles';
@@ -24,7 +24,7 @@ function useProgramme(cfg, channel) {
       const timeout = setTimeout(() => request.abort(), 12000);
       let wait = 300000;
       try {
-        const shows = await guide(account(cfg, channel), channel.stream, request.signal);
+        const shows = await listings(cfg, channel, request.signal);
         if (gone) return;
         const now = Date.now();
         const current = shows.find(v => v.start <= now && now < v.end);

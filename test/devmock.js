@@ -171,6 +171,7 @@ http.createServer((req, res) => {
     }
     if (act === 'get_short_epg') {
       const b64 = (t) => Buffer.from(t).toString('base64'), now = Math.floor(Date.now() / 1000), id = q.get('stream_id');
+      if ((process.env.MOCK_EPG_NONE || '').split(',').includes(id)) return json({ epg_listings: [] });   // a copy whose provider has no listings
       if (process.env.MOCK_EPG === 'rich') return json({ epg_listings: richEpg(+id, +q.get('limit') || 4).map(([a2, z, t, d]) => ({ title: b64(t), description: b64(d), start_timestamp: String(a2), stop_timestamp: String(z) })) });
       return json({ epg_listings: [[-1200, 2400, 'Morning Show'], [2400, 6000, 'Evening News'], [6000, 9600, 'Late Movie']].map(([a, z, t]) => ({ title: b64(`${t} ${id}`), description: b64(`About ${t}.`), start_timestamp: String(now + a), stop_timestamp: String(now + z) })) });
     }

@@ -8,6 +8,8 @@ const { Readable } = require('stream');
 const { spawn, execFile } = require('child_process');
 const host = require('./lib/host');
 const NO_CONTENT = Symbol('no content');
+const netlogos = require('./lib/netlogos');
+const epgHas = new Map();   // channel id -> whether its provider had listings for it last time (lineup rows ask their copies in that order)
 const config = require('./lib/config');
 const cinemeta = require('./lib/cinemeta');
 const torrentio = require('./lib/torrentio');
@@ -705,19 +707,35 @@ function createServer(port) {
           const keep = d.liveFavorites.filter((id) => !slotIds.has(id) || rows.some((r) => r.ids.includes(id)));
           if (keep.length !== d.liveFavorites.length) { diag.log('live.favorites.slots', { removed: d.liveFavorites.length - keep.length }); d.liveFavorites = keep; config.saveData(d); }
         }
-        return { configured: true, categories, channels, favorites: d.liveFavorites || [], hidden: d.liveHiddenCats || [], lineup: rows, kinds, localIds, providers: provs, errors };
+        // (each network's own logo where the collection has a correct one: lib/netlogos.js)
+        const withLogos = rows.map((r) => { const logo = netlogos.url(r.name); return logo ? { ...r, logo } : r; });
+        return { configured: true, categories, channels, favorites: d.liveFavorites || [], hidden: d.liveHiddenCats || [], lineup: withLogos, kinds, localIds, providers: provs, errors };
       } catch (e) { throw new HttpError(502, e.message); }
     },
     // What's on now/next for a batch of channels (the page asks for the ones on screen).
+    // An entry can name a Lineup row's copies, "45579~1921356~2151749": the first copy with listings answers for the row (keyed by
+    // the first id). Most rows showed "No programme info" because only their first copy was asked, and one provider's group
+    // (US| SPORTS NETWORK) had no listings where the other copies (MAX ESPN) had them.
     async 'GET /api/live/epg'(req, q) {
       const cfg = config.loadConfig();
-      const ids = [...new Set((q.get('ids') || '').split(',').map(Number).filter(Number.isInteger))].slice(0, 30);
+      const entries = [...new Set((q.get('ids') || '').split(',').filter(Boolean))].slice(0, 30)
+        .map((x) => [...new Set(String(x).split('~').map(Number).filter(Number.isInteger))].slice(0, 4)).filter((l) => l.length);
       const limit = Math.min(20, Math.max(2, Number(q.get('limit')) || 4));
       const out = {};
-      if (!providers.configured(cfg) || !ids.length) return out;
+      if (!providers.configured(cfg) || !entries.length) return out;
       let next = 0;
       await Promise.all(Array.from({ length: 6 }, async () => {
-        while (next < ids.length) { const id = ids[next++]; try { out[id] = await providers.epg(cfg, id, limit); } catch { out[id] = []; } }
+        while (next < entries.length) {
+          const list = entries[next++], key = list[0];
+          out[key] = [];
+          // copies known to have listings first, unknown next, known to have none last
+          const order = list.map((id, i) => ({ id, i, r: epgHas.get(id) === true ? 0 : epgHas.get(id) === false ? 2 : 1 })).sort((a, b) => a.r - b.r || a.i - b.i);
+          for (const { id } of order) {
+            let got = []; try { got = await providers.epg(cfg, id, limit); } catch { /* none */ }
+            epgHas.set(id, got.length > 0); if (epgHas.size > 20000) epgHas.delete(epgHas.keys().next().value);
+            if (got.length) { out[key] = got; break; }
+          }
+        }
       }));
       return out;
     },
