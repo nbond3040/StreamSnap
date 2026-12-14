@@ -128,3 +128,31 @@ test('HLS: a feed the provider stopped is given up on in good time (a 2-minute f
     assert.ok(Date.now() - t < 12000, `ended ${Date.now() - t} ms after the playlist stopped growing`);
   } finally { q.srv.close(); }
 });
+
+test('hls: a segment is handed on as it downloads; one that breaks partway is not fetched again (no repeated bytes)', async (t) => {
+  const http = require('http');
+  const hls = require('../src/lib/hls');
+  let s0Requests = 0;
+  const srv = http.createServer((req, res) => {
+    if (req.url.endsWith('.m3u8')) { res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' }); return res.end('#EXTM3U\n#EXT-X-TARGETDURATION:11\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:11.0,\ns0.ts\n#EXTINF:11.0,\ns1.ts\n#EXT-X-ENDLIST\n'); }
+    if (req.url.endsWith('s0.ts')) {   // the first 300 KB at once, the rest 1.5 s later... except it breaks off instead
+      s0Requests++;
+      res.writeHead(200, { 'content-length': String(600 * 1024) });
+      res.write(Buffer.alloc(300 * 1024, 0x47));
+      return setTimeout(() => res.destroy(), 1500);
+    }
+    res.writeHead(200); res.end(Buffer.alloc(200 * 1024, 0x48));
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  t.after(() => srv.close());
+  const t0 = Date.now();
+  const r = await hls.open(`http://127.0.0.1:${srv.address().port}/live.m3u8`, { signal: new AbortController().signal, backlog: 30 });
+  const first = await r.read();
+  assert.ok(Date.now() - t0 < 1200, 'first bytes before the segment finished downloading');
+  assert.equal(first.value[0], 0x47);
+  let a = first.value.length, b = 0;
+  for (;;) { const x = await r.read(); if (x.done) break; if (x.value[0] === 0x47) a += x.value.length; else b += x.value.length; }
+  assert.equal(a, 300 * 1024, 'what arrived of the broken segment, once');
+  assert.equal(b, 200 * 1024, 'then the next segment');
+  assert.equal(s0Requests, 1, 'not fetched again');
+});

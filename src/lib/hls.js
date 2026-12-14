@@ -107,27 +107,46 @@ async function open(url, { signal, backlog = 0, key = '', ua = '', giveUpMs = 20
       }
       for (const s of list) {
         if (signal && signal.aborted) return;
-        // each segment whole before it's handed on, so a retry never repeats half of one
-        let buf = null;
-        for (let a = 0; a < 3 && !buf; a++) {
+        // Handed on as it downloads (in pieces of 128 KB or more): waiting for each 11 s segment whole held every channel's start
+        // up by its whole download (1.5 s typical) when the converter needs the first megabyte or two. A segment that fails before
+        // anything of it was passed on is fetched again; one that fails partway is not (that would repeat what was sent): the rest
+        // of it is skipped, and the next segment starts cleanly on its own keyframe.
+        let sent = 0, cut = false, got = false;
+        for (let a = 0; a < 3 && !got && !cut; a++) {
+          let reader = null, parts = [], size = 0;
           try {
             const r = await get(s.url, Math.max(15000, (s.dur || p.target) * 3000));
             if (!r.ok) { r.body && r.body.cancel().catch(() => {}); throw new Error(`segment answered ${r.status}`); }
-            const bytes = await r.arrayBuffer();
-            if (!bytes.byteLength) throw new Error('Empty HLS segment');
-            buf = new Uint8Array(bytes);
+            reader = r.body.getReader();
+            for (;;) {
+              const { value, done } = await reader.read();
+              if (value && value.length) { parts.push(value); size += value.length; }
+              if (size && (size >= 128 * 1024 || done)) {
+                const piece = parts.length === 1 ? parts[0] : Buffer.concat(parts, size);
+                parts = []; size = 0;
+                for (let o = 0; o < piece.length; o += 256 * 1024) { const sub = piece.subarray(o, Math.min(piece.length, o + 256 * 1024)); sent += sub.length; yield sub; }
+              }
+              if (done) break;
+            }
+            reader = null;
+            if (!sent) throw new Error('Empty HLS segment');
+            got = true;
           } catch (e) {
+            if (reader) reader.cancel().catch(() => {});
             if (signal && signal.aborted) return;
+            // what had arrived before it broke is good data: passed on, not dropped (only once something was already passed on:
+            // otherwise the whole segment is fetched again)
+            if (sent && size) { const piece = Buffer.concat(parts, size); parts = []; size = 0; sent += piece.length; yield piece; }
+            if (sent) { cut = true; diag.log('hls.cut', { key, seq: s.seq, sentKB: Math.round(sent / 1024), error: String(e.message || e).slice(0, 80) }); break; }
             diag.log('hls.retry', { key, seq: s.seq, attempt: a + 1, error: String(e.message || e).slice(0, 80) });
             await sleep(400 * (a + 1), signal);
             if (/out of range|must be an integer|is not a function|undefined/i.test(String(e.message))) throw e;   // a bug here, not the provider: don't hide it as a skip
           }
         }
         last = s.seq;
-        if (!buf) { diag.log('hls.skip', { key, seq: s.seq }); if (++segFails >= 6) { diag.log('hls.gaveup', { key, why: 'segments' }); return; } continue; }
+        if (!sent) { diag.log('hls.skip', { key, seq: s.seq }); if (++segFails >= 6) { diag.log('hls.gaveup', { key, why: 'segments' }); return; } continue; }
         segFails = 0;
         if (onSegment) onSegment(s.dur || p.target);
-        for (let o = 0; o < buf.length; o += 256 * 1024) yield buf.subarray(o, Math.min(buf.length, o + 256 * 1024));
       }
       if (p.end) return;
       if (list.length) lastNew = Date.now();

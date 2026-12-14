@@ -892,7 +892,9 @@ const Live = (() => {
     // a placeholder, or a feed that's off air, while the game has other feeds: try those first (trying this one again took ~10 s and
     // failed the same way); a refusal (a provider still counting the last connection) is still tried again here
     const moveOn = /placeholder|isn.t broadcasting|isn.t on yet/i.test(String(msg)) && gameList && gameList.some((c) => c.id !== current.id && !gameTried.has(c.id));
-    if (autoRetries < 2 && !moveOn && !/placeholder/i.test(String(msg))) {
+    // (an event that isn't on yet, or a channel that isn't broadcasting, answers the same a second later: never retried, which cost
+    // 4.5 s before the message or the next feed)
+    if (autoRetries < 2 && !moveOn && !/placeholder|isn.t broadcasting|isn.t on yet/i.test(String(msg))) {
       autoRetries++;
       Diag.log('live.autoretry', { key: `live:${current.id}`, attempt: autoRetries, reason: String(msg).slice(0, 100) });
       status('spin', `The channel didn’t start. Trying again (${autoRetries} of 2)…`);

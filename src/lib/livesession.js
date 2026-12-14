@@ -484,7 +484,7 @@ class Session {
     const rank = (id) => ({ true: 0, null: 1, false: 2 })[String(this.sameAsActive(id))];   // the same broadcast first, unknown, then a different one
     const cands = [...this.alts, this.primary].filter((id, i, a) => a.indexOf(id) === i && id !== this.active.id && configured.has(providers.providerOf(id)) && providers.providerOf(id) !== this.avoid
       && !(instead && (id === instead.id || rank(id) === 2))
-      && (this.avoid != null || (!this.shunned(id) && !chanquality.failedRecently(id))))   // (making room for a recording: a copy that failed a minute ago is still worth a try)
+      && (this.avoid != null || (!this.shunned(id) && !chanquality.failedRecently(id) && !chanquality.placeholderSince(id, 30 * 60000))))   // (making room for a recording: a copy that failed a minute ago is still worth a try)
       .map((id, i) => ({ id, i })).sort((x, y) => rank(x.id) - rank(y.id) || x.i - y.i).map((x) => x.id);
     const other = cands.filter((id) => providers.providerOf(id) !== this.active.p), same = cands.filter((id) => providers.providerOf(id) === this.active.p);
     for (const id of other) if ((await free(providers.providerOf(id))) >= 1) return id;
@@ -588,7 +588,9 @@ class Session {
     const spare = async (p) => (await providers.maxConnections(this.cfg, p)) - providers.holding(p) - recs.filter((x) => x === p).length + (p === a.p && a.release ? 1 : 0);
     const rank = (id) => ({ false: 0, null: 1, true: 2 })[String(this.sameAs(id, a.id))];
     const cands = [...this.alts, this.primary].filter((id, i, l) => l.indexOf(id) === i && id !== a.id && !(this.standby && id === this.standby.id)
-      && configured.has(providers.providerOf(id)) && !this.shunned(id) && !chanquality.failedRecently(id))
+      && configured.has(providers.providerOf(id)) && !this.shunned(id) && !chanquality.failedRecently(id)
+      // (not a feed the background check saw showing a "coming up" card lately: a rescue once moved straight onto one)
+      && !chanquality.placeholderSince(id, 30 * 60000))
       .map((id, i) => ({ id, i })).sort((x, y) => rank(x.id) - rank(y.id) || x.i - y.i).map((x) => x.id);
     let id = null;
     for (const c of cands) if ((await spare(providers.providerOf(c))) >= 1) { id = c; break; }
