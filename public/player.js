@@ -560,7 +560,7 @@ const Player = (() => {
       // the reference arrives in stages (a few minutes of the file are read for it): try as it grows, until it fits or is all there
       for (let i = 0; i < 10 && live(); i++) {
         let refCues = null, complete = false;
-        try { const r = await fetch(`${ref.url}?from=${from}`); if (r.ok) { refCues = parseVtt(await r.text()); complete = r.headers.get('x-complete') !== '0'; } } catch { /* try again */ }
+        try { const r = await fetch(`${ref.url}?from=${from}`); if (r.ok) { refCues = parseVtt(await r.text()); complete = r.headers.get('x-complete') !== '0'; } else if (r.body) r.body.cancel().catch(() => {}); } catch { /* try again */ }
         if (!live()) return;
         if (refCues && refCues.length) { fit = SubSync.align(t.cues, refCues); if (fit && (fit.matched >= 20 || (fit.matched >= 12 && fit.matched / fit.of >= 0.6) || complete)) break; }   // (a clear fit needn't wait for more)
         if (complete) break;
@@ -583,7 +583,7 @@ const Player = (() => {
   async function loadCues(t) {
     try {
       const r = await fetch(t.sub.url || `/api/sub/${t.sub.ref}.vtt`);
-      if (!r.ok) throw new Error('subtitle request failed');
+      if (!r.ok) { if (r.body) r.body.cancel().catch(() => {}); throw new Error('subtitle request failed'); }
       t.cues = parseVtt(await r.text());
       if (r.headers.get('x-complete') === '0') setTimeout(() => { if (subTracks.includes(t) && subTracks[activeSub] === t) loadCues(t); }, 20000);
     } catch { if (!t.cues) { t.cues = []; toast('Couldn’t load captions'); } }

@@ -292,11 +292,19 @@ function watchForCrashes(url) {
       }
     }
   } catch { /* first run */ }
-  let resLogged = 0;
+  let resLogged = 0, leakReloadAt = 0;
   setInterval(() => {
     const inMain = !!process.env.STREAMSNAP_SERVER_IN_MAIN;
     let s; try { s = sample(app.getAppMetrics(), inMain ? process.memoryUsage() : serverStatus.mem, { live: inMain ? require('../src/lib/health').active() : serverStatus.live }); } catch { return; }
     crumbs.add(s);
+    // A window leaking open files ran out at about 2,940 on Dec 13 (every request refused, then a crash): well before that, reload
+    // it the way a crashed one is (it offers to carry on with what was playing), at most every 10 minutes.
+    const tab = s.procs.find((p) => p.type === 'Tab');
+    if (tab && (tab.fds > 1500 || tab.maps > 20000) && Date.now() - leakReloadAt > 600000) {
+      leakReloadAt = Date.now();
+      diag.log('app.leak', { proc: 'window', fds: tab.fds, maps: tab.maps, mb: tab.mb });
+      reload('resources');
+    }
     // in the ordinary report too, every 5 minutes (what grows over an evening shows without a crash)
     if (Date.now() - resLogged >= 5 * 60000) { resLogged = Date.now(); diag.log('app.res', brief(s)); }
   }, 15000).unref();

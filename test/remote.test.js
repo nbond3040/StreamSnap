@@ -104,3 +104,17 @@ test('phone remote with no code required (the default): opening it on the home n
   assert.equal((await fetch(base + '/r/state', { headers: { cookie } })).status, 200);
   assert.equal((await fetch(base + '/r/state')).status, 401, 'requests still need the phone\'s token (it gets one by opening the page)');
 });
+
+test('the window\'s status report gets an empty 204: nothing for the window to read or leave open', async (t) => {
+  const { createServer } = require('../src/server');
+  const port = await new Promise((r) => { const s = require('net').createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
+  const srv = createServer(port);
+  await new Promise((r) => srv.listen(port, '127.0.0.1', r));
+  t.after(() => srv.close());
+  const r = await fetch(`http://127.0.0.1:${srv.address().port}/api/remote/state`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"kind":"idle"}' });
+  assert.equal(r.status, 204);
+  assert.equal(await r.text(), '');
+  const src = require('fs').readFileSync(require('path').join(__dirname, '../public/remotectl.js'), 'utf8');
+  assert.match(src, /inFlight/);
+  assert.match(src, /r\.body && r\.body\.cancel\(\)/);
+});

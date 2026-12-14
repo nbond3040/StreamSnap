@@ -3,19 +3,25 @@
    are carried out with the app's own functions, exactly as if clicked here; what's playing is reported back every second so the
    phone can show it. Uses resumeWatching()/toast()/api() from app.js, Player.remote, Live.remote and Live.watchChannel. */
 const RemoteCtl = (() => {
-  let es = null, lastSent = '', lastAt = 0;
+  let es = null, lastSent = '', lastAt = 0, inFlight = false;
 
   function status() {
     if (typeof Player !== 'undefined' && Player.remote.active()) return Player.remote.status();
     if (typeof Live !== 'undefined' && Live.remote && Live.remote.active()) return Live.remote.status();
     return { kind: 'idle' };
   }
-  /** Report what's playing: at once when it changed, otherwise every few seconds (the phone treats silence as "nothing"). */
+  /** Report what's playing: at once when it changed, otherwise every few seconds (the phone treats silence as "nothing").
+   *  One at a time, given up after 5 s, and the response (empty) always finished with: every unread response kept a pipe open in
+   *  the window, one a second, until the window ran out of them (Dec 13: 2,940 open files, then every request refused, then a crash). */
   function report(force) {
+    if (inFlight) return;
     const s = status(), key = JSON.stringify({ ...s, pos: undefined });
-    if (!force && key === lastSent && Date.now() - lastAt < (s.kind === 'idle' ? 8000 : 1000)) return;
-    lastSent = key; lastAt = Date.now();
-    fetch('/api/remote/state', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(s) }).catch(() => {});
+    if (!force && key === lastSent && Date.now() - lastAt < (s.kind === 'idle' ? 15000 : 5000)) return;
+    lastSent = key; lastAt = Date.now(); inFlight = true;
+    const ac = new AbortController(), timer = setTimeout(() => ac.abort(), 5000);
+    fetch('/api/remote/state', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(s), signal: ac.signal })
+      .then((r) => r.body && r.body.cancel()).catch(() => {})
+      .finally(() => { clearTimeout(timer); inFlight = false; });
   }
 
   async function run(c) {

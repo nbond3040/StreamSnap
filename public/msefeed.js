@@ -53,7 +53,7 @@ function MseFeed(video, o) {
   async function feedFrom(at) {
     ac = new AbortController();
     const res = await fetch(o.url(at), { signal: ac.signal });
-    if (!res.ok || !res.body) throw new Error(`The stream answered ${res.status}`);
+    if (!res.ok || !res.body) { if (res.body) res.body.cancel().catch(() => {}); throw new Error(`The stream answered ${res.status}`); }
     const reader = res.body.getReader();
     feedStarted = Date.now();
     let pending = [], size = 0;

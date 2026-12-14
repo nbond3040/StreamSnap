@@ -155,7 +155,7 @@ async function settings(sectionId, focusId) {
     const report = async () => {
       try {
         const r = await fetch('/api/diagnostics/report?days=7');
-        if (!r.ok) throw new Error('The report couldn’t be made.');
+        if (!r.ok) { if (r.body) r.body.cancel().catch(() => {}); throw new Error('The report couldn’t be made.'); }
         const blob = new Blob([JSON.stringify(await r.json(), null, 1)], { type: 'application/json' });
         const a = h('a', { href: URL.createObjectURL(blob), download: `streamsnap-diagnostics-${new Date().toISOString().slice(0, 10)}.json` });
         document.body.append(a); a.click(); a.remove();

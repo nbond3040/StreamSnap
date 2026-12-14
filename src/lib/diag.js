@@ -168,6 +168,8 @@ function summarize(events, sinceMs) {
     const procs = ((c.last && c.last.procs) || []).map((p) => `${p.type} ${p.mb} MB${p.fds != null ? `, ${p.fds} files` : ''}${p.maps != null ? `, ${p.maps} maps` : ''}`).join('; ');
     findings.push(`Before the app went down (last sample ${c.lastSampleAgoS} s earlier): ${procs || 'no process data'}${c.last && c.last.shm ? `; shared memory ${c.last.shm.usedMB} of ${c.last.shm.sizeMB} MB` : ''}${(c.grew || []).length ? `; growing: ${c.grew.map((g) => `${g.what} ${g.from} → ${g.to}`).join(', ')}` : '; nothing was growing'}.`);
   }
+  const leaks = ev.filter((e) => e.type === 'app.leak');
+  if (leaks.length) findings.push(`The window was reloaded ${leaks.length} time(s) because it was running out of open files or memory maps (worst ${Math.max(...leaks.map((e) => e.fds || 0))} files, ${Math.max(...leaks.map((e) => e.maps || 0))} maps).`);
   const nerr = ev.filter((e) => e.type === 'net.error');
   if (nerr.length) { const by = {}; for (const e of nerr) by[e.error] = (by[e.error] || 0) + 1; findings.push(`The window's requests to the app failed ${nerr.length} time(s): ${Object.entries(by).map(([k, n]) => `${k} ×${n}`).join(', ')}.`); }
   const selfc = ev.filter((e) => e.type === 'gpu.selfcheck');

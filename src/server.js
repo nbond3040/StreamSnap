@@ -7,6 +7,7 @@ const crypto = require('crypto');
 const { Readable } = require('stream');
 const { spawn, execFile } = require('child_process');
 const host = require('./lib/host');
+const NO_CONTENT = Symbol('no content');
 const config = require('./lib/config');
 const cinemeta = require('./lib/cinemeta');
 const torrentio = require('./lib/torrentio');
@@ -1007,6 +1008,8 @@ function createServer(port) {
         const f = {};
         for (const [k, v] of Object.entries(e)) if (k !== 'type' && k !== 't' && /^[a-zA-Z]\w{0,23}$/.test(k) && (typeof v === 'number' || typeof v === 'boolean' || (typeof v === 'string' && v.length <= 200) || v === null)) f[k] = v;
         if (e.type === 'stall' && Number.isFinite(f.start)) Object.assign(f, diag.context(typeof f.key === 'string' ? f.key : '', f.start, f.start + (f.ms || 0)));
+        // waiting at the very start (the cushion filling as a stream opens) when nothing else explains it
+        if (e.type === 'stall' && f.atStart && (!f.verdict || f.verdict === 'unknown' || f.verdict === 'ok')) f.verdict = 'start';
         // a real stall on a live channel (not the start, not after a seek): that channel starts with a deeper cushion next time
         if (e.type === 'stall' && f.kind === 'live' && f.ms >= 1500 && !f.atStart && !f.afterSeek && /^live:\d+$/.test(f.key || '')) livehistory.stall(livesession.playing(Number(f.key.slice(5))));
         diag.log(e.type, { src: 'player', ...f });
@@ -1104,7 +1107,7 @@ function createServer(port) {
     },
     async 'POST /api/remote/forget'(req) { remote.forget(String((await readBody(req)).id || '')); return remote.info(); },
     // the app window reports what's playing (the phone shows it)
-    async 'POST /api/remote/state'(req) { remote.setState(await readBody(req)); return { ok: true }; },
+    async 'POST /api/remote/state'(req) { remote.setState(await readBody(req)); return NO_CONTENT; },
     async 'GET /api/dvr/active'() {
       const cfg = config.loadConfig(), recs = [...offline.active.values()].filter((a) => a.kind === 'rec');
       const p0 = recs.length ? await providers.maxConnections(cfg, 0) : null;
@@ -1250,6 +1253,8 @@ function createServer(port) {
       const handler = routes[`${req.method} ${url.pathname}`];
       if (handler) {
         const out = await handler(req, url.searchParams);
+        // (nothing to say: no body at all, so the window has no response body to read or leave open)
+        if (out === NO_CONTENT) { res.writeHead(204, { 'cache-control': 'no-store' }); return res.end(); }
         res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
         return res.end(JSON.stringify(out));
       }

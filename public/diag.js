@@ -7,7 +7,9 @@ const Diag = (() => {
     timer = null;
     if (!queue.length) return;
     const events = queue; queue = [];
-    fetch('/api/diag', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ events }), keepalive: true }).catch(() => {});
+    // (the response read to its end: an unread one keeps a pipe open in the window until garbage collection, see remotectl.js)
+    fetch('/api/diag', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ events }), keepalive: true })
+      .then((r) => r.arrayBuffer()).catch(() => {});
   }
   function log(type, fields = {}) {
     queue.push({ type, ...fields });
