@@ -100,7 +100,8 @@ class Source {
     });
   }
   get epochStart() { return this.ring.find((x) => x.epoch === this.epoch)?.n ?? this.n; }
-  push(buf) {
+  /** mt: when this was broadcast (HLS, from the playlist); a continuous .ts stream starts at the live edge, so its arrival time. */
+  push(buf, mt) {
     const now = Date.now();
     if (!this.firstData) this.firstData = now;
     if (this.heldSince) {   // a quiet copy the session waited for, and it came back: how long it was quiet (the reports tune the wait)
@@ -108,7 +109,7 @@ class Source {
       this.heldSince = 0;
     }
     this.lastData = now; this.quietWaitLogged = false;
-    this.ring.push({ n: this.n++, t: now, buf, epoch: this.epoch }); this.ringBytes += buf.length;
+    this.ring.push({ n: this.n++, t: now, mt: Number.isFinite(mt) ? mt : now, buf, epoch: this.epoch }); this.ringBytes += buf.length;
     while (this.ring.length > 2 && (now - this.ring[0].t > RING_MS || this.ringBytes > RING_MAX)) this.ringBytes -= this.ring.shift().buf.length;
     this.wake();
   }
@@ -192,7 +193,7 @@ class Source {
           if (r.done) break;
           if (!mine()) { try { reader.cancel(); } catch { /* gone */ } return resolveReady(false); }
           if (!got) { got = true; this.state = 'live'; resolveReady(true); }
-          this.push(Buffer.from(r.value));
+          this.push(Buffer.from(r.value), r.mt);
         }
       } catch { /* dropped */ }
       if (!mine()) return resolveReady(false);
@@ -424,9 +425,21 @@ class Session {
     // by the clock: what arrived when the last of the old one was sent, shifted by how much later this copy gets the same moment
     // when the background check measured it (the same broadcast, lately)
     const ln = this.lines.get(src.id), shift = ln && ln.same && ln.vs === prev.src.id && Date.now() - ln.at < 180000 && Number.isFinite(ln.delta) ? ln.delta : 0;
-    const lastSent = (prev.lastSentAt || Date.now()) + shift;
-    const e = src.ring.find((x) => x.epoch === src.epoch && x.t >= lastSent - 1000) || src.ring.filter((x) => x.epoch === src.epoch).slice(-1)[0];
-    diag.log('live.join', { key: src.key, how: 'clock', ms: Date.now() - t0, ...(known === false ? { known: 'different broadcast' } : {}), ...(shift ? { shiftMs: Math.round(shift) } : {}) });
+    // (by when each piece was broadcast, not when it arrived: a reconnected copy's first 30 s arrive in one burst, and joining by
+    // arrival started at the burst's beginning, replaying 10-20 s the viewer had seen, again at every reconnect)
+    const lastMt = (prev.lastMt != null ? prev.lastMt : prev.lastSentAt || Date.now()) + shift;
+    const mine = (x) => x.epoch === src.epoch;
+    // the copy hasn't reached that moment yet (it runs further behind): wait for it while the player's cushion allows, rather than
+    // start it earlier and repeat
+    for (;;) {
+      const newest = src.ring.filter(mine).slice(-1)[0];
+      const left = budget - (Date.now() - t0);
+      if (!newest || newest.mt >= lastMt - 500 || left < 1000 || !src.fresh() || this.closed) break;
+      await src.wait(Math.min(left - 500, lastMt - newest.mt + 500, 5000));
+    }
+    const e = src.ring.find((x) => mine(x) && x.mt >= lastMt - 500) || src.ring.filter(mine).slice(-1)[0];
+    diag.log('live.join', { key: src.key, how: 'clock', ms: Date.now() - t0, ...(known === false ? { known: 'different broadcast' } : {}), ...(shift ? { shiftMs: Math.round(shift) } : {}),
+      ...(e ? { gapS: Math.round((e.mt - lastMt) / 100) / 10 } : {}) });
     return { n: e ? e.n : src.n, off: 0, overlap: 0, how: 'clock' };
   }
 
@@ -785,7 +798,7 @@ class Pipe {
           const e = src.ring[i];
           if (e.epoch !== this.epoch) break;            // a new connection: its timestamps needn't carry on; end, the player rejoins
           const buf = this.cursor.off ? e.buf.subarray(this.cursor.off) : e.buf;
-          this.cursor = { n: e.n + 1, off: 0 };
+          this.cursor = { n: e.n + 1, off: 0 }; this.lastMt = e.mt;
           health.countIn(entry, buf.length); this.remember(buf);
           await write(buf);
           continue;

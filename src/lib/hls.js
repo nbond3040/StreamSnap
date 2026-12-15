@@ -73,6 +73,7 @@ async function open(url, { signal, backlog = 0, key = '', ua = '', giveUpMs = 20
         u = top.url; continue;
       }
       media = r.url || u;
+      p.at = Date.now();   // (when it was read: its last segment ends about now, at the live edge)
       return p;
     }
     throw Object.assign(new Error('Playlist redirects in a loop'), { notHls: true });
@@ -90,6 +91,11 @@ async function open(url, { signal, backlog = 0, key = '', ua = '', giveUpMs = 20
   if (first.map || first.encrypted) throw Object.assign(new Error(first.map ? 'fMP4 segments' : 'encrypted segments'), { notHls: true });
   if (!first.segments.length && first.end) throw Object.assign(new Error('Empty playlist'), { notHls: true });
 
+  // When each piece was broadcast (ms, this computer's clock), worked out from the playlist: its last segment ends at the live edge
+  // as it was read, and each segment before it that much earlier. Arrival time says nothing for the burst a new connection opens
+  // with (30 s of backlog arriving in a second), and joining by it replayed what the viewer had already seen, once per reconnect.
+  const where = { mt: null };
+  const startOf = (pl, s) => { let acc = 0; for (let k = pl.segments.length - 1; k >= 0 && pl.segments[k].seq >= s.seq; k--) acc += pl.segments[k].dur || pl.target; return pl.at - acc * 1000; };
   async function* segments() {
     let p = first, last = null, playlistFails = 0, segFails = 0, failingSince = 0, lastNew = Date.now();
     for (;;) {
@@ -111,20 +117,26 @@ async function open(url, { signal, backlog = 0, key = '', ua = '', giveUpMs = 20
         // up by its whole download (1.5 s typical) when the converter needs the first megabyte or two. A segment that fails before
         // anything of it was passed on is fetched again; one that fails partway is not (that would repeat what was sent): the rest
         // of it is skipped, and the next segment starts cleanly on its own keyframe.
-        let sent = 0, cut = false, got = false;
+        let sent = 0, cut = false, got = false, total = 0;
+        const t0 = startOf(p, s), dur = (s.dur || p.target) * 1000;
         for (let a = 0; a < 3 && !got && !cut; a++) {
           let reader = null, parts = [], size = 0;
           try {
             const r = await get(s.url, Math.max(15000, (s.dur || p.target) * 3000));
             if (!r.ok) { r.body && r.body.cancel().catch(() => {}); throw new Error(`segment answered ${r.status}`); }
             reader = r.body.getReader();
+            total = Number(r.headers.get('content-length')) || total;
             for (;;) {
               const { value, done } = await reader.read();
               if (value && value.length) { parts.push(value); size += value.length; }
               if (size && (size >= 128 * 1024 || done)) {
                 const piece = parts.length === 1 ? parts[0] : Buffer.concat(parts, size);
                 parts = []; size = 0;
-                for (let o = 0; o < piece.length; o += 256 * 1024) { const sub = piece.subarray(o, Math.min(piece.length, o + 256 * 1024)); sent += sub.length; yield sub; }
+                for (let o = 0; o < piece.length; o += 256 * 1024) {
+                  const sub = piece.subarray(o, Math.min(piece.length, o + 256 * 1024));
+                  where.mt = t0 + (total ? Math.min(1, sent / total) : 0) * dur;   // (where in the segment this piece starts)
+                  sent += sub.length; yield sub;
+                }
               }
               if (done) break;
             }
@@ -136,7 +148,7 @@ async function open(url, { signal, backlog = 0, key = '', ua = '', giveUpMs = 20
             if (signal && signal.aborted) return;
             // what had arrived before it broke is good data: passed on, not dropped (only once something was already passed on:
             // otherwise the whole segment is fetched again)
-            if (sent && size) { const piece = Buffer.concat(parts, size); parts = []; size = 0; sent += piece.length; yield piece; }
+            if (sent && size) { const piece = Buffer.concat(parts, size); parts = []; size = 0; where.mt = t0 + (total ? Math.min(1, sent / total) : 0) * dur; sent += piece.length; yield piece; }
             if (sent) { cut = true; diag.log('hls.cut', { key, seq: s.seq, sentKB: Math.round(sent / 1024), error: String(e.message || e).slice(0, 80) }); break; }
             diag.log('hls.retry', { key, seq: s.seq, attempt: a + 1, error: String(e.message || e).slice(0, 80) });
             await sleep(400 * (a + 1), signal);
@@ -173,7 +185,7 @@ async function open(url, { signal, backlog = 0, key = '', ua = '', giveUpMs = 20
   // `target`: the provider's segment length; the player keeps at least two of them ready (a new one only appears every `target` s)
   // `complete`: the playlist says it's finished (#EXT-X-ENDLIST) on the first look: a fixed clip, not a live channel. Event slots do
   // this before the event: a few seconds of a "coming up" card, at a couple of hundred kbit/s, that ends and starts over.
-  return { target: first.target, complete: !!first.end, read: () => it.next().then((r) => (r.done ? { done: true } : { done: false, value: r.value })), cancel: () => { controller.abort(); return it.return().catch(() => {}); } };
+  return { target: first.target, complete: !!first.end, read: () => it.next().then((r) => (r.done ? { done: true } : { done: false, value: r.value, mt: where.mt })), cancel: () => { controller.abort(); return it.return().catch(() => {}); } };
 }
 
 const masterSeen = new Set();

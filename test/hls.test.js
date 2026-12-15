@@ -156,3 +156,21 @@ test('hls: a segment is handed on as it downloads; one that breaks partway is no
   assert.equal(b, 200 * 1024, 'then the next segment');
   assert.equal(s0Requests, 1, 'not fetched again');
 });
+
+test('hls: each piece says when it was broadcast, from the playlist (a backlog that arrives at once is still dated right)', async (t) => {
+  const http = require('http');
+  const hls = require('../src/lib/hls');
+  const srv = http.createServer((req, res) => {
+    if (req.url.endsWith('.m3u8')) { res.writeHead(200); return res.end('#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXT-X-MEDIA-SEQUENCE:0\n' + [0, 1, 2, 3].map((i) => `#EXTINF:10.0,\ns${i}.ts\n`).join('')); }
+    res.writeHead(200, { 'content-length': String(400 * 1024) }); res.end(Buffer.alloc(400 * 1024, 0x47));
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  t.after(() => srv.close());
+  const r = await hls.open(`http://127.0.0.1:${srv.address().port}/x.m3u8`, { signal: new AbortController().signal, backlog: 30 });
+  const now = Date.now(), mts = [];
+  for (let i = 0; i < 6; i++) { const x = await r.read(); mts.push(x.mt); }
+  r.cancel();
+  assert.ok(Math.abs(mts[0] - (now - 30000)) < 1500, `first piece dated about 30 s ago (${now - mts[0]} ms)`);
+  assert.ok(mts[1] > mts[0] && mts[2] >= mts[1], 'later pieces later');
+  assert.ok(mts[3] - mts[0] >= 9000, 'the next segment starts 10 s on');
+});

@@ -168,3 +168,18 @@ test('the first response after a switch dies at once: the next request goes back
   assert.ok(s.shunned ? s.shunned(20) : true);
   s.close();
 });
+
+test('a reconnected copy joins by when it was broadcast: just after what was sent, not at the start of its 30 s burst', async () => {
+  const s = new Session('clock', {}, 10);
+  const now = Date.now(), lastMt = now - 12000;   // the viewer had been sent up to 12 s behind live
+  // the reopened connection: 30 s of backlog, all arrived this second (one piece a second of broadcast)
+  const ring = Array.from({ length: 31 }, (_, i) => ({ n: 100 + i, t: now, mt: now - 30000 + i * 1000, buf: Buffer.alloc(1000), epoch: 2 }));
+  const src = { id: 10, key: '10', epoch: 2, ring, state: 'live', get base() { return 100; }, fresh: () => true, wait: async () => {}, close() {},
+    epochBytes: () => ({ first: 100, buf: Buffer.alloc(1000) }) };
+  s.lastPipe = { src, epoch: 1, cursor: { n: 50, off: 0 }, lastMt, lastSentAt: now - 1000, tailBytes: () => Buffer.alloc(300000) };
+  const at = await s.joinAt(src, 15);
+  assert.equal(at.how, 'clock');
+  const e = ring.find((x) => x.n === at.n);
+  assert.ok(e.mt >= lastMt - 500 && e.mt <= lastMt + 1000, `joined ${(e.mt - lastMt) / 1000} s from where the viewer was`);
+  s.active = null; s.close();
+});

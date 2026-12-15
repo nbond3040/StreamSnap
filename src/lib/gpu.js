@@ -69,7 +69,10 @@ function failed(why, fields = {}) {
 function worked() { state.failures = 0; state.used++; }
 
 /** Did ffmpeg's error text come from the card (so the processor should try), rather than from the source? */
-const gpuError = (text) => /nvenc|cuda|nvdec|cuvid|OpenEncodeSession|No capable devices|hwaccel|Device creation failed|libnvidia|nvcuda/i.test(String(text || ''));
+// (not when the input simply had nothing in it: "Nothing was written ... received no packets" names the encoder too, and once moved
+// a whole evening of NBA to the processor when the provider had sent nothing for a few seconds)
+const NO_INPUT = /received no packets|Nothing was written into output|Output file is empty|Invalid data found when processing input|Connection reset|End of file/i;
+const gpuError = (text) => !NO_INPUT.test(String(text || '')) && /nvenc|cuda|nvdec|cuvid|OpenEncodeSession|No capable devices|hwaccel|Device creation failed|libnvidia|nvcuda/i.test(String(text || ''));
 
 const report = () => ({ nvenc: state.nvenc, cudaDecode: state.cudaDecode, inUse: useGpu(), resting: Date.now() < state.restUntil, detail: state.detail, disabled: state.disabled || null, conversions: state.used, fellBackToCpu: state.fellBack, setting: config.loadConfig().videoEncoder || 'auto' });
 
