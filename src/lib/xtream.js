@@ -3,7 +3,7 @@
 const clients = new Map();
 const LIST_TTL = 10 * 60 * 1000, EPG_TTL = 3 * 60 * 1000;
 
-const { normalizeBase, channels, liveUrl } = require('./channel-list');
+const { normalizeBase, channels, liveUrl, PROVIDER_UA } = require('./channel-list');
 
 /** EPG text is base64 on most panels and plain on a few. */
 function decodeText(s) {
@@ -83,9 +83,5 @@ function clientFor(cfg) {
   if (!clients.has(key)) { if (clients.size >= 4) clients.delete(clients.keys().next().value); clients.set(key, new Xtream(c)); }
   return clients.get(key);
 }
-
-// How StreamSnap introduces itself to the IPTV provider: as VLC, the most common player. Some providers treat clients they don't
-// recognise worse (lower priority, stricter limits); nothing else about the requests changes.
-const PROVIDER_UA = 'VLC/3.0.21 LibVLC/3.0.21';
 
 module.exports = { Xtream, clientFor, normalizeBase, decodeText, PROVIDER_UA };

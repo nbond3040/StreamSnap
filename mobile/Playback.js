@@ -5,7 +5,7 @@ import * as ScreenOrientation from 'expo-screen-orientation';
 import { VideoView, useVideoPlayer } from 'expo-video';
 import { tagMatches } from '../src/lib/language';
 import { observe } from '../src/lib/feed-score.native';
-import { guide, liveSource } from './catalog';
+import { diagnoseLive, guide, liveProblem, liveSource } from './catalog';
 import { account, ChannelRow, Guide, listings } from './Live';
 import Storage from '@react-native-async-storage/async-storage';
 import { bufferOptions, liveRoute, mediaId, tag } from './model';
@@ -306,6 +306,11 @@ function Speed({ rate, choose, close }) {
   </Sheet>;
 }
 
+// An error message without addresses or logins in it (the stream address carries the account's username and password).
+const clean = (m) => String(m).replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, '<address>').replace(/\/live\/[^/\s]+\/[^/\s]+\//gi, '/live/<login>/').slice(0, 140);
+// The feeds of a game already moved past automatically (a list's "coming up" cards), so moving on never loops.
+const passedOver = new WeakMap();
+
 function Native({ cfg, session, channel, ts, position, callbacks, paused, fit, setFit, portrait, landscape, rotate,
   rate, pip, note, text }) {
   const live = !!channel;
@@ -356,7 +361,7 @@ function Native({ cfg, session, channel, ts, position, callbacks, paused, fit, s
       }
     }
     const status = player.addListener('statusChange', e => {
-      if (e.status === 'error') fail('Player error');
+      if (e.status === 'error') fail('Player error' + (e.error && e.error.message ? ': ' + clean(e.error.message) : ''));
       else init();
     });
     const end = player.addListener('playToEnd', () => {
@@ -614,6 +619,9 @@ export default function Playback({ cfg, session, close, select, watch, record, n
   const live = !!session.feeds;
   const [active, setActive] = useState(AppState.currentState !== 'background');
   const [waiting, wait] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [problem, setProblem] = useState(null);
+  const checked = useRef(new Set());
   const [done, finish] = useState(false);
   const [revision, remount] = useState(0);
   const [route, routeTo] = useState({ index: 0, ts: false });
@@ -730,12 +738,30 @@ export default function Playback({ cfg, session, close, select, watch, record, n
     if (!waiting || !live) return;
     observe(channel.id, { failed: true });
     diagnostics.stalls++;
-    diagnostics.log.unshift({ time: Date.now(), reason: waiting, slot: channel.slot + 1,
-      format: route.ts ? 'TS' : 'HLS', attempt: failures.current + 1 });
+    const entry = { time: Date.now(), reason: waiting, slot: channel.slot + 1, format: route.ts ? 'TS' : 'HLS', attempt: failures.current + 1 };
+    diagnostics.log.unshift(entry);
     diagnostics.log.length = Math.min(diagnostics.log.length, 48);
+    // The first failure on a channel: ask the provider why before trying again (retrying a refusal or a "coming up" card only
+    // repeats it: on Dec 15 every NBA game failed 7 times over with "Player error" and "Buffering" and nothing more said).
+    if (checked.current.has(channel.id)) return;
+    checked.current.add(channel.id);
+    setChecking(true);
+    const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), 9000);
+    diagnoseLive(account(cfg, channel), channel.stream, ctrl.signal).then((d) => {
+      clearTimeout(timer);
+      if (!d) return;
+      entry.reason += ` · provider: ${d.kind}${d.status ? ' ' + d.status : ''}${d.max ? `, ${d.active}/${d.max} connections` : ''}`;
+      const p = liveProblem(d);
+      if (!p || p.retry) return;
+      setProblem(p);
+      // a "coming up" card or a channel gone: on to the game's next feed, once each
+      const { list, item } = session, seen = passedOver.get(list) || new Set();
+      passedOver.set(list, seen.add(item.id));
+      if (p.next && list && list.some((c) => !seen.has(c.id))) setTimeout(() => callbacks.current.select(list.find((c) => !seen.has(c.id))), 2500);
+    }).catch(() => {}).finally(() => setChecking(false));
   }, [waiting]);
   useEffect(() => {
-    if (!active || !waiting || delay === null) return;
+    if (!active || !waiting || delay === null || checking || problem) return;
     const timer = setTimeout(() => {
       const target = liveRoute(++failures.current, feeds.length, Platform.OS === 'android', cfg.failover);
       if (target.index !== route.index) diagnostics.switches++;
@@ -743,16 +769,16 @@ export default function Playback({ cfg, session, close, select, watch, record, n
       wait(false);
     }, delay);
     return () => clearTimeout(timer);
-  }, [active, waiting, delay]);
+  }, [active, waiting, delay, checking, problem]);
   const others = !live && waiting ? (session.rows || []).filter(r => r !== session.row).slice(0, 4) : [];
   return <View style={[s.page, !waiting && !done && { backgroundColor: '#000' }]}>
     {!active ? null : done ? <UpNext episode={session.next} next={next} close={close} autoplay={cfg.autoplay} /> :
       waiting ? <ScrollView contentContainerStyle={{ flexGrow: 1 }}>
         <Header title={live ? channel.name : session.title.name} back={close} />
-        <Notice busy={delay !== null} title={delay === null ? 'Playback interrupted' : 'Reconnecting…'}
-          text={delay === null ? (live ? 'Try again or choose a different channel.' : 'Try again or pick another source.') :
-            'Attempt ' + (failures.current + 1) + ' of 4'}
-          retry={delay === null && restart}>
+        <Notice busy={!problem && (delay !== null || checking)} title={problem ? 'This channel won’t play' : delay === null ? 'Playback interrupted' : 'Reconnecting…'}
+          text={problem ? problem.text : delay === null ? (live ? 'Try again or choose a different channel.' : 'Try again or pick another source.') :
+            checking ? 'Checking with your provider…' : 'Attempt ' + (failures.current + 1) + ' of 4'}
+          retry={(delay === null || problem) && (() => { setProblem(null); checked.current.delete(channel.id); restart(); })}>
           {live && <Button text="Next channel" onPress={() => callbacks.current.step(1)} />}
         </Notice>
         {!!others.length && <View style={s.box}>

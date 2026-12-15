@@ -19,4 +19,7 @@ function channels(j) {
 function liveUrl({ base, user, pass }, id, ext) {
   return `${base}/live/${encodeURIComponent(user)}/${encodeURIComponent(pass)}/${Number(id)}.${ext === 'm3u8' ? 'm3u8' : 'ts'}`;
 }
-module.exports = { normalizeBase, channels, liveUrl };
+// How StreamSnap introduces itself to the IPTV provider, in the desktop app and the phone app alike: as VLC, the most common
+// player. Some providers treat clients they don't recognise worse (lower priority, stricter limits, event channels refused).
+const PROVIDER_UA = 'VLC/3.0.21 LibVLC/3.0.21';
+module.exports = { normalizeBase, channels, liveUrl, PROVIDER_UA };

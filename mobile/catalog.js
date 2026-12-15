@@ -1,5 +1,6 @@
 'use strict';
-const { normalizeBase, channels, liveUrl } = require('../src/lib/channel-list');
+const { normalizeBase, channels, liveUrl, PROVIDER_UA } = require('../src/lib/channel-list');
+const PROVIDER = { 'User-Agent': PROVIDER_UA };
 const { buildBase, parseStream } = require('../src/lib/stream-options');
 const { selectStreams } = require('../src/lib/select');
 const { LANGS } = require('../src/lib/language');
@@ -66,9 +67,9 @@ function settings(input) {
 }
 
 // Never put a URL (which may contain a provider login) into a UI error.
-async function json(url, signal) {
+async function json(url, signal, headers) {
   let res;
-  try { res = await fetch(url, { signal }); }
+  try { res = await fetch(url, { signal, headers }); }
   catch { throw Error('Connection failed. Check your network and server address.'); }
   if (!res.ok) throw Error('Provider returned HTTP ' + res.status);
   try { return await res.json(); }
@@ -77,8 +78,8 @@ async function json(url, signal) {
 
 async function xtream(cfg, action, signal, params = {}) {
   checkTransport(cfg);
-  const query = new URLSearchParams({ username: cfg.user, password: cfg.pass, action, ...params });
-  const body = await json(cfg.base + '/player_api.php?' + query, signal);
+  const query = new URLSearchParams({ username: cfg.user, password: cfg.pass, ...(action ? { action } : {}), ...params });
+  const body = await json(cfg.base + '/player_api.php?' + query, signal, PROVIDER);
   if (body?.user_info && Number(body.user_info.auth) !== 1) throw Error('The provider rejected this login.');
   return body;
 }
@@ -195,7 +196,48 @@ async function providerList(cfg, slot, signal) {
 
 function liveSource(cfg, id, useTS = false) {
   checkTransport(cfg);
-  return { uri: liveUrl(cfg, id, useTS ? 'ts' : 'm3u8'), contentType: useTS ? 'progressive' : 'hls', useCaching: false };
+  // (as VLC, like the desktop app: the phone's own player name is one some providers refuse, event channels especially)
+  return { uri: liveUrl(cfg, id, useTS ? 'ts' : 'm3u8'), contentType: useTS ? 'progressive' : 'hls', useCaching: false, headers: { ...PROVIDER } };
+}
+
+/**
+ * Why a live channel won't play, asked of the provider itself (the player only says "error"): its playlist (refused, missing, or
+ * a finished "coming up" card before an event), and the account's connections in use against its limit.
+ * { kind: 'live' | 'placeholder' | 'refused' | 'missing' | 'not-hls' | 'error' | 'network', status, active, max }
+ */
+async function diagnoseLive(cfg, id, signal) {
+  checkTransport(cfg);
+  const out = { kind: 'network' };
+  try {
+    let url = liveUrl(cfg, id, 'm3u8');
+    for (let hop = 0; hop < 2; hop++) {
+      const res = await fetch(url, { signal, headers: PROVIDER });
+      out.status = res.status;
+      if (!res.ok) { out.kind = [401, 403, 429, 458, 509].includes(res.status) ? 'refused' : [404, 410].includes(res.status) ? 'missing' : 'error'; break; }
+      const text = (await res.text()).slice(0, 50000);
+      if (!/^#EXTM3U/m.test(text)) { out.kind = 'not-hls'; break; }
+      const variant = /#EXT-X-STREAM-INF[^\n]*\n([^#\s][^\n]*)/.exec(text);
+      if (variant && hop === 0) { url = new URL(variant[1].trim(), res.url || url).href; continue; }
+      out.kind = /#EXT-X-ENDLIST/.test(text) ? 'placeholder' : 'live';
+      break;
+    }
+  } catch { if (signal && signal.aborted) return null; }
+  try {
+    const info = (await xtream(cfg, '', signal))?.user_info;
+    if (info) { out.active = Number(info.active_cons) || 0; out.max = Number(info.max_connections) || 0; }
+  } catch { /* the playlist answer is still useful */ }
+  return out;
+}
+/** What to tell the viewer, and whether trying the same channel again could help. */
+function liveProblem(d) {
+  if (!d) return null;
+  const full = d.max > 0 && d.active >= d.max;
+  if (d.kind === 'placeholder') return { text: 'This feed is only showing a “coming up” card: the game isn’t on it yet.', retry: false, next: true };
+  if (d.kind === 'refused' || full) return { text: 'Your provider is refusing the stream' + (d.max ? ` (${d.active} of ${d.max} connection${d.max === 1 ? '' : 's'} in use)` : '')
+    + '. StreamSnap on your computer or another device may be using it: close it there, then try again.', retry: false };
+  if (d.kind === 'missing') return { text: 'The provider doesn’t have this channel any more.', retry: false, next: true };
+  if (d.kind === 'network') return { text: 'Couldn’t reach your provider. Check the connection.', retry: true };
+  return null;
 }
 
 // Xtream panels return either plain titles or base64-encoded UTF-8.
@@ -248,4 +290,4 @@ async function collection(cfg, id) {
   return c && { name: c.name, parts: c.parts.map(p => poster(p)) };
 }
 
-module.exports = { canStream, isHttp, browse, liveSource, settings, guide, providerList, qualities, person, cast, collection };
+module.exports = { diagnoseLive, liveProblem, PROVIDER_UA, canStream, isHttp, browse, liveSource, settings, guide, providerList, qualities, person, cast, collection };

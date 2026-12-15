@@ -185,7 +185,19 @@ function liveSession(t, select = () => {}) {
   return { r, diagnostics };
 }
 
-test('live: a starved feed reconnects in seconds, and LIVE shows how far behind', t => {
+function provider(t, { playlist = '#EXTM3U\n#EXT-X-TARGETDURATION:11\n#EXTINF:11,\ns1.ts\n', status = 200, active = 1, max = 2 } = {}) {
+  const seen = [];
+  t.mock.method(global, 'fetch', async (url, opts) => {
+    seen.push({ url: String(url), ua: opts && opts.headers && opts.headers['User-Agent'] });
+    if (String(url).includes('player_api.php')) return Response.json({ user_info: { auth: 1, active_cons: String(active), max_connections: String(max) } });
+    return new Response(status === 200 ? playlist : 'no', { status });
+  });
+  return seen;
+}
+const settle = async () => { for (let i = 0; i < 6; i++) await act(async () => { await new Promise((r) => setImmediate(r)); }); };
+
+test('live: a starved feed reconnects in seconds, and LIVE shows how far behind', async t => {
+  const seen = provider(t);
   const s = liveSession(t);
   let p = last();
   act(() => { p.status = 'readyToPlay'; p.emit('statusChange', { status: 'readyToPlay' }); });
@@ -202,9 +214,35 @@ test('live: a starved feed reconnects in seconds, and LIVE shows how far behind'
   has(s.r, /Reconnecting/, false);
   tick(t, 2000);
   has(s.r, /Reconnecting/);
-  assert.equal(s.diagnostics.log[0].reason, 'Buffering for 8 seconds');
+  await settle();
+  assert.match(s.diagnostics.log[0].reason, /^Buffering for 8 seconds · provider: live 200, 1\/2 connections$/);
+  assert.ok(seen.every((x) => x.ua === 'VLC/3.0.21 LibVLC/3.0.21'), 'asks as VLC, like the desktop app');
   tick(t, 1600);
   assert.notEqual(last(), p);
+});
+
+test('live: a provider at its connection limit is said so, and not retried', async t => {
+  provider(t, { status: 403, active: 2, max: 2 });
+  const s = liveSession(t);
+  const p = last();
+  assert.equal(p.source.headers['User-Agent'], 'VLC/3.0.21 LibVLC/3.0.21');
+  act(() => { p.status = 'error'; p.emit('statusChange', { status: 'error', error: { message: 'Response code: 403 for http://tv.example/live/u/p/1.m3u8' } }); });
+  await settle();
+  has(s.r, /refusing the stream \(2 of 2 connections in use\)/);
+  assert.match(s.diagnostics.log[0].reason, /^Player error: Response code: 403 for <address> · provider: refused 403/);
+  tick(t, 20000);
+  assert.equal(last(), p, 'no retries');
+});
+
+test('live: a game feed showing a "coming up" card moves on to the game\'s next feed', async t => {
+  provider(t, { playlist: '#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\ncard.ts\n#EXT-X-ENDLIST\n' });
+  const picked = [];
+  const s = liveSession(t, (c) => picked.push(c.id));
+  act(() => { last().status = 'error'; last().emit('statusChange', { status: 'error' }); });
+  await settle();
+  has(s.r, /coming up/);
+  tick(t, 3000);
+  assert.deepEqual(picked, ['b']);
 });
 
 test('live portrait shows the channel list; rotate goes full screen', t => {
