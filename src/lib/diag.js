@@ -168,6 +168,8 @@ function summarize(events, sinceMs) {
     const procs = ((c.last && c.last.procs) || []).map((p) => `${p.type} ${p.mb} MB${p.fds != null ? `, ${p.fds} files` : ''}${p.maps != null ? `, ${p.maps} maps` : ''}`).join('; ');
     findings.push(`Before the app went down (last sample ${c.lastSampleAgoS} s earlier): ${procs || 'no process data'}${c.last && c.last.shm ? `; shared memory ${c.last.shm.usedMB} of ${c.last.shm.sizeMB} MB` : ''}${(c.grew || []).length ? `; growing: ${c.grew.map((g) => `${g.what} ${g.from} → ${g.to}`).join(', ')}` : '; nothing was growing'}.`);
   }
+  const boosts = ev.filter((e) => e.type === 'live.boost' && e.on), early = ev.filter((e) => e.type === 'live.early');
+  if (boosts.length || early.length) findings.push(`Live TV: a deeper cushion was built ${boosts.length} time(s) while a tune was having trouble${boosts.length ? ` (${[...new Set(boosts.map((e) => e.why))].join(', ')})` : ''}; moved to the standby early, with picture still in hand, ${early.length} time(s)${early.length ? ` (at ${Math.min(...early.map((e) => e.buffered))}-${Math.max(...early.map((e) => e.buffered))} s buffered)` : ''}.`);
   const leaks = ev.filter((e) => e.type === 'app.leak');
   if (leaks.length) findings.push(`The window was reloaded ${leaks.length} time(s) because it was running out of open files or memory maps (worst ${Math.max(...leaks.map((e) => e.fds || 0))} files, ${Math.max(...leaks.map((e) => e.maps || 0))} maps).`);
   const nerr = ev.filter((e) => e.type === 'net.error');

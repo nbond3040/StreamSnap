@@ -144,12 +144,35 @@ function LiveFeed(video, o) {
   let CUSHION, BEHIND, MAX_LAG, HOLD_MAX_MS, REFILL_TO;
   const REFILL_MAX_MS = 8000;
   function setCushion(c) {
-    CUSHION = Math.max(3, Math.min(40, c));
+    CUSHION = Math.max(3, Math.min(50, c));
     BEHIND = Math.max(30, CUSHION + 10); MAX_LAG = Math.max(24, CUSHION * 2 + 8);
     HOLD_MAX_MS = CUSHION >= 15 ? 8000 : 3000;
     REFILL_TO = Math.min(CUSHION, 8);   // after running dry, resume once this much is back (the slow-down rebuilds the rest)
   }
   setCushion(o.cushion || 8);
+  // A deeper cushion while this tune is having trouble. On a bad night the providers went quiet for 19-25 s at a time and kept
+  // falling behind real time; every freeze came with 2-5 s left in hand (Dec 14). Two signs of trouble within 10 minutes (a
+  // dropped or switched connection, running low, a refill) raise the target by 20 s; it is built up by playing 4% slower, which
+  // nobody notices, so the viewer drifts a little further behind live only on nights that need it. 15 calm minutes: back to the
+  // usual target, drifting back toward live at 4% faster.
+  const BOOST = 20, TROUBLE_MS = 10 * 60000, CALM_MS = 15 * 60000;
+  let troubles = [], boosted = 0, unwinding = false;
+  function trouble(why) {
+    const now = Date.now();
+    troubles = troubles.filter((t) => now - t < TROUBLE_MS); troubles.push(now);
+    if (!boosted && troubles.length >= 2 && CUSHION < 50) {
+      boosted = CUSHION; unwinding = false;
+      setCushion(CUSHION + BOOST); keepRefill();
+      dlog('live.boost', { on: true, from: boosted, to: CUSHION, why, events: troubles.length });
+    }
+  }
+  function calmCheck() {
+    if (!boosted || Date.now() - (troubles[troubles.length - 1] || 0) < CALM_MS) return;
+    dlog('live.boost', { on: false, from: CUSHION, to: boosted, calmMin: Math.round(CALM_MS / 60000) });
+    setCushion(boosted); keepRefill(); boosted = 0; unwinding = true;
+  }
+  // (setCushion resets the refill target: a segmented channel keeps a segment's worth and more, see connect())
+  const keepRefill = () => { if (segSecs > 0) REFILL_TO = Math.min(CUSHION, Math.max(REFILL_TO, Math.ceil(segSecs + 4))); };
   let holding = true, holdSince = 0, holdMax = HOLD_MAX_MS, started = false, stuckAt = -1, stuckTicks = 0;
   const ms = new MediaSource();
   const objectUrl = URL.createObjectURL(ms);
@@ -219,6 +242,8 @@ function LiveFeed(video, o) {
     // a session's response says which provider it comes from, what stands by, whether it's a switch, and how much of its start
     // repeats what's already loaded (the server lined the two up by their sound: lib/align.js)
     join = { overlap: Number(res.headers.get('x-join-overlap')) || 0, how: hd('x-join'), switched: hd('x-switched') };
+    // (a move to a better picture, the viewer's choice or making room for a recording isn't trouble)
+    if (sb && !['better', 'manual', 'recording'].includes(join.switched)) trouble(join.switched ? 'switch: ' + join.switched : 'reconnect');
     if (join.switched) reconnects = 0;   // a planned move to the other stream, not a drop
     o.onInfo && o.onInfo({ fps: Number(res.headers.get('x-source-fps')) || 0, capped: res.headers.get('x-fps-capped') === '1',
       provider: hd('x-provider'), providerIdx: Number(res.headers.get('x-provider-idx')) || 0, channel: Number(res.headers.get('x-channel')) || 0,
@@ -352,6 +377,7 @@ function LiveFeed(video, o) {
     }
     // (a segmented channel delivers a segment every 10-12 s: give it time for two before playing on with whatever there is)
     holding = true; holdSince = Date.now(); holdMax = segSecs ? Math.max(REFILL_MAX_MS, (segSecs * 2 + 2) * 1000) : REFILL_MAX_MS;
+    if (started) trouble('refill');
     dlog('live.refill', { at: Math.round(video.currentTime) }); video.pause();
     o.onDry && o.onDry();
   };
@@ -373,8 +399,10 @@ function LiveFeed(video, o) {
     aheadOfHole(t);
     // getting low and the provider has gone quiet (a segment's length and more with nothing new): say so now, while there's still
     // picture in hand, so the player can move to the other provider's copy before this one runs dry (not after: that's a stall)
-    const quiet = Date.now() - lastDataAt, lowAt = segSecs ? Math.max(4, segSecs * 0.6) : 4;
-    if (lag < lowAt && quiet > (segSecs ? segSecs * 1000 + 2000 : 4000) && Date.now() - lowSaid > 20000) { lowSaid = Date.now(); dlog('live.low', { ahead: Math.round(lag * 10) / 10, quietS: Math.round(quiet / 1000) }); o.onLow && o.onLow(); }
+    // (said with a segment's worth still in hand, not 6 s: the switch to the other copy needs a few seconds to start)
+    const quiet = Date.now() - lastDataAt, lowAt = segSecs ? Math.max(6, segSecs * 0.9) : 4;
+    if (lag < lowAt && quiet > (segSecs ? segSecs * 1000 + 2000 : 4000) && Date.now() - lowSaid > 20000) { lowSaid = Date.now(); dlog('live.low', { ahead: Math.round(lag * 10) / 10, quietS: Math.round(quiet / 1000) }); trouble('low'); o.onLow && o.onLow(); }
+    calmCheck();
     // A segmented channel's cushion is a sawtooth: a whole segment lands every 10-12 s, then drains. Judged on the raw figure, the
     // speed flipped between 0.96 and 1 every few seconds forever (800 changes in a week, a hitch at some). Judge it on the top of
     // the last tooth instead: what was in hand when the latest segment arrived.
@@ -386,7 +414,12 @@ function LiveFeed(video, o) {
     // back toward the live edge the same way after a burst, rather than stalling or jumping.
     else if (level < CUSHION - 1.5 && (settled || rate > 1)) setRate(0.96);
     else if (level > CUSHION * 2 && (settled || rate < 1)) setRate(1.04);
-    else if ((rate < 1 && level >= CUSHION) || (rate > 1 && level <= CUSHION + 1)) setRate(1);
+    // after a deeper cushion is let go: back toward the live edge at 4% faster, down to the usual target (and a segment's tooth)
+    else if (unwinding && level > CUSHION + (segSecs || 0) + 2 && (settled || rate < 1)) setRate(1.04);
+    else if ((rate < 1 && level >= CUSHION) || (rate > 1 && level <= CUSHION + 1) || (unwinding && rate > 1 && level <= CUSHION + (segSecs || 0) + 2)) {
+      if (unwinding && level <= CUSHION + (segSecs || 0) + 2) unwinding = false;
+      setRate(1);
+    }
   }, 1000);
   let rate = 1, lastTrim = 0, rateAt = 0, lags = [], lowSaid = 0, holeTimer = null;
   /** The loaded piece `t` is in, and the hole after it (for the log). */
@@ -433,7 +466,7 @@ function LiveFeed(video, o) {
   const open = () => run().catch(fatal);
   ms.addEventListener('sourceopen', open, { once: true });
   video.src = objectUrl;
-  return { stop };
+  return { stop, get cushion() { return CUSHION; }, get boosted() { return !!boosted; } };
 }
 LiveFeed.concat = (list, size) => { if (list.length === 1) return list[0]; const b = new Uint8Array(size); let p = 0; for (const c of list) { b.set(c, p); p += c.length; } return b; };
 /** The MSE type of a fragmented MP4 from its header (ftyp + moov); null until the whole moov is there. */

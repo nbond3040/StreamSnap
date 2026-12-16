@@ -183,3 +183,49 @@ test('a reconnected copy joins by when it was broadcast: just after what was sen
   assert.ok(e.mt >= lastMt - 500 && e.mt <= lastMt + 1000, `joined ${(e.mt - lastMt) / 1000} s from where the viewer was`);
   s.active = null; s.close();
 });
+
+test('a tune having trouble gets a deeper cushion: two dropped or switched connections within 10 minutes add 20 s', async () => {
+  const vm = require('node:vm');
+  let source, end = 0, responses = 0;
+  const logs = [];
+  const video = Object.assign(new EventTarget(), { paused: false, currentTime: 0, readyState: 4, playbackRate: 1, async play() { this.paused = false; }, pause() {} });
+  const sb = { updating: false, buffered: { get length() { return end ? 1 : 0; }, start: () => 0, end: () => end }, appendBuffer() { end += 1; }, remove() {}, abort() {}, addEventListener() {} };
+  class MediaSource extends EventTarget { static isTypeSupported() { return true; } addSourceBuffer() { return sb; } }
+  const sandbox = {
+    MediaSource, window: { MediaSource }, AbortController, clearInterval, setInterval, clearTimeout, setTimeout, Diag: { log: (type, f) => logs.push({ type, ...f }) },
+    URL: { createObjectURL(ms) { source = ms; return 'blob:fixture'; }, revokeObjectURL() {} },
+    fetch: async () => {
+      const mine = ++responses; let n = 0;
+      // each response sends a little, then the connection drops (the provider went quiet, a switch, a hiccup)
+      return { ok: true, headers: { get: (k) => (k === 'x-switched' && mine === 3 ? 'silent' : null) }, body: { getReader: () => ({ async read() { return ++n > 20 ? { done: true } : { value: new Uint8Array(70000), done: false }; }, cancel: async () => {} }) } };
+    },
+  };
+  vm.runInNewContext(fs.readFileSync(require.resolve('../public/msefeed'), 'utf8'), sandbox);
+  sandbox.LiveFeed.mimeOf = () => 'video/mp4';
+  const feed = sandbox.LiveFeed(video, { url: () => '/test', cushion: 8, onFatal: () => {} });
+  source.dispatchEvent(new Event('sourceopen'));
+  for (let i = 0; i < 60 && !logs.some((l) => l.type === 'live.boost'); i++) await new Promise((r) => setTimeout(r, 100));
+  const boost = logs.find((l) => l.type === 'live.boost');
+  assert.ok(boost, 'boosted after the second trouble');
+  assert.deepEqual([boost.on, boost.from, boost.to], [true, 8, 28]);
+  assert.equal(feed.cushion, 28);
+  assert.equal(feed.boosted, true);
+  feed.stop();
+});
+
+test('the standby takes over early when the copy playing is quiet and the player is getting short, not with plenty in hand', () => {
+  const s = new Session('early', {}, 10);
+  const now = Date.now();
+  const a = { id: 10, key: '10', p: 0, state: 'live', via: 'hls', target: 11, lastData: now - 13500, label: 'P1', healthy: () => true, close() {} };
+  const b = { id: 20, key: '20', p: 1, state: 'live', label: 'P2', fresh: () => true, healthy: () => true, close() {} };
+  s.active = a; s.standby = b; s.switchedAt = now - 120000;
+  s.noteBuffer(25);
+  assert.equal(s.earlySwitch(a, now), false, '25 s in hand: wait for the copy to come back');
+  s.noteBuffer(9);
+  a.lastData = now - 8000;
+  assert.equal(s.earlySwitch(a, now), false, 'not quiet for a segment yet');
+  a.lastData = now - 13500;
+  assert.equal(s.earlySwitch(a, now), true);
+  assert.equal(s.active, b);
+  s.close();
+});

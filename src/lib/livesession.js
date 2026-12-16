@@ -368,6 +368,18 @@ class Session {
     if (this.closed) return res.destroy();
     return this.startPipe(res, src, at);
   }
+  /** The copy playing has been quiet for a segment and 2 s, the player's cushion is getting short, and the standby is receiving
+   *  the same broadcast now: move to it while there's still picture in hand. Waiting for the full silence (a segment and 6 s) left
+   *  2-5 s on Dec 14, and the switch then needed 8-16 s: a freeze every time. With plenty buffered, waiting is still better (the
+   *  copy usually comes back). */
+  earlySwitch(a, now) {
+    const sb = this.standby, buf = this.playerBuffer(), quiet = now - a.lastData;
+    const after = a.via === 'hls' && a.target ? (a.target + 2) * 1000 : 4000;
+    if (!sb || !sb.fresh() || quiet < after || buf == null || buf >= 15 || now - this.switchedAt < 30000 || this.sameAsActive(sb.id) === false) return false;
+    diag.log('live.early', { key: a.key, quietS: Math.round(quiet / 1000), buffered: Math.round(buf), standby: sb.key });
+    livehistory.incident(a.p, 'silent');
+    return this.switchTo('silent');
+  }
   /** A response ended: one that lasted under 3 s after its first byte counts towards a fresh start (serve). */
   pipeEnded(p) {
     if (!p.firstAt) return;
@@ -537,6 +549,8 @@ class Session {
         livehistory.incident(a.p, 'silent');
         if (fresh) this.switchTo('silent');
         else if (!(await this.rescue(a))) { a.drop(); this.pipe.finish(); }
+      } else if (a.state === 'live' && this.earlySwitch(a, now)) {
+        // switched before the player's cushion ran low (earlySwitch)
       } else if ((a.state === 'ended' || a.state === 'failed') && this.pipe && !this.pipe.finishing) {
         if (a.state === 'ended') livehistory.incident(a.p, 'silent');
         if (!this.switchTo(a.state)) this.pipe.finish();
