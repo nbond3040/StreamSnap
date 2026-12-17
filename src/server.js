@@ -49,7 +49,12 @@ const remote = require('./lib/remote');
 const prepared = new Map();   // ref -> promise of its preparation (POST /api/prepare)
 
 // ---- the best feed for a game: channels ranked by what they really send (see lib/chanquality.js) ----
-const rankByQuality = (cands) => nba.rankByQuality(cands, chanquality);
+/** Was this channel showing a "coming up" card within `ms` (by its playlist or its picture), and not seen playing since? */
+function showingCard(id, ms = 10 * 60000) {
+  const at = Math.max(chanquality.placeholderAt(id), qualitySweep.placeholderAt(id)), q = chanquality.get(id);
+  return at > 0 && Date.now() - at < ms && !(q && q.at > at);
+}
+const rankByQuality = (cands) => nba.rankByQuality(cands, { ...chanquality, placeholder: (id) => showingCard(id) });
 /**
  * Which copy a recording that's starting should use. Plans often allow one connection each, so: a copy on a provider with a
  * connection free besides what's being watched (a standby there gives way); else move what's being watched to its copy on the other
@@ -69,29 +74,60 @@ function recordingPicker(cfg) {
     return use(cands[0], 'conflict');
   };
 }
-const checkQueue = new Map();   // channel id -> url, checked one at a time
+const checkQueue = new Map();   // channel id -> true: waiting for a check
 const checkFailed = new Map();  // channel id -> when a check got nothing (off air): not retried for 10 minutes
-let checking = false;
+const checkers = new Set();     // providers with a check running
 /** Check the channels that could still come out on top. Never while Live TV is playing or recording (a plan may allow only one
- *  connection), and only while the game is on (before it, event channels often show a holding slate, not the feed). */
-function checkCandidates(game, cands, liveUrl) {
+ *  connection), and only while the game is on (before it, event channels often show a holding slate, not the feed).
+ *  One check at a time on each provider, both providers at once; each starts with the channel's playlist, which shows a
+ *  "coming up" card in well under a second (these were checked one after another, 4-6 s each: half a minute for six). */
+function checkCandidates(game, cands, cfg) {
   if (game.state !== 'live' && Math.abs(Date.now() - game.start) > 10 * 60000) return 0;
   const top = cands[0] ? cands[0].score : 0;
-  const want = cands.filter((c) => !c.measured && c.score >= top - 60 && !(Date.now() - (checkFailed.get(c.id) || 0) < 10 * 60000)).slice(0, 6);
-  for (const c of want) if (!checkQueue.has(c.id)) checkQueue.set(c.id, liveUrl(c.id));
-  if (!checking) (async () => {
-    checking = true;
-    try {
-      while (checkQueue.size) {
-        if (health.activeKinds().includes('live') || [...offline.active.values()].some((a) => a.kind === 'rec')) break;   // try again on the next look at the card
-        const [id, u] = checkQueue.entries().next().value;
-        checkQueue.delete(id);
-        if (!(await chanquality.measure(id, u).catch(() => null))) checkFailed.set(id, Date.now());
-      }
-    } finally { checking = false; }
-  })();
+  // a card seen two minutes ago is looked at again (cheap: its playlist), as the feed can start at tip-off
+  const skip = (id) => Date.now() - (checkFailed.get(id) || 0) < 10 * 60000 || showingCard(id, 2 * 60000);
+  const want = cands.filter((c) => !c.measured && c.score >= top - 60 - (c.placeholder ? 150 : 0) && !skip(c.id)).slice(0, 6);
+  for (const c of want) checkQueue.set(c.id, true);
+  for (const p of new Set([...checkQueue.keys()].map((id) => providers.providerOf(id)))) if (!checkers.has(p)) runChecks(p, cfg);
   return want.length;
 }
+async function runChecks(p, cfg) {
+  checkers.add(p);
+  try {
+    await qualitySweep.yieldNow();   // (the background sweep may hold this provider's one connection)
+    for (;;) {
+      if (health.activeKinds().includes('live') || [...offline.active.values()].some((a) => a.kind === 'rec')) break;   // try again on the next look at the card
+      const id = [...checkQueue.keys()].find((x) => providers.providerOf(x) === p);
+      if (id == null) break;
+      checkQueue.delete(id);
+      const t0 = Date.now();
+      const r = await qualitySweep.check(cfg, id).catch(() => ({ how: 'nothing' }));
+      diag.log('nba.check', { key: String(id), provider: p, how: r.how, ms: Date.now() - t0 });
+      if (r.how === 'nothing') checkFailed.set(id, Date.now());
+    }
+  } finally { checkers.delete(p); }
+}
+/** The channels to watch a game on, best first (both providers ranked together), and how many are being checked. */
+const cardLogged = new Map();   // game id -> when its timings were last logged
+async function gameStreams(game, cfg, { check = true } = {}) {
+  const t0 = Date.now();
+  const { channels, categories } = await providers.catalog(cfg);
+  const t1 = Date.now();
+  const catNames = new Map(categories.map((c) => [c.id, c.name])), catName = (cid) => catNames.get(cid) || '';
+  const cands = nba.matchChannels(game, channels, 16, { catName });
+  // plus the basketball slots whose names don't say what's on (League Pass 1-10…): kept only if their guide names this game
+  cands.push(...nba.slotChannels(game, channels, { catName, taken: new Set(cands.map((c) => c.id)), max: 24 }));
+  const looked = cands.length;
+  const streams = rankByQuality(await nba.confirmWithGuide(game, cands, (cid) => providers.epg(cfg, cid, 6), 14));
+  const measuring = check ? checkCandidates(game, streams, cfg) : 0;
+  for (const s of streams) s.p = providers.providerOf(s.id);
+  if (check && Date.now() - (cardLogged.get(game.id) || 0) > 60000) {
+    remember(cardLogged, game.id, Date.now(), 50);
+    diag.log('nba.card', { game: game.id, state: game.state, listMs: t1 - t0, guideMs: Date.now() - t1, looked, kept: streams.length, measured: streams.filter((x) => x.measured).length, cards: streams.filter((x) => x.placeholder).length, measuring });
+  }
+  return { streams, measuring };
+}
+const warmed = new Map();   // game id -> when its channels and guide were last fetched ahead of the card
 const source = require('./lib/source');
 let selfPort = 0;   // this server's port, for handing ffmpeg a local address
 /** Where ffmpeg / ffprobe read a release from: through this server, which keeps the file's start and end in memory. */
@@ -981,7 +1017,16 @@ function createServer(port) {
       const today = inDay(0);
       let next = null;
       if (!today.length) for (let k = 1; k <= 7 && !next; k++) { const g = inDay(k); if (g.length) next = { from: from + k * day, games: g }; }
-      return { games: today, next, hasLive: providers.configured(config.loadConfig()) };
+      // games on now or starting soon: fetch their channels and guide now, so opening one doesn't wait for them
+      const cfg = config.loadConfig();
+      if (providers.configured(cfg)) {
+        for (const g of today.filter((x) => !x.postponed && x.state !== 'final' && (x.state === 'live' || Math.abs(x.start - Date.now()) < 30 * 60000)).slice(0, 6)) {
+          if (Date.now() - (warmed.get(g.id) || 0) < 2 * 60000) continue;
+          remember(warmed, g.id, Date.now(), 50);
+          gameStreams(g, cfg, { check: false }).catch(() => {});
+        }
+      }
+      return { games: today, next, hasLive: providers.configured(cfg) };
     },
     async 'GET /api/nba/teams'() {
       try { return await nba.teams(); } catch (e) { throw new HttpError(502, e.message); }
@@ -1003,17 +1048,7 @@ function createServer(port) {
       const cfg = config.loadConfig();
       let streams = [], measuring = 0;
       if (providers.configured(cfg) && game.state !== 'final' && !game.postponed) {
-        try {
-          // channels from both providers, ranked together: the card's first pick can be either one's, the next ones stand by
-          const { channels, categories } = await providers.catalog(cfg);
-          const catNames = new Map(categories.map((c) => [c.id, c.name])), catName = (cid) => catNames.get(cid) || '';
-          const cands = nba.matchChannels(game, channels, 16, { catName });
-          // plus the basketball slots whose names don't say what's on (League Pass 1-10…): kept only if their guide names this game
-          cands.push(...nba.slotChannels(game, channels, { catName, taken: new Set(cands.map((c) => c.id)), max: 24 }));
-          streams = rankByQuality(await nba.confirmWithGuide(game, cands, (cid) => providers.epg(cfg, cid, 6), 14));
-          measuring = checkCandidates(game, streams, (cid) => providers.liveUrl(cfg, cid));
-          for (const s of streams) s.p = providers.providerOf(s.id);
-        } catch { /* provider down: the card still shows the score */ }
+        try { ({ streams, measuring } = await gameStreams(game, cfg)); } catch { /* provider down: the card still shows the score */ }
       }
       return { game, streams: streams.slice(0, 10), measuring, hasLive: providers.configured(cfg), providers: providers.list(cfg).map((p) => ({ idx: p.idx, label: p.label })), ends: game.start + nba.GAME_MS };
     },
@@ -1191,12 +1226,14 @@ function createServer(port) {
 
   diag.start(() => health.active() > 0);
   diag.log('app.start', { port, pid: process.pid });
+  // the providers' channel lists, fetched once the app is up rather than when a game card or the guide first needs them
+  setTimeout(() => { const cfg = config.loadConfig(); if (providers.configured(cfg)) providers.catalog(cfg).catch(() => {}); }, 3000).unref();
   const sampler = setInterval(() => health.sample(), 5000);
   // while nothing plays or records: measure what the channels people choose between really send (lib/qualitysweep.js)
   qualitySweep.start({
     cfg: () => config.loadConfig(),
     // (anything playing counts, a movie too: the sweep's downloads and ffprobe runs ran under a whole episode)
-    busy: () => livesession._sessions.size > 0 || health.activeKinds().length > 0 || [...offline.active.values()].some((a) => a.kind === 'rec'),
+    busy: () => checkers.size > 0 || livesession._sessions.size > 0 || health.activeKinds().length > 0 || [...offline.active.values()].some((a) => a.kind === 'rec'),
     wanted: async (cfg) => {
       const { categories, channels } = await providers.catalog(cfg);
       const now = Date.now(), d = config.loadData();

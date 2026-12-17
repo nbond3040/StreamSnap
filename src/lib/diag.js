@@ -168,6 +168,12 @@ function summarize(events, sinceMs) {
     const procs = ((c.last && c.last.procs) || []).map((p) => `${p.type} ${p.mb} MB${p.fds != null ? `, ${p.fds} files` : ''}${p.maps != null ? `, ${p.maps} maps` : ''}`).join('; ');
     findings.push(`Before the app went down (last sample ${c.lastSampleAgoS} s earlier): ${procs || 'no process data'}${c.last && c.last.shm ? `; shared memory ${c.last.shm.usedMB} of ${c.last.shm.sizeMB} MB` : ''}${(c.grew || []).length ? `; growing: ${c.grew.map((g) => `${g.what} ${g.from} → ${g.to}`).join(', ')}` : '; nothing was growing'}.`);
   }
+  const cards = ev.filter((e) => e.type === 'nba.card'), nchecks = ev.filter((e) => e.type === 'nba.check');
+  if (cards.length || nchecks.length) {
+    const med = (a) => { const v = a.filter(Number.isFinite).sort((x, y) => x - y); return v.length ? v[v.length >> 1] : 0; };
+    const by = {}; for (const e of nchecks) (by[e.how] = by[e.how] || []).push(e.ms);
+    findings.push(`NBA game cards: opened ${cards.length} time(s); channel list ${med(cards.map((e) => e.listMs))} ms and guide ${med(cards.map((e) => e.guideMs))} ms (medians); channel checks: ${Object.entries(by).map(([k, v]) => `${v.length} ${k} (~${med(v)} ms)`).join(', ') || 'none'}.`);
+  }
   const boosts = ev.filter((e) => e.type === 'live.boost' && e.on), early = ev.filter((e) => e.type === 'live.early');
   if (boosts.length || early.length) findings.push(`Live TV: a deeper cushion was built ${boosts.length} time(s) while a tune was having trouble${boosts.length ? ` (${[...new Set(boosts.map((e) => e.why))].join(', ')})` : ''}; moved to the standby early, with picture still in hand, ${early.length} time(s)${early.length ? ` (at ${Math.min(...early.map((e) => e.buffered))}-${Math.max(...early.map((e) => e.buffered))} s buffered)` : ''}.`);
   const leaks = ev.filter((e) => e.type === 'app.leak');

@@ -62,25 +62,46 @@ async function step(o) {
   } finally { running = false; }
 }
 
-async function one(cfg, id, o) {
-  // 1) the playlist: free of video
+/**
+ * One channel, told as quickly as it can be: its playlist first (a few kilobytes: a finished one is a "coming up" placeholder, and
+ * some providers list each version's resolution and bitrate), then a couple of megabytes of the stream when the playlist doesn't say.
+ * A placeholder used to take a whole stream check to find (4-6 s: a still card at 193 kbit/s never fills the 2.5 MB it waits for).
+ * -> { how: 'placeholder' | 'playlist' | 'measured' | 'nothing' | 'stopped', q }
+ */
+async function check(cfg, id, { signal } = {}) {
   if (cfg.liveFormat !== 'ts') {
-    const ac = new AbortController();
-    const stopIfBusy = setInterval(() => { if (o.busy()) ac.abort(); }, 500);
-    const info = await hls.inspect(providers.liveUrl(cfg, id, 'm3u8'), { signal: ac.signal, ua: PROVIDER_UA, key: String(id) }).catch(() => null);
-    clearInterval(stopIfBusy);
-    if (o.busy()) return;
-    if (info && info.complete) { notOn.set(id, Date.now()); stats.placeholders++; return; }
-    if (info && info.height && info.kbps) { chanquality.record(id, info, 'playlist'); stats.playlist++; return; }
+    const info = await hls.inspect(providers.liveUrl(cfg, id, 'm3u8'), { signal, ua: PROVIDER_UA, key: String(id) }).catch(() => null);
+    if (signal && signal.aborted) return { how: 'stopped' };
+    if (info && info.complete) { notOn.set(Number(id), Date.now()); return { how: 'placeholder' }; }
+    if (info && info.height && info.kbps) { chanquality.record(id, info, 'playlist'); return { how: 'playlist', q: chanquality.get(id) }; }
   }
-  // 2) the stream itself, briefly
-  const q = await chanquality.measure(id, providers.liveUrl(cfg, id));
-  if (q) stats.measured++;
-  else if (chanquality.placeholderSince(id, 60000)) { notOn.set(id, Date.now()); stats.placeholders++; }
-  else if (!o.busy()) { gaveNothing.set(id, Date.now()); stats.failed++; }   // (not when it was cut short for something starting to play)
+  const q = await chanquality.measure(id, providers.liveUrl(cfg, id), { signal });
+  if (q) return { how: 'measured', q };
+  if (signal && signal.aborted) return { how: 'stopped' };
+  if (chanquality.placeholderSince(id, 60000)) { notOn.set(Number(id), Date.now()); return { how: 'placeholder' }; }
+  return { how: 'nothing' };
+}
+
+let current = null;   // the check running now: { ac, done }
+/** Stop the check running now and wait for it to let go of its connection (a game card's own checks go first). */
+async function yieldNow() { const c = current; if (c) { c.ac.abort(); await c.done.catch(() => {}); } }
+
+async function one(cfg, id, o) {
+  const ac = new AbortController();
+  const stopIfBusy = setInterval(() => { if (o.busy()) ac.abort(); }, 500);
+  let r;
+  const done = check(cfg, id, { signal: ac.signal });
+  current = { ac, done };
+  try { r = await done; } finally { clearInterval(stopIfBusy); current = null; }
+  if (r.how === 'placeholder') stats.placeholders++;
+  else if (r.how === 'playlist') stats.playlist++;
+  else if (r.how === 'measured') stats.measured++;
+  else if (r.how === 'nothing' && !o.busy()) { gaveNothing.set(id, Date.now()); stats.failed++; }   // (not when it was cut short for something starting to play)
 }
 
 /** Is this slot showing a placeholder (its playlist was finished, within the last hour)? */
-const placeholder = (id) => Date.now() - (notOn.get(Number(id)) || 0) < NOT_ON_MS;
+const placeholder = (id, ms = NOT_ON_MS) => Date.now() - (notOn.get(Number(id)) || 0) < ms;
+/** When this channel's playlist was last seen finished (0: never). */
+const placeholderAt = (id) => notOn.get(Number(id)) || 0;
 
-module.exports = { start, stop, placeholder, _step: step, _stats: stats, _notOn: notOn, _reset() { queue = []; builtAt = 0; done = []; startedAt = 0; running = false; notOn.clear(); gaveNothing.clear(); Object.assign(stats, { playlist: 0, measured: 0, placeholders: 0, failed: 0 }); } };
+module.exports = { start, stop, check, yieldNow, placeholder, placeholderAt, _step: step, _stats: stats, _notOn: notOn, _reset() { queue = []; builtAt = 0; done = []; startedAt = 0; running = false; notOn.clear(); gaveNothing.clear(); Object.assign(stats, { playlist: 0, measured: 0, placeholders: 0, failed: 0 }); } };

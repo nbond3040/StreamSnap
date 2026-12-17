@@ -61,3 +61,24 @@ test('sweep: idle only, playlist first, placeholders noted, the stream sampled w
   assert.ok(seen.some((u) => u.endsWith('/3.ts')), 'channel 3: sampled (its playlist says nothing)');
   assert.ok(!seen.some((u) => u.endsWith('/1.ts')), 'channel 1: no video fetched');
 });
+
+test('check: a placeholder is told from its playlist alone, no video fetched; the sweep steps aside for a game card', async (t) => {
+  const { srv, seen } = provider(); await new Promise((r) => srv.listen(0, r)); t.after(() => srv.close());
+  const real = xtream.clientFor;
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  xtream.clientFor = () => ({ liveUrl: (id, ext) => `${base}/live/u/p/${id}.${ext === 'm3u8' ? 'm3u8' : 'ts'}` });
+  t.after(() => { xtream.clientFor = real; sweep._reset(); });
+  const cfg = { xtreamUrl: base, xtreamUser: 'u', xtreamPass: 'p', liveFormat: 'auto' };
+  sweep._reset();
+  const t0 = Date.now();
+  const r = await sweep.check(cfg, 2);
+  assert.equal(r.how, 'placeholder');
+  assert.ok(Date.now() - t0 < 1500, 'quick');
+  assert.ok(!seen.some((u) => u.endsWith('/2.ts')), 'no stream fetched for it');
+  assert.ok(sweep.placeholderAt(2) > 0);
+  // nothing running: yieldNow returns at once
+  await sweep.yieldNow();
+  // a stopped check says so, and is not counted as "nothing there"
+  const ac = new AbortController(); ac.abort();
+  assert.equal((await sweep.check(cfg, 3, { signal: ac.signal })).how, 'stopped');
+});

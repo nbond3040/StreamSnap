@@ -347,6 +347,8 @@ function rankByQuality(cands, cq) {
     const f = cq.failedRecently && cq.failedRecently(c.id);
     if (f) { c.score -= 200; c.failed = true; c.why = `Didn’t play ${Math.max(1, Math.round((Date.now() - f.at) / 60000))} min ago`; }
     c.score -= require('./feed-score').penaltyFor(c.id);   // a provider that has let the viewer down more lately
+    // showing a "coming up" card a few minutes ago: below the channels already on (it may still be the feed once the game starts)
+    if (cq.placeholder && cq.placeholder(c.id)) { c.score -= 150; c.placeholder = true; if (!c.failed) c.why = 'Showing a “coming up” card'; continue; }
     const q = cq.get(c.id);
     if (!q) continue;
     c.score += cq.points(q) - qualityOf(c.name)[0];

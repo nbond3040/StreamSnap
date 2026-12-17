@@ -162,6 +162,14 @@ test('the guide: a programme naming a team ranks with the game\'s own channel (q
   assert.equal(r[r.length - 1].id, 2); assert.match(r[r.length - 1].why, /Didn’t play 2 min ago/);
 });
 
+test('a channel showing a "coming up" card ranks below the ones already on, and says so', () => {
+  const g = gameWith(['HOU', 'Houston Rockets', 'Rockets'], ['PHI', 'Philadelphia 76ers', '76ers'], { national: ['NBA TV'], home: [], away: [] });
+  const cq = { get: () => null, points: () => 0, label: () => '', failedRecently: () => null, placeholder: (id) => id === 2 };
+  const r = nba.rankByQuality(nba.matchChannels(g, [ch(1, 'NBA TV HD'), ch(2, 'Houston Rockets vs Philadelphia 76ers')]), cq);
+  assert.deepEqual(r.map((c) => c.id), [1, 2]);
+  assert.equal(r[1].placeholder, true); assert.match(r[1].why, /coming up/);
+});
+
 test('match: two providers\' lists, other sports and other games kept out, team channels found', () => {
   const T = (abbr, name, nick) => ({ abbr, name, nick, id: abbr });
   const game = { home: T('BOS', 'Boston Celtics', 'Celtics'), away: T('DET', 'Detroit Pistons', 'Pistons'), tv: { national: ['Prime Video'], home: [], away: [] } };
