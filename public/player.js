@@ -158,8 +158,10 @@ const Player = (() => {
       setSource(cur(), true);
     } else if (r.verdict === 'local') bufferNote(r.text);
   });
-  video.addEventListener('playing', () => { BufferInfo.stop(); localStrikes = 0; status(null); });
-  video.addEventListener('waiting', () => { status('spin', 'Buffering…'); watchBuffering(); });
+  const playingAgain = () => { BufferInfo.stop(); localStrikes = 0; resume.stop(); status(null); };
+  const resume = ResumeWatch(video, playingAgain);   // (when 'playing' never comes: watch.js)
+  video.addEventListener('playing', playingAgain);
+  video.addEventListener('waiting', () => { status('spin', 'Buffering…'); watchBuffering(); resume.start(); });
   video.addEventListener('canplay', () => status(null));
   let retriedFresh = null;   // stream ref we've already retried with a freshly resolved link
   video.addEventListener('error', async () => {

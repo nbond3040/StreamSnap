@@ -985,8 +985,10 @@ const Live = (() => {
       tune(true, current);
     } else if (r.verdict === 'local') bufferNote(r.text);
   });
-  video.addEventListener('playing', () => { autoRetries = 0; clearTimeout(startTimer); BufferInfo.stop(); localStrikes = 0; status(null); });
-  video.addEventListener('waiting', () => { status('spin', 'Buffering…'); watchdog(25000); watchBuffering(); });
+  const playingAgain = () => { autoRetries = 0; clearTimeout(startTimer); BufferInfo.stop(); localStrikes = 0; resume.stop(); status(null); };
+  const resume = ResumeWatch(video, playingAgain);   // (when 'playing' never comes: watch.js)
+  video.addEventListener('playing', playingAgain);
+  video.addEventListener('waiting', () => { status('spin', 'Buffering…'); watchdog(25000); watchBuffering(); resume.start(); });
   video.addEventListener('error', async () => {
     if (!video.getAttribute('src') || !current) return;
     const id = current.id, tuneId = generation;

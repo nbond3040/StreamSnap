@@ -109,6 +109,22 @@ function PlaybackWatch(video, opts) {
   return { reset, check, driftCheck, _drift: drift, stop: () => clearInterval(timer), get strikes() { return strikes; } };
 }
 
+/* The "Buffering…" overlay goes when the video says 'playing'. When playback picks up again by itself (stepping over a small gap
+   between two loaded pieces, a refill that ended), Chromium doesn't always say so, and the overlay stayed on top of a picture that
+   was playing. While it's up: once the picture has moved on, it is playing, whatever was or wasn't said. */
+function ResumeWatch(video, resumed) {
+  let timer = null, from = 0;
+  const stop = () => { clearInterval(timer); timer = null; };
+  const start = () => {
+    from = video.currentTime;
+    clearInterval(timer);
+    timer = setInterval(() => {
+      if (!video.paused && video.readyState >= 3 && video.currentTime - from > 0.3) { stop(); resumed(); }
+    }, 500);
+  };
+  return { start, stop };
+}
+
 /* While a player is buffering, ask the server who is holding the stream up (the provider, or this computer's re-encoding)
    and report it. start() polls every 3 s until stop(); onResult gets { verdict, text, ... }. */
 const BufferInfo = (() => {
@@ -128,4 +144,4 @@ const BufferInfo = (() => {
   }
   return { start, stop };
 })();
-if (typeof module !== 'undefined') module.exports = { PlaybackWatch, BufferInfo };
+if (typeof module !== 'undefined') module.exports = { PlaybackWatch, BufferInfo, ResumeWatch };
