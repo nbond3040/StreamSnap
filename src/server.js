@@ -33,6 +33,8 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; cha
 const streamsByRef = new Map(); // ref -> parsed stream (so the browser never handles URLs/keys)
 const offline = require('./lib/offline');
 const nba = require('./lib/nba');
+const sports = require('./lib/sports');
+const leagues = require('./lib/leagues');
 const people = require('./lib/people');
 const kitsu = require('./lib/kitsu');
 const animeaudio = require('./lib/animeaudio');
@@ -117,26 +119,71 @@ async function gameStreams(game, cfg, { check = true } = {}) {
   // matched once per game while the channel lists stay the same (they're cached for 10 minutes): the card refreshes every 30 s
   let byGame = matchMemo.get(channels);
   if (!byGame) { byGame = new Map(); matchMemo.set(channels, byGame); }
-  let found = byGame.get(game.id);
+  let found = byGame.get(gameKey(game));
   if (!found) {
     const catNames = new Map(categories.map((c) => [c.id, c.name])), catName = (cid) => catNames.get(cid) || '';
-    found = nba.matchChannels(game, channels, 16, { catName });
-    // plus the basketball slots whose names don't say what's on (League Pass 1-10…): kept only if their guide names this game
+    const lg = leagues.get(game.league || 'nba');
+    // college: every school in the league, so "Texas" isn't found inside "Texas Tech" (the teams are cached for a day)
+    const schools = lg.college ? await sports.league(lg.key).teams().then((ts) => ts.map((t) => t.location).filter(Boolean), () => null) : null;
+    found = nba.matchChannels(game, channels, 16, { catName, schools });
+    // plus the slots whose names don't say what's on (League Pass 1-10, NCAAB 50…): kept only if their guide names this game
     found.push(...nba.slotChannels(game, channels, { catName, taken: new Set(found.map((c) => c.id)), max: 24 }));
-    byGame.set(game.id, found);
+    byGame.set(gameKey(game), found);
   }
   const cands = found.map((c) => ({ ...c }));   // (the guide and the ranking change their copies)
   const looked = cands.length, tm = Date.now();
   const streams = rankByQuality(await nba.confirmWithGuide(game, cands, (cid) => providers.epg(cfg, cid, 6), 14));
   const measuring = check ? checkCandidates(game, streams, cfg) : 0;
   for (const s of streams) s.p = providers.providerOf(s.id);
-  if (check && Date.now() - (cardLogged.get(game.id) || 0) > 60000) {
-    remember(cardLogged, game.id, Date.now(), 50);
-    diag.log('nba.card', { game: game.id, state: game.state, listMs: t1 - t0, matchMs: tm - t1, guideMs: Date.now() - tm, looked, kept: streams.length, measured: streams.filter((x) => x.measured).length, cards: streams.filter((x) => x.placeholder).length, measuring });
+  if (check && Date.now() - (cardLogged.get(gameKey(game)) || 0) > 60000) {
+    remember(cardLogged, gameKey(game), Date.now(), 50);
+    diag.log('nba.card', { game: game.id, league: game.league || 'nba', state: game.state, listMs: t1 - t0, matchMs: tm - t1, guideMs: Date.now() - tm, looked, kept: streams.length, measured: streams.filter((x) => x.measured).length, cards: streams.filter((x) => x.placeholder).length, measuring });
   }
   return { streams, measuring };
 }
-const warmed = new Map();   // game id -> when its channels and guide were last fetched ahead of the card
+const warmed = new Map();   // game key -> when its channels and guide were last fetched ahead of the card
+const gameKey = (g) => `${g.league || 'nba'}:${g.id}`;
+/** The league a request names (?league=nfl), the NBA when it names none. */
+function leagueOf(q) {
+  const e = sports.league(q.get('league') || 'nba');
+  if (!e) throw new HttpError(400, 'No such sport.');
+  return e;
+}
+async function sportsToday(e, q) {
+  const from = Number(q.get('from')), to = Number(q.get('to'));
+  if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from || to - from > 8 * 86400000) throw new HttpError(400, 'bad day');
+  let games;
+  try { games = await e.fetchRange(from - 86400000, to + 7 * 86400000); } catch (err) { throw new HttpError(502, err.message); }
+  const day = to - from, inDay = (k) => games.filter((g) => g.start >= from + k * day && g.start < to + k * day);
+  const today = inDay(0);
+  let next = null;
+  if (!today.length) for (let k = 1; k <= 7 && !next; k++) { const g = inDay(k); if (g.length) next = { from: from + k * day, games: g }; }
+  // games on now or starting soon: fetch their channels and guide now, so opening one doesn't wait for them
+  const cfg = config.loadConfig();
+  if (providers.configured(cfg)) {
+    for (const g of today.filter((x) => !x.postponed && x.state !== 'final' && (x.state === 'live' || Math.abs(x.start - Date.now()) < 30 * 60000)).slice(0, 6)) {
+      if (Date.now() - (warmed.get(gameKey(g)) || 0) < 2 * 60000) continue;
+      remember(warmed, gameKey(g), Date.now(), 50);
+      gameStreams(g, cfg, { check: false }).catch(() => {});
+    }
+  }
+  return { games: today, next, hasLive: providers.configured(cfg) };
+}
+async function sportsGame(e, q) {
+  const id = q.get('id'), start = Number(q.get('start'));
+  if (!/^\d+$/.test(id || '') || !Number.isFinite(start)) throw new HttpError(400, 'bad game');
+  let games;
+  try { games = await e.fetchRange(start - 86400000, start + 2 * 86400000); } catch (err) { throw new HttpError(502, err.message); }
+  const game = games.find((g) => g.id === id);
+  if (!game) throw new HttpError(404, 'That game isn\'t on the schedule any more.');
+  const cfg = config.loadConfig();
+  let streams = [], measuring = 0;
+  if (providers.configured(cfg) && game.state !== 'final' && !game.postponed) {
+    try { ({ streams, measuring } = await gameStreams(game, cfg)); } catch { /* provider down: the card still shows the score */ }
+  }
+  return { game, streams: streams.slice(0, 10), measuring, hasLive: providers.configured(cfg), providers: providers.list(cfg).map((p) => ({ idx: p.idx, label: p.label })),
+    ends: game.start + (e.league.key === 'nba' ? nba.GAME_MS : e.league.gameMs) };
+}
 const source = require('./lib/source');
 let selfPort = 0;   // this server's port, for handing ffmpeg a local address
 /** Where ffmpeg / ffprobe read a release from: through this server, which keeps the file's start and end in memory. */
@@ -1017,52 +1064,33 @@ function createServer(port) {
       }));
       return out;
     },
-    // ---- NBA tab ----
-    // Today's games (the page sends its own midnight-to-midnight, so "today" is the user's). With none today, the next day with games.
-    async 'GET /api/nba/today'(req, q) {
-      const from = Number(q.get('from')), to = Number(q.get('to'));
-      if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from || to - from > 2 * 86400000) throw new HttpError(400, 'bad day');
-      let games;
-      try { games = await nba.fetchRange(from - 86400000, to + 7 * 86400000); } catch (e) { throw new HttpError(502, e.message); }
-      const day = to - from, inDay = (k) => games.filter((g) => g.start >= from + k * day && g.start < to + k * day);
-      const today = inDay(0);
-      let next = null;
-      if (!today.length) for (let k = 1; k <= 7 && !next; k++) { const g = inDay(k); if (g.length) next = { from: from + k * day, games: g }; }
-      // games on now or starting soon: fetch their channels and guide now, so opening one doesn't wait for them
-      const cfg = config.loadConfig();
-      if (providers.configured(cfg)) {
-        for (const g of today.filter((x) => !x.postponed && x.state !== 'final' && (x.state === 'live' || Math.abs(x.start - Date.now()) < 30 * 60000)).slice(0, 6)) {
-          if (Date.now() - (warmed.get(g.id) || 0) < 2 * 60000) continue;
-          remember(warmed, g.id, Date.now(), 50);
-          gameStreams(g, cfg, { check: false }).catch(() => {});
-        }
-      }
-      return { games: today, next, hasLive: providers.configured(cfg) };
+    // ---- Sports tabs (NBA, NFL, college football and basketball, NHL, MLB, WNBA: lib/leagues.js) ----
+    // the leagues there are, and the ones on the home bar
+    async 'GET /api/sports/leagues'() { return { leagues: leagues.publicList(), tabs: config.loadConfig().sportsTabs || ['nba'] }; },
+    // A day's games (the page sends its own midnight to midnight, so "today" is the user's), or a football week's (up to 8 days).
+    // With none, the next day that has games.
+    async 'GET /api/sports/today'(req, q) { return sportsToday(leagueOf(q), q); },
+    async 'GET /api/sports/teams'(req, q) { const e = leagueOf(q); try { return await e.teams(); } catch (err) { throw new HttpError(502, err.message); } },
+    async 'GET /api/sports/team'(req, q) {
+      const e = leagueOf(q);
+      try { return await e.teamSeason(q.get('id')); } catch (err) { throw new HttpError(err.status === 400 ? 400 : 502, err.message); }
     },
-    async 'GET /api/nba/teams'() {
-      try { return await nba.teams(); } catch (e) { throw new HttpError(502, e.message); }
+    async 'GET /api/sports/boxscore'(req, q) {
+      const e = leagueOf(q);
+      try { return await e.boxScore(q.get('id')); } catch (err) { throw new HttpError(err.status === 400 ? 400 : 502, err.message); }
     },
+    // One game with fresh score/status and the best channels to watch it on (needs Live TV).
+    async 'GET /api/sports/game'(req, q) { return sportsGame(leagueOf(q), q); },
+    // (the NBA tab's own addresses, as before)
+    async 'GET /api/nba/today'(req, q) { return sportsToday(sports.league('nba'), q); },
+    async 'GET /api/nba/teams'() { try { return await nba.teams(); } catch (e) { throw new HttpError(502, e.message); } },
     async 'GET /api/nba/team'(req, q) {
       try { return await nba.teamSeason(q.get('id')); } catch (e) { throw new HttpError(e.status === 400 ? 400 : 502, e.message); }
     },
     async 'GET /api/nba/boxscore'(req, q) {
       try { return await nba.boxScore(q.get('id')); } catch (e) { throw new HttpError(e.status === 400 ? 400 : 502, e.message); }
     },
-    // One game with fresh score/status and the best channels to watch it on (needs Live TV).
-    async 'GET /api/nba/game'(req, q) {
-      const id = q.get('id'), start = Number(q.get('start'));
-      if (!/^\d+$/.test(id || '') || !Number.isFinite(start)) throw new HttpError(400, 'bad game');
-      let games;
-      try { games = await nba.fetchRange(start - 86400000, start + 2 * 86400000); } catch (e) { throw new HttpError(502, e.message); }
-      const game = games.find((g) => g.id === id);
-      if (!game) throw new HttpError(404, 'That game isn\'t on the schedule any more.');
-      const cfg = config.loadConfig();
-      let streams = [], measuring = 0;
-      if (providers.configured(cfg) && game.state !== 'final' && !game.postponed) {
-        try { ({ streams, measuring } = await gameStreams(game, cfg)); } catch { /* provider down: the card still shows the score */ }
-      }
-      return { game, streams: streams.slice(0, 10), measuring, hasLive: providers.configured(cfg), providers: providers.list(cfg).map((p) => ({ idx: p.idx, label: p.label })), ends: game.start + nba.GAME_MS };
-    },
+    async 'GET /api/nba/game'(req, q) { return sportsGame(sports.league('nba'), q); },
     // ---- Diagnostics ----
     // Events from the player (stalls, skips, re-syncs...). Each stall gets what the server knew at the time attached to it.
     async 'POST /api/diag'(req) {

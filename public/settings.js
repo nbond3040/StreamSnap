@@ -103,7 +103,7 @@ async function settings(sectionId, focusId) {
     function draw() {
       const presets = Object.entries(COLORS).map(([id, c]) => chip(id, c.name, `linear-gradient(135deg, hsl(${c.h} ${Math.max(c.sat, 8)}% 28%) 50%, hsl(${c.ah} 100% 68%) 50%)`));
       box.replaceChildren(h('div', { class: 'set-chips' }, ...presets, chip('custom', 'Custom', 'conic-gradient(hsl(0 90% 62%),hsl(60 90% 55%),hsl(120 80% 50%),hsl(180 85% 50%),hsl(240 90% 66%),hsl(300 85% 62%),hsl(360 90% 62%))')),
-        appearance.color === 'custom' ? custom() : null);
+        ...(appearance.color === 'custom' ? [custom()] : []));   // (a null here was printed as the word "null")
     }
     draw();
     return box;
@@ -175,6 +175,22 @@ async function settings(sectionId, focusId) {
   const restartBtn = () => h('button', { type: 'button', class: 'btn ghost sm', onclick: async () => {
     try { await api('/app/restart', {}); toast('Restarting StreamSnap…'); } catch (e) { toast(e.message); }
   } }, 'Restart now');
+  // the sports on the home bar: a chip per league, on or off (kept in the leagues' own order)
+  function sportsPicker() {
+    const el = h('div', { class: 'sp-picker', role: 'group', 'aria-label': 'Sports on the home bar' });
+    SportsView.leagues().then(({ leagues }) => {
+      const draw = () => el.replaceChildren(...leagues.map((l) => {
+        const on = (cfg.sportsTabs || []).includes(l.key);
+        return h('button', { type: 'button', class: 'sp-chip' + (on ? ' on' : ''), 'aria-pressed': String(on), title: l.name,
+          onclick: async () => {
+            const want = new Set(cfg.sportsTabs || []); on ? want.delete(l.key) : want.add(l.key);
+            if (await save({ sportsTabs: leagues.map((x) => x.key).filter((k) => want.has(k)) })) { SportsView.renderNav(cfg.sportsTabs); draw(); }
+          } }, on ? '✓ ' : '+ ', l.name);
+      }));
+      draw();
+    }, (e) => el.replaceChildren(h('span', { class: 'subtle' }, e.message)));
+    return el;
+  }
   const nProv = () => ['xtreamUrl', 'xtream2Url'].filter((k) => cfg[k]).length;
   const S = [
     // General
@@ -194,6 +210,8 @@ async function settings(sectionId, focusId) {
     { id: 'windowSystem', sec: 'general', adv: true, short: 'window system', label: 'Window system', keys: 'wayland x11 xwayland flicker scaling blurry window',
       hint: () => h('span', {}, 'X11 (the default) is the dependable one. Native Wayland can be sharper with display scaling, but on some laptops with two graphics chips its graphics process fails and everything is drawn on the processor. Applies after a restart. ', restartBtn()),
       when: () => info.desktop && info.desktop.app && info.desktop.wayland, render: () => seg('windowSystem', [['x11', 'X11 (XWayland)'], ['wayland', 'Native Wayland']], { onSet: (v) => save({ windowSystem: v, windowSystemSet: true }) }) },
+    { id: 'sportsTabs', sec: 'general', group: 'Home bar', label: 'Sports', wide: true, hint: 'A tab on the home bar for each: games, scores, teams and where to watch on your Live TV.',
+      keys: 'sports nba nfl football college basketball cfb cbb ncaa hockey nhl baseball mlb wnba tabs home bar navigation', render: sportsPicker },
     { id: 'pureBlack', sec: 'general', group: 'Appearance', label: 'True black background', hint: 'Dark mode only. Saves power on OLED screens.', keys: 'oled amoled black dark',
       when: () => document.documentElement.dataset.mode === 'dark',
       render: () => { const b = toggle('pureBlack', 'True black background'); b.addEventListener('click', () => applyAppearance({ black: !appearance.black })); return b; } },

@@ -228,7 +228,69 @@ http.createServer((req, res) => {
         boxscore: { players: [me, opp].map((t) => ({ team: teamObj(t), statistics: [{ labels, athletes: roster(t), totals: ['240', '42-88', '12-33', '16-20', '9', '35', '44', '26', '8', '5', '13', '19', '', '112'] }] })) } });
     }
   }
-  if ((m2 = /^\/espn\/(\w+)\/(\w+)\/scoreboard$/.exec(u.pathname))) {   // other leagues for the Events view: one NHL game tonight
+  // ---- football for the sports tabs: the NFL and college football (FBS), ESPN-shaped ----
+  if ((m2 = /^\/espn\/football\/(nfl|college-football)\/(scoreboard|teams|standings|summary|teams\/(\d+)\/schedule)$/.exec(u.pathname))) {
+    const college = m2[1] === 'college-football', what = m2[2], day = 86400000;
+    // [id, abbr, location, mascot, colour, conference, division]
+    const T = college ? [[251, 'TEX', 'Texas', 'Longhorns', 'bf5700', 'Southeastern Conference', ''], [2641, 'TTU', 'Texas Tech', 'Red Raiders', 'cc0000', 'Big 12 Conference', ''],
+      [194, 'OSU', 'Ohio State', 'Buckeyes', 'ba0c2f', 'Big Ten Conference', ''], [130, 'MICH', 'Michigan', 'Wolverines', '00274c', 'Big Ten Conference', ''],
+      [333, 'ALA', 'Alabama', 'Crimson Tide', '9e1b32', 'Southeastern Conference', ''], [61, 'UGA', 'Georgia', 'Bulldogs', 'ba0c2f', 'Southeastern Conference', ''],
+      [2640, 'TXSO', 'Texas Southern', 'Tigers', '5c0f8b', '', '']]   // (an FCS school: in the teams list, not in the FBS standings)
+      : [[8, 'DET', 'Detroit', 'Lions', '0076b6', 'National Football Conference', 'NFC North'], [3, 'CHI', 'Chicago', 'Bears', '0b162a', 'National Football Conference', 'NFC North'],
+        [9, 'GB', 'Green Bay', 'Packers', '203731', 'National Football Conference', 'NFC North'], [16, 'MIN', 'Minnesota', 'Vikings', '4f2683', 'National Football Conference', 'NFC North'],
+        [14, 'LAR', 'Los Angeles', 'Rams', '003594', 'National Football Conference', 'NFC West'], [12, 'KC', 'Kansas City', 'Chiefs', 'e31837', 'American Football Conference', 'AFC West']];
+    const tObj = (t) => ({ id: String(t[0]), abbreviation: t[1], location: t[2], name: t[3], displayName: `${t[2]} ${t[3]}`, shortDisplayName: college ? t[2] : t[3], color: t[4], alternateColor: 'ffffff', isActive: true, logos: [] });
+    const byAbbr = (a) => T.find((t) => t[1] === a);
+    if (what === 'teams') return json({ sports: [{ leagues: [{ teams: T.map((t) => ({ team: tObj(t) })) }] }] });
+    if (what === 'standings') {
+      if (college && u.searchParams.get('group') !== '80') return json({ children: [] });
+      const entries = (list) => ({ entries: list.map((t, i) => ({ team: { id: String(t[0]) }, stats: [{ name: 'wins', value: 10 - i }, { name: 'losses', value: 2 + i }, { name: 'ties', value: 0 }, { name: 'streak', displayValue: 'W3' }] })) });
+      const confs = [...new Set(T.map((t) => t[5]).filter(Boolean))];
+      return json({ children: confs.map((c) => {
+        const mine = T.filter((t) => t[5] === c), divs = [...new Set(mine.map((t) => t[6]).filter(Boolean))];
+        return divs.length ? { name: c, children: divs.map((d) => ({ name: d, standings: entries(mine.filter((t) => t[6] === d)) })) } : { name: c, standings: entries(mine) };
+      }) });
+    }
+    // today: one game on now and one tonight; in three days, one more (a football week)
+    const t0 = Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate());
+    const games = college ? [['MICH', 'OSU', -1, 'FOX', 3, 1], ['TEX', 'TTU', 3, 'ESPN', 0, 0], ['UGA', 'ALA', 3 * 24, 'ABC', 5, 2]]
+      : [['CHI', 'DET', -1, 'FOX', 0, 0], ['LAR', 'KC', 3, 'NBC', 0, 0], ['MIN', 'GB', 3 * 24, 'Prime Video', 0, 0]];
+    const event = ([h, a, hrs, tv, rh, ra], i) => {
+      const start = Date.now() + hrs * 3600000, state = hrs < 0 ? 'in' : 'pre';
+      const side = (t, ha, sc, rank) => ({ homeAway: ha, team: tObj(t), score: state === 'in' ? String(sc) : '0', records: [{ summary: '9-2' }], ...(rank ? { curatedRank: { current: rank } } : { curatedRank: { current: 99 } }) });
+      return { id: String((college ? 401700000 : 401600000) + i), date: new Date(start).toISOString(), status: { type: { state, shortDetail: state === 'in' ? '3rd 4:12' : '8:00 PM ET' } },
+        competitions: [{ venue: { fullName: 'Mock Stadium' }, broadcasts: [{ market: 'national', names: [tv] }], ...(college && i === 2 ? { notes: [{ headline: 'SEC Championship' }] } : {}),
+          competitors: [side(byAbbr(h), 'home', 17, rh), side(byAbbr(a), 'away', 14, ra)] }] };
+    };
+    if (what === 'scoreboard') {
+      if (college && u.searchParams.get('groups') !== '80') return json({ events: [] });   // (ESPN: only the Top 25 without it)
+      return json({ events: games.map(event) });
+    }
+    if (what === 'summary') {
+      const ev = games.map(event).find((e) => e.id === u.searchParams.get('event')) || games.map(event)[0];
+      const [home, away] = ev.competitions[0].competitors;
+      const cat = (name, text, labels, rows) => ({ name, text, labels, athletes: rows.map(([n, st]) => ({ athlete: { displayName: n, shortName: n }, stats: st })), totals: [] });
+      const players = (t) => ({ team: t.team, statistics: [
+        cat('passing', `${t.team.displayName} Passing`, ['C/ATT', 'YDS', 'AVG', 'TD', 'INT'], [[`${t.team.name} QB`, ['18/27', '231', '8.6', '2', '0']]]),
+        cat('rushing', `${t.team.displayName} Rushing`, ['CAR', 'YDS', 'AVG', 'TD', 'LONG'], [[`${t.team.name} RB`, ['14', '77', '5.5', '1', '21']]]),
+        cat('receiving', `${t.team.displayName} Receiving`, ['REC', 'YDS', 'AVG', 'TD', 'LONG', 'TGTS'], [[`${t.team.name} WR`, ['6', '98', '16.3', '1', '41', '8']]])] });
+      const ls = (sc) => [{ displayValue: '7' }, { displayValue: '3' }, { displayValue: String(sc - 10) }];
+      return json({ header: { competitions: [{ date: ev.date, status: ev.status, competitors: [{ ...home, linescores: ls(17) }, { ...away, linescores: ls(14) }] }] }, boxscore: { players: [players(away), players(home)] } });
+    }
+    // a team's season: 11 played (every other one won), one to come
+    const me = T.find((t) => String(t[0]) === m2[3]); if (!me) { res.writeHead(404); return res.end(); }
+    if (u.searchParams.get('seasontype') === '3') return json({ events: [] });
+    const events = [];
+    for (let i = 0; i < 12; i++) {
+      const opp = T[(T.indexOf(me) + 1 + i) % T.length] === me ? T[(T.indexOf(me) + 2) % T.length] : T[(T.indexOf(me) + 1 + i) % T.length], done = i < 11, won = i % 2 === 0;
+      const date = new Date(t0 - (11 - i) * 7 * day + 18 * 3600000).toISOString();
+      events.push({ id: String(402000000 + me[0] * 100 + i), date, competitions: [{ date, status: { type: { state: done ? 'post' : 'pre', shortDetail: done ? 'Final' : '1:00 PM ET' } },
+        competitors: [{ id: String(me[0]), homeAway: i % 2 ? 'away' : 'home', team: tObj(me), ...(done ? { score: { value: won ? 27 : 20, displayValue: won ? '27' : '20' }, winner: won } : {}) },
+          { id: String(opp[0]), homeAway: i % 2 ? 'home' : 'away', team: tObj(opp), ...(done ? { score: { value: won ? 17 : 24, displayValue: won ? '17' : '24' }, winner: !won } : {}) }] }] });
+    }
+    return json({ team: { ...tObj(me), recordSummary: '6-5', standingSummary: college ? '2nd in Big Ten' : '2nd in NFC North' }, season: { displayName: '2026' }, events });
+  }
+  if ((m2 = /^\/espn\/(\w+)\/([\w-]+)\/scoreboard$/.exec(u.pathname))) {   // other leagues for the Events view: one NHL game tonight
     if (m2[2] !== 'nhl') return json({ events: [] });
     const start = mockStart(0.5), team = (ha, nm, nick, ab) => ({ homeAway: ha, team: { id: ab, abbreviation: ab, displayName: nm, shortDisplayName: nick } });
     return json({ events: [{ id: '9001', date: new Date(start).toISOString(), status: { type: { state: 'pre', shortDetail: '' } }, competitions: [{ competitors: [team('home', 'Philadelphia Flyers', 'Flyers', 'PHI'), team('away', 'New York Islanders', 'Islanders', 'NYI')] }] }] });

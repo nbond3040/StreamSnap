@@ -847,3 +847,17 @@ body.playing #view, body.playing #top { content-visibility:hidden; }
   .set-nav { flex-direction:row; overflow-x:auto; gap:4px; padding-bottom:4px; scrollbar-width:thin; }
   .set-nav a { flex:none; white-space:nowrap; gap:6px; }
 }
+
+/* ---- sports tabs (one per league; the NBA tab's .nba-* look is shared) ---- */
+.sp-picker { display:flex; flex-wrap:wrap; gap:8px; }
+.sp-chip { border:1px solid var(--line); background:var(--s2); color:var(--fg2); border-radius:999px; padding:7px 14px; font:inherit; font-size:14px; cursor:pointer; }
+.sp-chip:hover, .sp-chip:focus-visible { border-color:var(--accent2); color:var(--fg); }
+.sp-chip.on { background:color-mix(in srgb, var(--accent) 26%, var(--s2)); border-color:var(--accent2); color:var(--fg); }
+.sp-filter { margin:0 0 16px; }
+.sp-day + .sp-day { margin-top:6px; } .sp-day .nba-h3 { margin-top:10px; }
+.nba-under .nba-note { color:var(--dim); font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.nba-confs.college { grid-template-columns:repeat(auto-fill, minmax(min(100%, 340px), 1fr)); }
+.nba-div.wide { display:grid; grid-template-columns:repeat(auto-fill, minmax(min(100%, 190px), 1fr)); gap:6px; }
+.nba-div.wide .nba-team { flex-direction:row; justify-content:flex-start; text-align:left; gap:10px; padding:8px 10px; }
+.nba-div.wide .nba-tlogo, .nba-div.wide .nba-team .nba-abbr { width:34px; height:34px; flex:none; }
+.srch-teams { display:flex; flex-direction:column; }

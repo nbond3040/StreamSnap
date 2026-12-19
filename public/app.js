@@ -306,22 +306,26 @@ async function searchView(q) {
           h('span', {}, h('b', {}, c.name.replace(/^\s*[A-Za-z0-9+]{1,5}\s*\|\s*/, '')), h('small', {}, `Channel ${c.num}`)),
           liveIndex.favorites.has(c.id) && h('i', { class: 'srch-fav' }, '★')))));
     }, () => {}),
-    api('/nba/teams').then(async (teams) => {
-      const hits = matchTeams(teams, q);
+    // the teams of every sport on the home bar, a row per league
+    SportsView.leagues().then(({ leagues, tabs }) => Promise.allSettled(tabs.map((key) => leagues.find((l) => l.key === key)).filter(Boolean).map(async (l) => {
+      const hits = matchTeams(await SportsView.teams(l), q).slice(0, 12);
       if (!hits.length) return;
       found += hits.length;
-      const d0 = new Date(); d0.setHours(0, 0, 0, 0); const d1 = new Date(d0); d1.setDate(d0.getDate() + 1);
-      const today = await api(`/nba/today?from=${+d0}&to=${+d1}`).then((r) => r.games, () => []);
-      teamsBox.replaceChildren(h('h2', { class: 'sec' }, 'NBA'), h('div', { class: 'srch-teamrow' }, hits.map((t) => {
+      const d0 = new Date(); d0.setHours(0, 0, 0, 0); const d1 = new Date(d0); d1.setDate(d0.getDate() + (l.weekly ? 7 : 1));
+      const today = await api(`/sports/today?league=${l.key}&from=${+d0}&to=${+d1}`).then((r) => r.games, () => []);
+      const box = h('div', { class: 'srch-league', style: `order:${tabs.indexOf(l.key)}` });
+      teamsBox.append(box);
+      box.replaceChildren(h('h2', { class: 'sec' }, l.name), h('div', { class: 'srch-teamrow' }, hits.map((t) => {
         const g = today.find((x) => x.home.id === t.id || x.away.id === t.id);
         const vs = g && (g.home.id === t.id ? `vs ${g.away.nick || g.away.abbr}` : `@ ${g.home.nick || g.home.abbr}`);
-        const when = g && (g.state === 'live' ? `Live now ${vs}` : g.state === 'final' ? `Final ${vs}` : `${new Date(g.start).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} ${vs}`);
+        const day = g && l.weekly && new Date(g.start).toDateString() !== new Date().toDateString() ? new Date(g.start).toLocaleDateString([], { weekday: 'short' }) + ' ' : '';
+        const when = g && (g.state === 'live' ? `Live now ${vs}` : g.state === 'final' ? `Final ${vs}` : `${day}${new Date(g.start).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} ${vs}`);
         return h('div', { class: 'srch-team', style: `--c:${t.color || '#555'}` },
-          h('a', { href: `#/nba/team/${t.id}`, class: 'srch-team-main' }, t.logo ? h('img', { src: t.logo, alt: '' }) : h('span', { class: 'nba-abbr' }, t.abbr),
+          h('a', { href: `#/sports/${l.key}/team/${t.id}`, class: 'srch-team-main' }, t.logo ? h('img', { src: t.logo, alt: '' }) : h('span', { class: 'nba-abbr' }, t.abbr),
             h('span', {}, h('b', {}, t.name), h('small', {}, t.wins != null ? `${t.wins}-${t.losses}` : 'Team page'))),
-          g && h('button', { class: 'btn sm' + (g.state === 'live' ? '' : ' ghost'), onclick: () => (g.state === 'final' ? NBAView.openBox(g) : NBAView.openGame(g)) }, g.state === 'final' ? `${when} · Box score` : `${when} · Where to watch`));
+          g && h('button', { class: 'btn sm' + (g.state === 'live' ? '' : ' ghost'), onclick: () => (g.state === 'final' ? SportsView.openBox(g) : SportsView.openGame(g)) }, g.state === 'final' ? `${when} · Box score` : `${when} · Where to watch`));
       })));
-    }, () => {}),
+    })), () => {}),
   ];
   await Promise.allSettled(jobs);
   done();
@@ -813,14 +817,15 @@ const goBack = () => (nav.stack.length > 1 ? history.back() : (location.hash = '
 
 async function route() {
   const hash = location.hash || '#/';
-  const [, page, a, b] = hash.split('/');
+  const [, page, a, b, c] = hash.split('/');
   const here = nav.stack[nav.stack.length - 1];
   if (here !== undefined) nav.scroll.set(here, window.scrollY); // where the page we're leaving was scrolled to
   let restore = 0;
   if (here === hash) restore = window.scrollY;                                   // re-render of the same page (e.g. player closed)
   else if (nav.stack[nav.stack.length - 2] === hash) { nav.stack.pop(); restore = nav.scroll.get(hash) || 0; } // going back
   else nav.stack.push(hash);
-  document.querySelectorAll('#top [data-nav]').forEach((n) => n.classList.toggle('on', n.dataset.nav === (page || 'home')));
+  const navKey = page === 'sports' ? `sports-${a || 'nba'}` : page === 'nba' ? 'sports-nba' : page || 'home';
+  document.querySelectorAll('#top [data-nav]').forEach((n) => n.classList.toggle('on', n.dataset.nav === navKey));
   document.body.dataset.page = page || 'home';
   if (page !== 'detail') clearBackdrop();   // lets a page change the layout (the NBA tab uses the whole width of a big screen)
   try {
@@ -832,8 +837,9 @@ async function route() {
     else if (page === 'detail') await detail(a, b);
     else if (page === 'settings') await settings(a, b && decodeURIComponent(b));
     else if (page === 'downloads') await offlineView();
-    else if (page === 'nba') await NBAView.view(a, b);
-    else if (page === 'calendar') location.replace('#/nba');   // the calendar became the NBA tab
+    else if (page === 'sports') await SportsView.view(a, b, c);
+    else if (page === 'nba') await SportsView.view('nba', a, b);   // (the NBA tab's old addresses)
+    else if (page === 'calendar') location.replace('#/sports/nba');   // the calendar became the NBA tab
     else if (page === 'person') await personView(decodeURIComponent(a), b);
   } catch (e) { view.replaceChildren(showErr(e)); }
   window.scrollTo(0, restore);
@@ -924,6 +930,7 @@ Promise.allSettled([api('/info'), api('/library'), api('/config')]).then(([info,
   if (info.status === 'fulfilled') APPINFO = info.value;
   if (lib.status === 'fulfilled') lib.value.library.forEach((m) => libraryIds.add(m.id));
   if (cfg.status === 'fulfilled') applyAppearance({ color: cfg.value.themeColor, mode: cfg.value.themeMode, black: cfg.value.pureBlack, hue: cfg.value.themeCustomHue, tint: cfg.value.themeCustomTint });
+  SportsView.renderNav(cfg.status === 'fulfilled' ? cfg.value.sportsTabs : ['nba']);
 }).finally(() => { route(); offerRecovery(); });
 
 /**

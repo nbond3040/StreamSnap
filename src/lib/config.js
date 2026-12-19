@@ -41,6 +41,7 @@ const DEFAULTS = {
   resolutions: ['2160p', '1080p', '720p', '480p'],
   subtitles: true,
   calendarNba: true,           // show NBA games on the calendar
+  sportsTabs: ['nba'],         // the sports on the home bar, in lib/leagues.js's keys (Settings > General)
   animeAudio: 'sub',           // anime: sub (Japanese audio + subtitles) | dub (dubbed audio)
   diagnostics: true,           // keep a diagnostics log (stalls, provider speed, background work) to send when something misbehaves
   autoplayNext: true,          // start the next episode automatically when one ends
@@ -95,6 +96,8 @@ function saveConfig(patch) {
     if (Array.isArray(DEFAULTS[key]) && !Array.isArray(v)) continue;
     next[key] = typeof v === 'string' ? v.trim() : v;
   }
+  // (only leagues there are, each once, in the order the viewer put them)
+  if (Array.isArray(next.sportsTabs)) { const known = require('./leagues'); next.sportsTabs = next.sportsTabs.map(String).filter((k, i, a) => known.get(k) && a.indexOf(k) === i).slice(0, 8); }
   writeJson(configFile, next);
   return next;
 }

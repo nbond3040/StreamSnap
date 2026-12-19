@@ -1,31 +1,42 @@
 'use strict';
-/* The NBA tab: today's games as matchup cards (click one for the best channel to watch it on, with the others in a collapsed list),
-   all 30 teams below; a team's page has its record and every game this season, and a played game opens its box score.
-   Grew out of the calendar: the game card and the schedule/score plumbing are the same.
+/* A sports tab, one per league on the home bar (NBA, NFL, college football and basketball, NHL, MLB, WNBA; Settings > General).
+   Today's games as matchup cards (a football league shows the week), click one for the best channel to watch it on, with the others
+   in a collapsed list; the teams below, laid out by conference and division. A team's page has its record and every game this
+   season, and a played game opens its box score. College leagues show the Top 25 first, with each ranked team's number.
+   Grew out of the NBA tab: the game card and the schedule/score plumbing are the same for every league.
    Uses h()/api()/toast()/setIcon() from app.js and Live.watchChannel at call time. */
-const NBAView = (() => {
+const SportsView = (() => {
   const view = () => document.querySelector('#view');
-  const pad = (n) => String(n).padStart(2, '0');
-  const dayKey = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   const timeOf = (ms) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 
   let refreshTimer = null, pageTimer = null, token = 0;
   const startOfDay = (d = new Date()) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
   const dayName = (ms) => new Date(ms).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
 
-  // ---------- teams (colours and logos for the matchup cards, the grid of 30) ----------
-  let teamsP = null;
-  const teams = () => (teamsP = teamsP || api('/nba/teams').catch((e) => { teamsP = null; throw e; }));
+  // ---------- leagues ----------
+  let leaguesP = null;
+  const leagueList = () => (leaguesP = leaguesP || api('/sports/leagues').catch((e) => { leaguesP = null; throw e; }));
+  const FALLBACK = { key: 'nba', name: 'NBA', label: 'NBA', sport: 'basketball' };
+  let L = FALLBACK;   // the league on screen
+  const leagueInfo = async (key) => ((await leagueList().catch(() => ({ leagues: [] }))).leagues.find((l) => l.key === key)) || (key === 'nba' ? FALLBACK : null);
+  const q = (l = L) => `league=${encodeURIComponent(l.key)}`;
+  const home = (l = L) => `#/sports/${l.key}`;
+  const START = { basketball: 'tip-off', football: 'kickoff', hockey: 'puck drop', baseball: 'first pitch' };
+
+  // ---------- teams (colours and logos for the matchup cards, the grid) ----------
+  const teamsP = new Map();
+  const teams = (l = L) => { if (!teamsP.has(l.key)) teamsP.set(l.key, api(`/sports/teams?${q(l)}`).catch((e) => { teamsP.delete(l.key); throw e; })); return teamsP.get(l.key); };
   const logoImg = (t, cls = '') => (t && t.logo ? h('img', { class: cls, src: t.logo, alt: '', loading: 'lazy', draggable: 'false' }) : h('span', { class: cls + ' nba-abbr' }, (t && t.abbr) || '?'));
+  const ranked = (t) => (t.rank ? `#${t.rank} ` : '');
+  const record = (t) => (t.wins == null ? '' : `${t.wins}-${t.losses}${t.ties ? `-${t.ties}` : ''}${t.otl ? `-${t.otl}` : ''}`);
 
   // ---------- today ----------
   /** A matchup card: away team on the left, home on the right, each on its own colour, split by a slanted edge. */
   function matchup(g, byId) {
-    const side = (t) => ({ ...t, ...(byId.get(t.id) || {}), score: t.score, winner: t.winner, logo: t.logo || (byId.get(t.id) || {}).logo });
+    const side = (t) => ({ ...(byId.get(t.id) || {}), ...t, color: t.color || (byId.get(t.id) || {}).color, logo: t.logo || (byId.get(t.id) || {}).logo, short: (byId.get(t.id) || {}).short || t.nick });
     const away = side(g.away), home = side(g.home);
-    // the score is on the card itself; underneath: tip-off time, the game clock, or Final
+    // the score is on the card itself; underneath: the start time, the game clock, or Final
     const below = g.postponed ? 'Postponed' : g.state === 'scheduled' ? timeOf(g.start) : g.state === 'live' ? (g.detail || 'Live') : 'Final';
-    // started or finished: the score sits under each team's logo, the leader (or winner) in full white
     const played = g.state !== 'scheduled' && !g.postponed;
     const lead = (t, o) => (g.state === 'final' ? t.winner : (t.score ?? 0) > (o.score ?? 0));
     const half = (t, o, cls) => h('div', { class: 'nba-half ' + cls }, h('div', { class: 'nba-side' }, logoImg(t, 'nba-logo'),
@@ -37,25 +48,38 @@ const NBAView = (() => {
         g.state === 'final' && h('span', { class: 'nba-livetag final' }, 'FINAL'),
         g.state === 'live' && h('span', { class: 'nba-livetag' }, h('i', { class: 'livedot' }), 'LIVE')),
       h('div', { class: 'nba-under' },
-        h('b', {}, `${away.short || away.nick || away.abbr} @ ${home.short || home.nick || home.abbr}`),
+        h('b', {}, `${ranked(away)}${away.short || away.abbr} @ ${ranked(home)}${home.short || home.abbr}`),
+        g.note && h('small', { class: 'nba-note' }, g.note),
         h('span', { class: 'st-' + g.state }, below)));
   }
 
-  /** The 30 teams as the league is laid out: East and West side by side, each with its three divisions of five, each division in
-   *  order of record (when the standings could be read; alphabetical otherwise). */
-  const CONFS = [['East', 'Eastern Conference', ['Atlantic', 'Central', 'Southeast']], ['West', 'Western Conference', ['Northwest', 'Pacific', 'Southwest']]];
+  /** The teams as the league is laid out. The NBA: East and West side by side, three divisions of five each. Other leagues: their
+   *  conferences (and divisions, where the standings have them). College: a conference a box. In order of record where it's known. */
+  const NBA_CONFS = [['East', 'Eastern Conference', ['Atlantic', 'Central', 'Southeast']], ['West', 'Western Conference', ['Northwest', 'Pacific', 'Southwest']]];
   function teamGrid(ts) {
     const hasRec = ts.some((t) => t.wins != null);
-    const pct = (t) => (t.wins + t.losses ? t.wins / (t.wins + t.losses) : 0);
+    const pct = (t) => (t.wins + t.losses ? (t.wins + (t.ties || 0) / 2) / (t.wins + t.losses + (t.ties || 0) + (t.otl || 0)) : 0);
     const order = (a, b) => (hasRec ? pct(b) - pct(a) || b.wins - a.wins : 0) || a.name.localeCompare(b.name);
-    const tile = (t) => h('a', { class: 'nba-team', href: `#/nba/team/${t.id}`, title: t.name, style: `--c:${t.color || '#555'}` },
+    const tile = (t) => h('a', { class: 'nba-team', href: `${home()}/team/${t.id}`, title: t.name, style: `--c:${t.color || '#555'}` },
       logoImg(t, 'nba-tlogo'),
-      h('span', { class: 'nba-tname' }, h('b', {}, t.short || t.name), t.wins != null && h('small', {}, `${t.wins}-${t.losses}`, t.streak && h('i', { class: /^W/.test(t.streak) ? 'w' : 'l' }, ' ' + t.streak))));
-    const grouped = ts.every((t) => t.conf && t.div);
-    if (!grouped) return h('div', { class: 'nba-teamgrid' }, ts.map(tile));   // a team ESPN renamed or added: just the grid
-    return h('div', { class: 'nba-confs' }, CONFS.map(([conf, title, divs]) => h('div', { class: 'nba-conf' },
-      h('h3', {}, title),
-      h('div', { class: 'nba-divs' }, divs.map((d) => h('div', { class: 'nba-div' }, h('h4', {}, d), ts.filter((t) => t.div === d).sort(order).map(tile)))))));
+      h('span', { class: 'nba-tname' }, h('b', {}, t.short || t.name), t.wins != null && h('small', {}, record(t), t.streak && h('i', { class: /^W/.test(t.streak) ? 'w' : 'l' }, ' ' + t.streak))));
+    if (L.key === 'nba') {
+      if (!ts.every((t) => t.conf && t.div)) return h('div', { class: 'nba-teamgrid' }, ts.map(tile));   // a team ESPN renamed or added: just the grid
+      return h('div', { class: 'nba-confs' }, NBA_CONFS.map(([conf, title, divs]) => h('div', { class: 'nba-conf' },
+        h('h3', {}, title),
+        h('div', { class: 'nba-divs' }, divs.map((d) => h('div', { class: 'nba-div' }, h('h4', {}, d), ts.filter((t) => t.div === d).sort(order).map(tile)))))));
+    }
+    if (!ts.some((t) => t.conf)) return h('div', { class: 'nba-teamgrid' }, [...ts].sort(order).map(tile));
+    const confs = [...new Set(ts.map((t) => t.conf || 'Other'))];
+    if (L.college) confs.sort((a, b) => (a === 'Other') - (b === 'Other') || a.localeCompare(b));
+    return h('div', { class: 'nba-confs' + (L.college ? ' college' : '') }, confs.map((conf) => {
+      const mine = ts.filter((t) => (t.conf || 'Other') === conf);
+      const divs = [...new Set(mine.map((t) => t.div).filter(Boolean))];
+      return h('div', { class: 'nba-conf' }, h('h3', {}, conf),
+        divs.length > 1
+          ? h('div', { class: 'nba-divs', style: `grid-template-columns:repeat(${Math.min(4, divs.length)}, minmax(0, 1fr))` }, divs.map((d) => h('div', { class: 'nba-div' }, h('h4', {}, d.replace(conf, '').trim() || d), mine.filter((t) => t.div === d).sort(order).map(tile))))
+          : h('div', { class: 'nba-div wide' }, mine.sort(order).map(tile)));
+    }));
   }
 
   /** Spread `n` cards over as few rows as fit, evenly: 5 games in one row of 5; 15 on a busy night in 3 rows of 5 (never 6 + 6 + 3).
@@ -74,34 +98,49 @@ const NBAView = (() => {
     return grid;
   }
 
-  async function home() {
+  // college: a full day is a hundred games or more; the ones with a ranked team (or a note: a bowl, a tournament) first
+  let showAll = false;
+  const notable = (g) => !!(g.home.rank || g.away.rank || g.note);
+
+  async function leagueHome() {
     const my = ++token, root = view();
     clearInterval(pageTimer);
-    const d0 = startOfDay(), d1 = new Date(d0); d1.setDate(d0.getDate() + 1);
+    const d0 = startOfDay(), d1 = new Date(d0); d1.setDate(d0.getDate() + (L.weekly ? 7 : 1));
     // card-shaped placeholders while the schedule and the teams load
     const todayBox = h('section', { class: 'nba-today' }, h('div', { class: 'nba-grid nba-skel' }, [0, 1, 2, 3].map(() => h('div', { class: 'skel nba-skel-card' }))));
     const teamsBox = h('section', { class: 'nba-teams' }, h('div', { class: 'nba-confs' }, [0, 1].map(() => h('div', { class: 'skel nba-skel-conf' }))));
-    root.replaceChildren(h('div', { class: 'nba-head' }, h('h2', {}, 'Today'), h('span', { class: 'subtle' }, dayName(d0))), todayBox,
-      h('h2', { class: 'nba-h2' }, 'Teams'), teamsBox);
+    const head = h('div', { class: 'nba-head' }, h('h2', {}, L.weekly ? 'This week' : 'Today'), h('span', { class: 'subtle' }, L.weekly ? `${L.name} · from ${dayName(d0)}` : `${L.name} · ${dayName(d0)}`));
+    root.replaceChildren(head, todayBox, h('h2', { class: 'nba-h2' }, 'Teams'), teamsBox);
 
     let byId = new Map();
     const paintToday = async () => {
       let r;
-      try { r = await api(`/nba/today?from=${+d0}&to=${+d1}`); } catch (e) { if (my === token) todayBox.replaceChildren(h('div', { class: 'notice warn' }, 'Couldn’t load today’s games: ' + e.message)); return; }
+      try { r = await api(`/sports/today?${q()}&from=${+d0}&to=${+d1}`); } catch (e) { if (my === token) todayBox.replaceChildren(h('div', { class: 'notice warn' }, 'Couldn’t load the games: ' + e.message)); return; }
       if (my !== token) return;
-      const list = r.games.length ? r.games : (r.next ? r.next.games : []);
-      todayBox.replaceChildren(...[
-        !r.games.length && h('p', { class: 'subtle' }, r.next ? `No games today. Next games: ${dayName(r.next.from)}.` : 'No games today or in the next week.'),
-        list.length > 0 && balanced(h('div', { class: 'nba-grid' }, list.map((g) => matchup(g, byId))), list.length)].filter(Boolean));
+      const all = r.games.length ? r.games : (r.next ? r.next.games : []);
+      const none = !r.games.length && h('p', { class: 'subtle' }, r.next ? `No games ${L.weekly ? 'this week' : 'today'}. Next games: ${dayName(r.next.from)}.` : `No games ${L.weekly ? 'this week or the next' : 'today or in the next week'}.`);
+      // college, a busy day: the notable games, and a switch for the rest
+      const many = L.college && all.length > 12 && all.some(notable);
+      const list = many && !showAll ? all.filter(notable) : all;
+      const filter = many && h('div', { class: 'seg2 sp-filter', role: 'group' },
+        h('button', { type: 'button', class: showAll ? '' : 'on', 'aria-pressed': String(!showAll), onclick: () => { showAll = false; paintToday(); } }, `Top 25 & featured (${all.filter(notable).length})`),
+        h('button', { type: 'button', class: showAll ? 'on' : '', 'aria-pressed': String(showAll), onclick: () => { showAll = true; paintToday(); } }, `All games (${all.length})`));
+      // a week (football): a row of cards per day
+      const byDay = new Map();
+      for (const g of list) { const k = startOfDay(new Date(g.start)).getTime(); if (!byDay.has(k)) byDay.set(k, []); byDay.get(k).push(g); }
+      const grids = L.weekly && byDay.size > 1
+        ? [...byDay].map(([k, gs]) => h('div', { class: 'sp-day' }, h('h3', { class: 'nba-h3' }, dayName(k)), balanced(h('div', { class: 'nba-grid' }, gs.map((g) => matchup(g, byId))), gs.length)))
+        : [list.length > 0 && balanced(h('div', { class: 'nba-grid' }, list.map((g) => matchup(g, byId))), list.length)];
+      todayBox.replaceChildren(...[none, filter, ...grids].filter(Boolean));
       // live games: keep the scores moving while the page is open
       clearInterval(pageTimer);
-      if (list.some((g) => g.state === 'live')) pageTimer = setInterval(() => { if (my === token && document.body.contains(todayBox)) paintToday(); else clearInterval(pageTimer); }, 30000);
+      if (all.some((g) => g.state === 'live')) pageTimer = setInterval(() => { if (my === token && document.body.contains(todayBox)) paintToday(); else clearInterval(pageTimer); }, 30000);
     };
     try {
       const ts = await teams();
       if (my !== token) return;
       byId = new Map(ts.map((t) => [t.id, t]));
-      teamsBox.replaceChildren(teamGrid(ts));
+      teamsBox.replaceChildren(ts.length ? teamGrid(ts) : h('p', { class: 'subtle' }, 'No teams listed.'));
     } catch (e) { teamsBox.replaceChildren(h('div', { class: 'notice warn' }, 'Couldn’t load the teams: ' + e.message)); }
     await paintToday();
   }
@@ -110,24 +149,26 @@ const NBAView = (() => {
   async function teamPage(id) {
     const my = ++token, root = view();
     clearInterval(pageTimer);
+    const back = h('a', { class: 'btn ghost sm', href: home() }, `‹ ${L.label}`);
     root.replaceChildren(h('div', { class: 'skel nba-skel-banner' }), h('div', { class: 'nba-list' }, [0, 1, 2, 3, 4, 5].map(() => h('div', { class: 'skel nba-skel-row' }))));
     let r;
-    try { r = await api(`/nba/team?id=${encodeURIComponent(id)}`); } catch (e) { if (my === token) root.replaceChildren(h('a', { class: 'btn ghost sm', href: '#/nba' }, '‹ NBA'), h('div', { class: 'notice warn', style: 'margin-top:14px' }, e.message)); return; }
+    try { r = await api(`/sports/team?${q()}&id=${encodeURIComponent(id)}`); } catch (e) { if (my === token) root.replaceChildren(back, h('div', { class: 'notice warn', style: 'margin-top:14px' }, e.message)); return; }
     if (my !== token) return;
     const t = r.team;
     const played = r.games.filter((g) => g.state !== 'scheduled'), upcoming = r.games.filter((g) => g.state === 'scheduled');
     const row = (g) => {
-      const home = g.home.id === String(t.id), us = home ? g.home : g.away, them = home ? g.away : g.home;
+      const isHome = g.home.id === String(t.id), us = isHome ? g.home : g.away, them = isHome ? g.away : g.home;
+      const tie = g.state === 'final' && !us.winner && !them.winner && us.score != null && us.score === them.score;
       const result = g.postponed ? h('span', { class: 'subtle' }, 'Postponed')
         : g.state === 'scheduled' ? h('span', { class: 'subtle' }, timeOf(g.start))
-          : h('span', { class: 'nba-res ' + (g.state === 'live' ? 'st-live' : us.winner ? 'w' : 'l') }, h('b', {}, g.state === 'live' ? 'LIVE' : us.winner ? 'W' : 'L'), ` ${us.score ?? ''}–${them.score ?? ''}`);
+          : h('span', { class: 'nba-res ' + (g.state === 'live' ? 'st-live' : us.winner ? 'w' : tie ? '' : 'l') }, h('b', {}, g.state === 'live' ? 'LIVE' : us.winner ? 'W' : tie ? 'T' : 'L'), ` ${us.score ?? ''}–${them.score ?? ''}`);
       return h('button', { class: 'nba-row', onclick: () => (g.state === 'scheduled' ? openGame(g) : openBox(g)), title: g.state === 'scheduled' ? 'Where to watch' : 'Box score' },
         h('span', { class: 'nba-date' }, new Date(g.start).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })),
-        h('span', { class: 'nba-opp' }, h('small', {}, home ? 'vs' : '@'), logoImg(them, 'nba-mini'), h('span', {}, them.name)),
+        h('span', { class: 'nba-opp' }, h('small', {}, isHome ? 'vs' : g.neutral ? 'vs' : '@'), logoImg(them, 'nba-mini'), h('span', {}, ranked(them) + them.name, g.note && h('small', { class: 'subtle' }, ` · ${g.note}`))),
         result);
     };
     root.replaceChildren(...[
-      h('a', { class: 'btn ghost sm', href: '#/nba' }, '‹ NBA'),
+      back,
       h('div', { class: 'nba-banner', style: `--c:${t.color || '#334'}` }, logoImg(t, 'nba-blogo'),
         h('div', {}, h('h1', {}, t.name), h('div', { class: 'nba-record' }, t.record ? h('b', {}, t.record) : null, t.standing && h('span', {}, t.standing)), t.season && h('small', { class: 'subtle' }, `${t.season} season`))),
       upcoming.length > 0 && h('h3', { class: 'nba-h3' }, 'Coming up'), upcoming.length > 0 && h('div', { class: 'nba-list' }, upcoming.slice(0, 5).map(row)),
@@ -137,8 +178,12 @@ const NBAView = (() => {
   }
 
   // ---------- box score ----------
+  const KEEP = ['MIN', 'PTS', 'REB', 'AST', 'FG', '3PT', 'FT', 'STL', 'BLK', 'TO', 'PF', '+/-', 'OREB', 'DREB'];   // basketball: most useful first
+  const fallbackPeriods = (kind, n) => Array.from({ length: n }, (_, i) => (kind === 'innings' ? String(i + 1) : kind === 'halves' ? (i < 2 ? `${i + 1}H` : 'OT')
+    : kind === 'periods' ? (i < 3 ? `P${i + 1}` : 'OT') : i < 4 ? `Q${i + 1}` : i === 4 ? 'OT' : `${i - 3}OT`));
   async function openBox(g) {
     closeModal();
+    const l = (g.league && (await leagueInfo(g.league))) || L;
     const body = h('div', { class: 'bx-body' }, h('div', { class: 'subtle' }, 'Loading box score…'));
     const card = h('div', { class: 'gm-card bx-card', role: 'dialog', 'aria-label': 'Box score' }, h('button', { class: 'gm-close pbtn', 'aria-label': 'Close', onclick: closeModal }, '✕'), body);
     modal = h('div', { class: 'gm-back', onclick: (e) => { if (e.target === modal) closeModal(); } }, card);
@@ -146,31 +191,36 @@ const NBAView = (() => {
     document.addEventListener('keydown', onKey, true);
     const paint = async () => {
       let b;
-      try { b = await api(`/nba/boxscore?id=${g.id}`); } catch (e) { body.replaceChildren(h('div', { class: 'notice warn' }, 'Couldn’t load the box score: ' + e.message)); return; }
+      try { b = await api(`/sports/boxscore?${q(l)}&id=${g.id}`); } catch (e) { body.replaceChildren(h('div', { class: 'notice warn' }, 'Couldn’t load the box score: ' + e.message)); return; }
       if (!modal) return;
       const [A, H] = b.teams;
       if (!A || !H) { body.replaceChildren(h('div', { class: 'subtle' }, 'No box score for this game yet.')); return; }
-      const quarters = Math.max(A.lines.length, H.lines.length);
-      const qName = (i) => (i < 4 ? `Q${i + 1}` : i === 4 ? 'OT' : `${i - 3}OT`);
-      const lineRow = (t) => h('tr', { class: t.winner ? 'win' : '' }, h('th', {}, logoImg(t, 'nba-mini'), t.abbr), ...Array.from({ length: quarters }, (_, i) => h('td', {}, t.lines[i] ?? '')), h('td', { class: 'tot' }, String(t.score ?? '')));
-      const KEEP = ['MIN', 'PTS', 'REB', 'AST', 'FG', '3PT', 'FT', 'STL', 'BLK', 'TO', 'PF', '+/-', 'OREB', 'DREB'];   // most useful first
-      const players = (t) => {
-        if (!t.athletes.length) return h('p', { class: 'subtle' }, 'No player stats yet.');
-        const idx = KEEP.map((k) => t.labels.indexOf(k)).filter((i) => i >= 0);
-        const cols = idx.length ? idx : t.labels.map((_, i) => i);
-        const head = h('tr', {}, h('th', { class: 'pl' }, 'Player'), ...cols.map((i) => h('th', { class: t.labels[i] === 'PTS' ? 'pts' : '' }, t.labels[i])));
-        const prow = (a) => h('tr', { class: a.dnp ? 'dnp' : '' }, h('td', { class: 'pl' }, h('b', {}, a.short || a.name), a.pos && h('small', {}, ' ' + a.pos)),
-          ...(a.dnp ? [h('td', { colspan: cols.length, class: 'subtle' }, (a.reason || 'Did not play').replace(/^DNP-?/i, 'DNP · '))] : cols.map((i) => h('td', { class: t.labels[i] === 'PTS' ? 'pts' : '' }, a.stats[i] ?? ''))));
-        const starters = t.athletes.filter((a) => a.starter), bench = t.athletes.filter((a) => !a.starter);
+      const n = Math.max(A.lines.length, H.lines.length);
+      const names = b.periods && b.periods.length === n ? b.periods : fallbackPeriods(l.periods, n);
+      const lineRow = (t) => h('tr', { class: t.winner ? 'win' : '' }, h('th', {}, logoImg(t, 'nba-mini'), t.abbr), ...Array.from({ length: n }, (_, i) => h('td', {}, t.lines[i] ?? '')), h('td', { class: 'tot' }, String(t.score ?? '')));
+      const table = (grp, t) => {
+        const basketball = grp.labels.includes('PTS') && grp.labels.includes('REB');
+        const idx = basketball ? KEEP.map((k) => grp.labels.indexOf(k)).filter((i) => i >= 0) : [];
+        const cols = idx.length ? idx : grp.labels.map((_, i) => i);
+        const key = (i) => (['PTS', 'YDS', 'G', 'H', 'R'].includes(grp.labels[i]) ? 'pts' : '');
+        const head = h('tr', {}, h('th', { class: 'pl' }, grp.name && !basketball ? grp.name.replace(t.name, '').trim() || grp.name : 'Player'), ...cols.map((i) => h('th', { class: key(i) }, grp.labels[i])));
+        const prow = (a) => h('tr', { class: a.dnp && basketball ? 'dnp' : '' }, h('td', { class: 'pl' }, h('b', {}, a.short || a.name), a.pos && h('small', {}, ' ' + a.pos)),
+          ...(a.dnp && basketball ? [h('td', { colspan: cols.length, class: 'subtle' }, (a.reason || 'Did not play').replace(/^DNP-?/i, 'DNP · '))] : cols.map((i) => h('td', { class: key(i) }, a.stats[i] ?? ''))));
+        const starters = grp.athletes.filter((a) => a.starter), bench = grp.athletes.filter((a) => !a.starter);
         const sect = (label) => h('tr', { class: 'sect' }, h('td', { colspan: cols.length + 1 }, label));
+        const rows = starters.length ? [sect('Starters'), ...starters.map(prow), bench.length > 0 && sect('Bench'), ...bench.map(prow)] : grp.athletes.filter((a) => basketball || !a.dnp).map(prow);
         return h('div', { class: 'bx-scroll' }, h('table', { class: 'bx-table' }, h('thead', {}, head),
-          h('tbody', {}, starters.length > 0 && sect('Starters'), starters.map(prow), bench.length > 0 && sect('Bench'), bench.map(prow),
-            t.totals.length > 0 && h('tr', { class: 'totals' }, h('td', { class: 'pl' }, 'Team'), ...cols.map((i) => h('td', { class: t.labels[i] === 'PTS' ? 'pts' : '' }, t.totals[i] ?? ''))))));
+          h('tbody', {}, ...rows.filter(Boolean), grp.totals.length > 0 && h('tr', { class: 'totals' }, h('td', { class: 'pl' }, 'Team'), ...cols.map((i) => h('td', { class: key(i) }, grp.totals[i] ?? ''))))));
+      };
+      const players = (t) => {
+        const groups = (t.groups && t.groups.length ? t.groups : [{ name: '', labels: t.labels, athletes: t.athletes, totals: t.totals }]).filter((x) => x.athletes.length);
+        if (!groups.length) return h('p', { class: 'subtle' }, 'No player stats yet.');
+        return groups.map((grp) => table(grp, t));
       };
       body.replaceChildren(
         h('div', { class: 'gm-status' }, b.state === 'live' ? h('span', { class: 'gm-live' }, h('i', { class: 'livedot' }), b.detail || 'Live') : (b.detail || 'Final'),
           b.start && h('small', {}, ' · ' + new Date(b.start).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }))),
-        h('div', { class: 'bx-scroll' }, h('table', { class: 'bx-lines' }, h('thead', {}, h('tr', {}, h('th', {}), ...Array.from({ length: quarters }, (_, i) => h('th', {}, qName(i))), h('th', {}, 'T'))),
+        h('div', { class: 'bx-scroll' }, h('table', { class: 'bx-lines' }, h('thead', {}, h('tr', {}, h('th', {}), ...names.map((x) => h('th', {}, x)), h('th', {}, 'T'))),
           h('tbody', {}, lineRow(A), lineRow(H)))),
         ...[A, H].map((t) => h('section', { class: 'bx-team' }, h('h3', {}, logoImg(t, 'nba-mini'), t.name), players(t))));
       if (b.state === 'live' && !refreshTimer) refreshTimer = setInterval(() => (modal ? paint() : closeModal()), 30000);
@@ -195,12 +245,13 @@ const NBAView = (() => {
     const lead = g.state !== 'scheduled' && t.score != null;
     return h('div', { class: 'gm-team' + (g.state === 'final' && t.winner ? ' win' : '') },
       t.logo ? h('img', { src: t.logo, alt: '', loading: 'lazy' }) : h('span', { class: 'gm-logo' }, t.abbr),
-      h('div', { class: 'gm-name' }, h('b', {}, t.name), t.record && h('small', {}, t.record)),
+      h('div', { class: 'gm-name' }, h('b', {}, ranked(t) + t.name), t.record && h('small', {}, t.record)),
       lead && h('div', { class: 'gm-score' }, String(t.score)));
   }
 
   async function openGame(g0) {
     closeModal();
+    const l = (g0.league && (await leagueInfo(g0.league))) || L;
     const body = h('div', { class: 'gm-body' });
     const card = h('div', { class: 'gm-card', role: 'dialog', 'aria-modal': 'true', 'aria-label': `${g0.away.name} at ${g0.home.name}` },
       h('button', { class: 'gm-close pbtn', 'aria-label': 'Close', onclick: closeModal }, '✕'), body);
@@ -213,10 +264,10 @@ const NBAView = (() => {
       const g = info ? info.game : g0;
       const status = g.postponed ? 'Postponed' : g.state === 'live' ? h('span', { class: 'gm-live' }, h('i', { class: 'livedot' }), g.detail || 'Live')
         : g.state === 'final' ? (g.detail || 'Final') : `${new Date(g.start).toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' })} · ${timeOf(g.start)}`;
-      const out = [h('div', { class: 'gm-status' }, status, g.state === 'scheduled' && !g.postponed && h('small', {}, ' · tip-off ' + until(g.start - Date.now())),
+      const out = [h('div', { class: 'gm-status' }, status, g.state === 'scheduled' && !g.postponed && h('small', {}, ` · ${START[l.sport] || 'starts'} ` + until(g.start - Date.now())),
           g.state === 'live' && h('button', { class: 'btn ghost sm', onclick: () => openBox(g) }, 'Box score')),
         h('div', { class: 'gm-teams' }, teamRow(g.away, g), teamRow(g.home, g)),
-        h('div', { class: 'subtle gm-meta' }, [g.venue, g.broadcasts.length && 'On ' + g.broadcasts.join(', ')].filter(Boolean).join(' · '))];
+        h('div', { class: 'subtle gm-meta' }, [g.note, g.venue, g.broadcasts.length && 'On ' + g.broadcasts.join(', ')].filter(Boolean).join(' · '))];
       out.push(streamsBlock(g));
       body.replaceChildren(...out);
     };
@@ -248,7 +299,7 @@ const NBAView = (() => {
     }
     render();
     const fetchInfo = async () => {
-      try { info = await api(`/nba/game?id=${g0.id}&start=${g0.start}`); render(); }
+      try { info = await api(`/sports/game?${q(l)}&id=${g0.id}&start=${g0.start}`); render(); }
       catch (e) { if (!info) { info = { game: g0, streams: [], hasLive: true }; body.replaceChildren(h('div', { class: 'subtle' }, e.message)); } }
     };
     await fetchInfo();
@@ -259,10 +310,35 @@ const NBAView = (() => {
 
   addEventListener('hashchange', () => { closeModal(); clearInterval(pageTimer); });
 
-  /** #/nba, or #/nba/team/<id> */
-  const open = (sub, id) => (sub === 'team' && id ? teamPage(id) : home());
-  return { view: open, openGame, openBox };
+  /** #/sports/<league>, or #/sports/<league>/team/<id> */
+  async function open(key, sub, id) {
+    const l = await leagueInfo(key || 'nba');
+    if (!l) { view().replaceChildren(h('div', { class: 'notice warn' }, 'There’s no such sport here.')); return; }
+    if (l.key !== L.key) showAll = false;
+    L = l;
+    return sub === 'team' && id ? teamPage(id) : leagueHome();
+  }
+
+  // ---------- the home bar: one tab per chosen league, before Live TV ----------
+  async function renderNav(tabs) {
+    const nav = document.querySelector('#top nav');
+    if (!nav) return;
+    const all = (await leagueList().catch(() => ({ leagues: [FALLBACK] }))).leagues;
+    nav.querySelectorAll('[data-sport]').forEach((n) => n.remove());
+    const before = nav.querySelector('[data-nav="live"]');
+    for (const key of tabs || ['nba']) {
+      const l = all.find((x) => x.key === key);
+      if (!l) continue;
+      nav.insertBefore(h('a', { href: `#/sports/${l.key}`, 'data-nav': `sports-${l.key}`, 'data-sport': l.key, title: l.name }, l.label), before);
+    }
+    const cur = location.hash.split('/');
+    nav.querySelectorAll('[data-sport]').forEach((n) => n.classList.toggle('on', (cur[1] === 'sports' && cur[2] === n.dataset.sport) || (cur[1] === 'nba' && n.dataset.sport === 'nba')));
+  }
+
+  return { view: open, openGame, openBox, renderNav, leagues: leagueList, teams };
 })();
+// (the NBA tab's name, for anything that still calls it)
+const NBAView = { view: (sub, id) => SportsView.view('nba', sub, id), openGame: (g) => SportsView.openGame({ league: 'nba', ...g }), openBox: (g) => SportsView.openBox({ league: 'nba', ...g }) };
 
 /**
  * A game's other channels in the order to stand by for the one picked: the same broadcast first (the same network, or the same
@@ -270,7 +346,7 @@ const NBAView = (() => {
  * one it can on the other provider ready (lib/livesession.js).
  */
 function sameBroadcastFirst(c, others) {
-  const generic = (w) => !w || /^(Channel for this game|Guide lists this game|NBA channel)$/i.test(w) || /^Mentions /.test(w) || /^Live: /.test(w);
+  const generic = (w) => !w || /^(Channel for this game|Guide lists this game)$/i.test(w) || /^\S+ (channel|slot)$/i.test(w) || /^Mentions /.test(w) || /^Live: /.test(w);
   const same = (x) => !generic(c.why) && x.why === c.why;
   return [...others.filter(same), ...others.filter((x) => !same(x))];
 }
