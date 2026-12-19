@@ -80,7 +80,10 @@ function parseStandings(j, l = leagues.get('nba')) {
     else if (depth >= 2) d = name;
     for (const e of ((node.standings || {}).entries) || []) {
       const stat = (n) => ((e.stats || []).find((x) => x.name === n || x.type === n) || {});
-      const w = Number(stat('wins').value), lo = Number(stat('losses').value);
+      // (college football lists wins and the overall record, "11-2", but no losses)
+      const overall = String(((e.stats || []).find((x) => x.type === 'total' || x.name === 'overall') || {}).displayValue || '').split('-').map(Number);
+      const w = Number.isFinite(Number(stat('wins').value)) ? Number(stat('wins').value) : overall[0];
+      const lo = Number.isFinite(Number(stat('losses').value)) ? Number(stat('losses').value) : overall[1];
       if (!e.team || !Number.isFinite(w) || !Number.isFinite(lo)) continue;
       const ties = Number(stat('ties').value) || 0, otl = Number(stat('otLosses').value ?? stat('overtimeLosses').value) || 0;
       out.set(String(e.team.id), { wins: w, losses: lo, ...(ties ? { ties } : {}), ...(otl ? { otl } : {}), seed: Number(stat('playoffSeed').value) || null, streak: stat('streak').displayValue || '',
@@ -161,7 +164,8 @@ function engine(l) {
   const memo = new Map();           // url -> { at, ttl, value }
   // Requests are made per week (Sunday-aligned, so neighbouring months share them) or, when the service accepts it, as one range.
   // Which one works is learned once and remembered, so a refusing service isn't asked twice.
-  let mode = 'range';               // 'range' -> 'week' -> 'day' (only ever steps down)
+  // (college: the service refuses a range or a week when asked for a whole division, so those go a day at a time from the start)
+  let mode = l.groups ? 'day' : 'range';   // 'range' -> 'week' -> 'day' (only ever steps down)
   const WEEK = 7 * 86400000;
   const startOfWeek = (ms) => { const d = new Date(ms); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - d.getUTCDay()); };
   const extra = l.groups ? `&groups=${l.groups}&limit=500` : '';
@@ -245,7 +249,7 @@ function engine(l) {
     try {
       const base = baseOf(l);
       const url = /\/apis\/site\/v2\//.test(base) ? base.replace('/apis/site/v2/', '/apis/v2/') + '/standings' : `${base}/standings`;
-      return parseStandings(await getUrl(url + (l.groups ? `?group=${l.groups}` : ''), FRESH_MS * 2, 'standings'), l);
+      return parseStandings(await getUrl(url + (l.standings || (l.groups ? `?group=${l.groups}` : '')), FRESH_MS * 2, 'standings'), l);
     } catch { return new Map(); }
   }
   async function teams() {
@@ -268,7 +272,7 @@ function engine(l) {
     const j = await getJson(`/summary?event=${eventId}`, (v) => (((((((v.header || {}).competitions || [])[0] || {}).status || {}).type || {}).state === 'post') ? 24 * 3600 * 1000 : 20000), 'box score');
     return parseBoxScore(eventId, j, l);
   }
-  return { league: l, fetchRange, teams, teamSeason, boxScore, standings, _cache: cache, _reset() { cache.clear(); chunkCache.clear(); memo.clear(); mode = 'range'; } };
+  return { league: l, fetchRange, teams, teamSeason, boxScore, standings, _cache: cache, _reset() { cache.clear(); chunkCache.clear(); memo.clear(); mode = l.groups ? 'day' : 'range'; } };
 }
 
 const engines = new Map();

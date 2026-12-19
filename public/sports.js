@@ -70,11 +70,10 @@ const SportsView = (() => {
         h('div', { class: 'nba-divs' }, divs.map((d) => h('div', { class: 'nba-div' }, h('h4', {}, d), ts.filter((t) => t.div === d).sort(order).map(tile)))))));
     }
     if (!ts.some((t) => t.conf)) return h('div', { class: 'nba-teamgrid' }, [...ts].sort(order).map(tile));
-    const confs = [...new Set(ts.map((t) => t.conf || 'Other'))];
-    if (L.college) confs.sort((a, b) => (a === 'Other') - (b === 'Other') || a.localeCompare(b));
+    const confs = [...new Set(ts.map((t) => t.conf || 'Other'))].sort((a, b) => (a === 'Other') - (b === 'Other') || a.localeCompare(b));
     return h('div', { class: 'nba-confs' + (L.college ? ' college' : '') }, confs.map((conf) => {
       const mine = ts.filter((t) => (t.conf || 'Other') === conf);
-      const divs = [...new Set(mine.map((t) => t.div).filter(Boolean))];
+      const divs = [...new Set(mine.map((t) => t.div).filter(Boolean))].sort((a, b) => a.localeCompare(b));
       return h('div', { class: 'nba-conf' }, h('h3', {}, conf),
         divs.length > 1
           ? h('div', { class: 'nba-divs', style: `grid-template-columns:repeat(${Math.min(4, divs.length)}, minmax(0, 1fr))` }, divs.map((d) => h('div', { class: 'nba-div' }, h('h4', {}, d.replace(conf, '').trim() || d), mine.filter((t) => t.div === d).sort(order).map(tile))))
@@ -179,6 +178,8 @@ const SportsView = (() => {
 
   // ---------- box score ----------
   const KEEP = ['MIN', 'PTS', 'REB', 'AST', 'FG', '3PT', 'FT', 'STL', 'BLK', 'TO', 'PF', '+/-', 'OREB', 'DREB'];   // basketball: most useful first
+  const HOCKEY_SKATER = ['G', 'A', '+/-', 'SOG', 'HT', 'BS', 'TK', 'GV', 'PIM', 'FO%', 'TOI', 'SHFT'];
+  const HOCKEY_GOALIE = ['GA', 'SA', 'SV', 'SV%', 'TOI', 'PIM'];
   const fallbackPeriods = (kind, n) => Array.from({ length: n }, (_, i) => (kind === 'innings' ? String(i + 1) : kind === 'halves' ? (i < 2 ? `${i + 1}H` : 'OT')
     : kind === 'periods' ? (i < 3 ? `P${i + 1}` : 'OT') : i < 4 ? `Q${i + 1}` : i === 4 ? 'OT' : `${i - 3}OT`));
   async function openBox(g) {
@@ -200,7 +201,9 @@ const SportsView = (() => {
       const lineRow = (t) => h('tr', { class: t.winner ? 'win' : '' }, h('th', {}, logoImg(t, 'nba-mini'), t.abbr), ...Array.from({ length: n }, (_, i) => h('td', {}, t.lines[i] ?? '')), h('td', { class: 'tot' }, String(t.score ?? '')));
       const table = (grp, t) => {
         const basketball = grp.labels.includes('PTS') && grp.labels.includes('REB');
-        const idx = basketball ? KEEP.map((k) => grp.labels.indexOf(k)).filter((i) => i >= 0) : [];
+        // (hockey lists 21 columns a skater, most of them time splits: the ones people look at, in that order)
+        const keep = basketball ? KEEP : grp.labels.includes('SOG') && grp.labels.includes('TOI') ? HOCKEY_SKATER : grp.labels.includes('SV%') ? HOCKEY_GOALIE : null;
+        const idx = keep ? keep.map((k) => grp.labels.indexOf(k)).filter((i) => i >= 0) : [];
         const cols = idx.length ? idx : grp.labels.map((_, i) => i);
         const key = (i) => (['PTS', 'YDS', 'G', 'H', 'R'].includes(grp.labels[i]) ? 'pts' : '');
         const head = h('tr', {}, h('th', { class: 'pl' }, grp.name && !basketball ? grp.name.replace(t.name, '').trim() || grp.name : 'Player'), ...cols.map((i) => h('th', { class: key(i) }, grp.labels[i])));
@@ -324,15 +327,54 @@ const SportsView = (() => {
     const nav = document.querySelector('#top nav');
     if (!nav) return;
     const all = (await leagueList().catch(() => ({ leagues: [FALLBACK] }))).leagues;
-    nav.querySelectorAll('[data-sport]').forEach((n) => n.remove());
+    nav.querySelectorAll('[data-sport], .sp-menubtn').forEach((n) => n.remove());
     const before = nav.querySelector('[data-nav="live"]');
-    for (const key of tabs || ['nba']) {
-      const l = all.find((x) => x.key === key);
-      if (!l) continue;
-      nav.insertBefore(h('a', { href: `#/sports/${l.key}`, 'data-nav': `sports-${l.key}`, 'data-sport': l.key, title: l.name }, l.label), before);
-    }
-    const cur = location.hash.split('/');
-    nav.querySelectorAll('[data-sport]').forEach((n) => n.classList.toggle('on', (cur[1] === 'sports' && cur[2] === n.dataset.sport) || (cur[1] === 'nba' && n.dataset.sport === 'nba')));
+    chosen = (tabs || ['nba']).map((key) => all.find((x) => x.key === key)).filter(Boolean);
+    for (const l of chosen) nav.insertBefore(h('a', { href: `#/sports/${l.key}`, 'data-nav': `sports-${l.key}`, 'data-sport': l.key, title: l.name }, l.label), before);
+    // too many to fit even close together: one "Sports" tab with a menu instead (fitNav)
+    if (chosen.length > 1) nav.insertBefore(h('button', { type: 'button', class: 'sp-menubtn', 'aria-haspopup': 'menu', onclick: (e) => openMenu(e.currentTarget) }), before);
+    markNav();
+    fitNav();
+  }
+  let chosen = [];
+  const curSport = () => { const p = location.hash.split('/'); return p[1] === 'sports' ? p[2] || 'nba' : p[1] === 'nba' ? 'nba' : null; };
+  function markNav() {
+    const cur = curSport(), btn = document.querySelector('#top .sp-menubtn');
+    document.querySelectorAll('#top [data-sport]').forEach((n) => n.classList.toggle('on', n.dataset.sport === cur));
+    if (btn) { const l = chosen.find((x) => x.key === cur); btn.textContent = `${l ? l.label : 'Sports'} ▾`; btn.classList.toggle('on', !!l); }
+  }
+  addEventListener('hashchange', () => { markNav(); closeMenu(); });
+  let menu = null;
+  function closeMenu() { if (menu) { menu.remove(); menu = null; document.removeEventListener('pointerdown', outside, true); document.removeEventListener('keydown', menuKey, true); } }
+  function menuKey(e) { if (e.key === 'Escape') { e.stopPropagation(); closeMenu(); document.querySelector('#top .sp-menubtn')?.focus(); } }
+  function outside(e) { if (menu && !menu.contains(e.target) && !e.target.closest('.sp-menubtn')) closeMenu(); }
+  function openMenu(btn) {
+    if (menu) return closeMenu();
+    const r = btn.getBoundingClientRect(), cur = curSport();
+    menu = h('div', { class: 'sp-menu', role: 'menu', style: `left:${Math.round(r.left)}px;top:${Math.round(r.bottom + 6)}px` },
+      chosen.map((l) => h('a', { role: 'menuitem', href: `#/sports/${l.key}`, class: l.key === cur ? 'on' : '', onclick: closeMenu }, h('b', {}, l.label), l.name !== l.label && h('span', {}, l.name))));
+    document.body.append(menu);
+    document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('keydown', menuKey, true);
+    const first = menu.querySelector('a'); if (first) first.focus();
+  }
+  // With several sports the tabs can outgrow the bar: the search box narrows first, then the bar's end fades (it scrolls)
+  let navObs = null;
+  function fitNav() {
+    const top = document.querySelector('#top'), nav = top && top.querySelector('nav');
+    if (!nav) return;
+    // (measured with the tabs' and the search box's 0.15 s size changes switched off, so what's measured is where they end up)
+    const fade = () => top.classList.toggle('overflow', nav.scrollLeft + nav.clientWidth < nav.scrollWidth - 1);   // (not once scrolled to the end)
+    const check = () => {
+      top.classList.add('nav-measure');
+      top.classList.remove('crowded', 'overflow', 'sports-menu');
+      if (nav.scrollWidth > nav.clientWidth + 1) top.classList.add('crowded');
+      if (nav.scrollWidth > nav.clientWidth + 1 && chosen.length > 1) top.classList.add('sports-menu');
+      fade();
+      requestAnimationFrame(() => top.classList.remove('nav-measure'));
+    };
+    check();
+    if (!navObs && window.ResizeObserver) { navObs = new ResizeObserver(() => requestAnimationFrame(check)); navObs.observe(top); nav.addEventListener('scroll', fade, { passive: true }); }
   }
 
   return { view: open, openGame, openBox, renderNav, leagues: leagueList, teams };

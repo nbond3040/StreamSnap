@@ -136,3 +136,13 @@ test('sports API: the NFL\'s week, college football with only FBS teams, team pa
   const card = await get(`/api/sports/game?league=nfl&id=${g.id}&start=${g.start}`);
   assert.equal(card.game.id, g.id); assert.equal(card.hasLive, false); assert.ok(card.ends - g.start > 3 * 3600000, 'a football game\'s window');
 });
+
+test('real ESPN standings: college football gives wins and the overall record only; the NHL\'s divisions sit under its conferences', () => {
+  const cfb = sports.parseStandings({ name: 'FBS', children: [{ name: 'American Conference', standings: { entries: [{ team: { id: '2636' },
+    stats: [{ name: 'wins', type: 'wins', value: 11 }, { name: 'overall', type: 'total', displayValue: '11-2' }, { name: 'streak', type: 'streak', displayValue: 'W4' }] }] } }] }, leagues.get('ncaaf'));
+  assert.deepEqual([cfb.get('2636').wins, cfb.get('2636').losses, cfb.get('2636').conf, cfb.get('2636').streak], [11, 2, 'American Conference', 'W4']);
+  const nhl = sports.parseStandings({ name: 'National Hockey League', children: [{ name: 'Eastern Conference', children: [{ name: 'Atlantic Division', standings: { entries: [{ team: { id: '1' },
+    stats: [{ name: 'wins', value: 20 }, { name: 'losses', value: 10 }, { name: 'otLosses', value: 4 }] }] } }] }] }, leagues.get('nhl'));
+  assert.deepEqual(nhl.get('1'), { wins: 20, losses: 10, otl: 4, seed: null, streak: '', conf: 'Eastern Conference', div: 'Atlantic Division' });
+  assert.equal(leagues.get('nhl').standings, '?level=3');
+});

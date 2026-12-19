@@ -861,3 +861,14 @@ body.playing #view, body.playing #top { content-visibility:hidden; }
 .nba-div.wide .nba-team { flex-direction:row; justify-content:flex-start; text-align:left; gap:10px; padding:8px 10px; }
 .nba-div.wide .nba-tlogo, .nba-div.wide .nba-team .nba-abbr { width:34px; height:34px; flex:none; }
 .srch-teams { display:flex; flex-direction:column; }
+#top.crowded #search input { width:clamp(120px, 11vw, 220px); } #top.crowded #search input:focus { width:clamp(170px, 18vw, 320px); }
+#top.crowded nav a { padding-left:9px; padding-right:9px; }
+#top.overflow nav { -webkit-mask-image:linear-gradient(to right, #000 calc(100% - 36px), transparent); mask-image:linear-gradient(to right, #000 calc(100% - 36px), transparent); }
+#top.nav-measure nav a, #top.nav-measure #search input { transition:none !important; }
+.sp-menubtn { display:none; white-space:nowrap; color:var(--dim); background:none; border:0; font:inherit; font-weight:500; padding:7px 10px; border-radius:999px; cursor:pointer; }
+.sp-menubtn:hover { color:var(--fg); } .sp-menubtn.on { color:var(--fg); background:var(--s2); }
+#top.sports-menu nav [data-sport] { display:none; } #top.sports-menu .sp-menubtn { display:inline-block; }
+.sp-menu { position:fixed; z-index:70; min-width:240px; display:flex; flex-direction:column; padding:6px; background:var(--s1); border:1px solid var(--line); border-radius:14px; box-shadow:0 14px 40px #0009; animation:ddIn .14s ease-out; }
+.sp-menu a { display:flex; align-items:baseline; gap:10px; padding:9px 12px; border-radius:9px; color:var(--fg2); }
+.sp-menu a b { min-width:3.6em; color:var(--fg); font-weight:600; } .sp-menu a span { color:var(--dim); font-size:13px; }
+.sp-menu a:hover, .sp-menu a:focus-visible, .sp-menu a.on { background:var(--s2); outline:0; }

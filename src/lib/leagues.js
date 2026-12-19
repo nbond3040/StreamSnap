@@ -37,6 +37,7 @@ const LEAGUES = {
     cat: (c) => /\bWNBA\b/i.test(c), words: ['wnba'], guide: /\bwnba\b|\bbasketball\b/i,
   },
   nfl: {
+    standings: '?level=3',   // (by division: the default stops at the conferences)
     post: [0, 1],   // months the play-offs (bowls, tournaments) can be on: a team's page asks for those games too
     name: 'NFL', label: 'NFL', espn: 'football/nfl', sport: 'football', icon: 'football', gameMs: 3.6 * H, periods: 'quarters', teams: 'nfl', weekly: true,
     own: /\bNFL\b|SUNDAY TICKET|REDZONE|RED ZONE/i, ctx: /\bNFL\b|FOOTBALL|SUNDAY TICKET|REDZONE/i,
@@ -71,6 +72,7 @@ const LEAGUES = {
     women: true,
   },
   nhl: {
+    standings: '?level=3',   // (by division: the default stops at the conferences)
     post: [3, 4, 5],   // months the play-offs (bowls, tournaments) can be on: a team's page asks for those games too
     name: 'NHL', label: 'NHL', espn: 'hockey/nhl', sport: 'hockey', icon: 'hockey', gameMs: 3 * H, periods: 'periods', teams: 'nhl',
     own: /\bNHL\b|CENTER ICE|CENTRE ICE/i, ctx: /\bNHL\b|HOCKEY|CENTER ICE|CENTRE ICE/i,
@@ -78,6 +80,7 @@ const LEAGUES = {
     cat: (c) => /\bNHL\b|CENTER ICE|CENTRE ICE/i.test(c), words: ['nhl'], guide: /\bnhl\b|\bhockey\b/i,
   },
   mlb: {
+    standings: '?level=3',   // (by division: the default stops at the conferences)
     post: [9, 10],   // months the play-offs (bowls, tournaments) can be on: a team's page asks for those games too
     name: 'MLB', label: 'MLB', espn: 'baseball/mlb', sport: 'baseball', icon: 'baseball', gameMs: 3.5 * H, periods: 'innings', teams: 'mlb',
     own: /\bMLB\b|EXTRA INNINGS/i, ctx: /\bMLB\b|BASEBALL|EXTRA INNINGS/i,
