@@ -48,8 +48,10 @@ test('the game card ranks the same game\'s channels by what they really send', (
   const after = nba.rankByQuality(nba.matchChannels(game, list), cq);
   assert.deepEqual(after.map((c) => c.id), [836372, 1955374]);
   assert.equal(after[0].quality, '1080p60 · 10 Mbit/s');
-  // a channel that only carries the network never jumps above the game's own channel, however good its picture
+  // the network listed for the game carries it as surely as the game's own channel: between those the picture decides (on Dec 18 a
+  // 720p game channel at 4.9 Mbit/s ranked over a 1080p60 copy at 9.5); a channel that is only NBA-ish never jumps above them
   cq.record(77, { height: 2160, fps: 60, kbps: 40000 }, 'test');
-  const net = nba.rankByQuality(nba.matchChannels({ ...game, broadcasts: ['ESPN'] }, [...list, { id: 77, num: 3, name: 'US| ESPN 4K' }]), cq);
-  assert.equal(net[net.length - 1].id, 77);
+  cq.record(78, { height: 2160, fps: 60, kbps: 40000 }, 'test');
+  const net = nba.rankByQuality(nba.matchChannels({ ...game, broadcasts: ['ESPN'] }, [...list, { id: 77, num: 3, name: 'US| ESPN 4K' }, { id: 78, num: 4, name: 'US| NBA LEAGUE 4K' }]), cq);
+  assert.deepEqual(net.map((c) => c.id), [77, 836372, 1955374, 78]);
 });

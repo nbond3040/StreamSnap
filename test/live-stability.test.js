@@ -213,12 +213,17 @@ test('a tune having trouble gets a deeper cushion: two dropped or switched conne
   feed.stop();
 });
 
-test('the standby takes over early when the copy playing is quiet and the player is getting short, not with plenty in hand', () => {
+test('the standby takes over early when the copy playing is quiet and the player is getting short, not with plenty in hand', (t) => {
+  require('../src/lib/livesession')._pairs.clear();   // (nothing earlier tests lined up)
   const s = new Session('early', {}, 10);
   const now = Date.now();
   const a = { id: 10, key: '10', p: 0, state: 'live', via: 'hls', target: 11, lastData: now - 13500, label: 'P1', healthy: () => true, close() {} };
   const b = { id: 20, key: '20', p: 1, state: 'live', label: 'P2', fresh: () => true, healthy: () => true, close() {} };
   s.active = a; s.standby = b; s.switchedAt = now - 120000;
+  t.after(() => s.close());
+  s.noteBuffer(9);
+  assert.equal(s.earlySwitch(a, now), false, 'a standby not compared yet: never on its own (it was another channel on Dec 18)');
+  s.lineUp(20, 10, true);
   s.noteBuffer(25);
   assert.equal(s.earlySwitch(a, now), false, '25 s in hand: wait for the copy to come back');
   s.noteBuffer(9);

@@ -48,6 +48,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sessions = new Map();
 const PLACEHOLDER = 'This event isn’t on yet: the provider is showing a placeholder.';
 // how long a copy that let the viewer down is passed over, by what happened
+// Which copies carry the same broadcast, as found by sound, kept past the tune (a re-tune used to forget that a copy was another
+// broadcast, and moved onto it again 12 minutes later): "x|y" -> { same, at }
+const pairs = new Map(), PAIR_MS = 3 * 3600000;
+// With nothing to play for this long, any copy of the game beats a dead picture, even one not known to carry the same broadcast
+const DRY_MS = 60000;
 const SHUN_MS = { revert: 60000, silent: 20000, ended: 20000, lost: 30000, stalls: 60000, slow: 60000, failed: 180000, placeholder: 3600000 };
 // falling behind real time: the provider still sends, but less broadcast than time passes (seconds lost over the last 2 minutes)
 const SLOW_LAG = 6, SLOW_FOR_MS = 20000;
@@ -258,7 +263,37 @@ class Session {
     this.av = new Map(); this.autoDelay = new Map();
     this.leftFor = new Map();        // channel id -> when playing moved off it because it was in trouble (not "better" back onto it)
     this.upgrades = 0; this.upgradeTried = 0; this.detachedAt = 0; this.closed = false; this.standbyAt = 0;
+    this.dryFrom = 0;                // when playing last had nothing it was allowed to move to (0: it has been receiving since)
+    this.seedLineups();
     this.timer = setInterval(() => this.tick().catch(() => {}), 1000);
+  }
+  /** What earlier tunes found by sound about these copies (the last 3 hours). */
+  seedLineups() {
+    const now = Date.now(), known = [...pairs.entries()].filter(([, v]) => now - v.at < PAIR_MS).map(([k, v]) => [...k.split('|').map(Number), v.same]);
+    for (let changed = true; changed;) {
+      changed = false;
+      for (const [x, y, same] of known) if (this.group.has(x) !== this.group.has(y)) { this.lineUp(x, y, same); changed = true; }
+    }
+  }
+  /** The same channel as the one chosen (or the one playing) on the other provider, by its name: long names only ("…Raptors vs
+   *  Golden State Warriors @ Dec 18 7:00 PM :NBA 03"), not "Indiana Pacers" or "ESPN", which can carry another feed. */
+  twin(id) {
+    const k = providers.nameKey(providers.nameOf(id));
+    if (k.split(' ').length < 4) return false;
+    return [this.primary, this.active && this.active.id].some((x) => x != null && x !== id && providers.nameKey(providers.nameOf(x)) === k);
+  }
+  /** May playing move to copy `id` on its own? To one found by sound to carry the broadcast the viewer chose (or the one playing), or
+   *  the same channel on the other provider; after a minute with nothing else to play, to anything. Moves onto a backup that was
+   *  another channel or another game altogether happened three times on Dec 18: two not yet compared, one known to differ. */
+  canTake(id, now = Date.now()) {
+    if (id === this.primary || this.group.get(id) === true || this.sameAsActive(id) === true) return true;   // (group true: the chosen one's)
+    if (this.sameAsActive(id) == null && this.twin(id)) return true;
+    return !!this.dryFrom && now - this.dryFrom > DRY_MS;
+  }
+  /** Nothing allowed to move to right now: noted (once per outage) and counted towards DRY_MS. */
+  hold(a, why) {
+    const sb = this.standby;
+    if (!this.dryFrom) { this.dryFrom = Date.now(); diag.log('live.hold', { key: a.key, why, standby: sb ? sb.key : null, same: sb ? this.sameAsActive(sb.id) : null, name: sb ? providers.nameOf(sb.id).slice(0, 80) : '' }); }
   }
   shun(id, why) { if (SHUN_MS[why]) this.bad.set(id, Math.max(this.bad.get(id) || 0, Date.now() + SHUN_MS[why])); }
   shunned(id) { return (this.bad.get(id) || 0) > Date.now(); }
@@ -267,6 +302,7 @@ class Session {
   sameAs(x, y) { return this.group.has(x) && this.group.has(y) ? this.group.get(x) === this.group.get(y) : null; }
   /** Record that x and y carry the same broadcast (or not). */
   lineUp(x, y, same) {
+    if (x !== y) { pairs.set(x < y ? `${x}|${y}` : `${y}|${x}`, { same, at: Date.now() }); if (pairs.size > 500) pairs.delete(pairs.keys().next().value); }
     if (this.group.has(y)) this.group.set(x, same ? this.group.get(y) : !this.group.get(y));
     else if (this.group.has(x)) this.group.set(y, same ? this.group.get(x) : !this.group.get(x));
     else { this.group.set(y, true); this.group.set(x, same); }
@@ -344,10 +380,14 @@ class Session {
       // a backup still connecting is worth a few seconds' wait when this one is only showing a placeholder
       if (src.placeholder && this.standby && this.standby.state === 'connecting') { const t0 = Date.now(); while (this.standby && this.standby.state === 'connecting' && Date.now() - t0 < 8000) await this.standby.wait(1000); }
       // (receiving now, not only lately: one going quiet with it would just stop too; reconnecting this one is the better bet then)
-      if (this.standby && (this.standby.fresh() || (src.placeholder && this.standby.healthy()))) this.promote(src.placeholder ? 'placeholder' : 'ended');
+      // (only onto a copy known to carry this broadcast: else this one is reconnected, and the standby waits for DRY_MS)
+      if (this.standby && (this.standby.fresh() || (src.placeholder && this.standby.healthy())) && (src.placeholder || this.canTake(this.standby.id))) this.promote(src.placeholder ? 'placeholder' : 'ended');
       // only a placeholder here, and nothing else ready: say so (the player moves on to the game's next feed)
       else if (src.placeholder) { diag.log('live.placeholder.giveup', { key: src.key }); return this.refuse(res, { code: 504, reason: PLACEHOLDER }); }
-      else { diag.log('live.reopen', { key: src.key, was: src.state }); if (!(await src.open())) return this.refuse(res, src.error); }
+      else {
+        if (this.standby && this.standby.fresh()) this.hold(src, 'standby not known to carry this broadcast');
+        diag.log('live.reopen', { key: src.key, was: src.state }); if (!(await src.open())) return this.refuse(res, src.error);
+      }
       src = this.active;
     }
     if (this.revert) {
@@ -375,7 +415,7 @@ class Session {
   earlySwitch(a, now) {
     const sb = this.standby, buf = this.playerBuffer(), quiet = now - a.lastData;
     const after = a.via === 'hls' && a.target ? (a.target + 2) * 1000 : 4000;
-    if (!sb || !sb.fresh() || quiet < after || buf == null || buf >= 15 || now - this.switchedAt < 30000 || this.sameAsActive(sb.id) === false) return false;
+    if (!sb || !sb.fresh() || quiet < after || buf == null || buf >= 15 || now - this.switchedAt < 30000 || !this.canTake(sb.id)) return false;
     diag.log('live.early', { key: a.key, quietS: Math.round(quiet / 1000), buffered: Math.round(buf), standby: sb.key });
     livehistory.incident(a.p, 'silent');
     return this.switchTo('silent');
@@ -473,7 +513,7 @@ class Session {
     this.standbyAt = Date.now() - 6000;   // a new standby in ~2 s (tick), not 8
     this.carrySync(old, next);
     this.switchNote = { reason, from: old.label, to: next.label };
-    diag.log('live.switch', { reason, from: `live:${old.id}`, to: `live:${next.id}`, fromProvider: old.p + 1, toProvider: next.p + 1, oldWas: old.state });
+    diag.log('live.switch', { reason, from: `live:${old.id}`, to: `live:${next.id}`, fromProvider: old.p + 1, toProvider: next.p + 1, oldWas: old.state, same: this.sameAs(next.id, old.id), name: providers.nameOf(next.id).slice(0, 80) });
   }
   /** Switch now (ending the response; the player asks again and is joined onto the new source). */
   switchTo(reason, keepOld) {
@@ -506,14 +546,19 @@ class Session {
     // (replacing a standby: its connection is about to be free)
     const free = async (p) => (await providers.maxConnections(this.cfg, p)) - providers.holding(p) - recs.filter((x) => x === p).length + (instead && instead.p === p && instead.release ? 1 : 0);
     const configured = new Set(providers.list(this.cfg).map((p) => p.idx));
-    const rank = (id) => ({ true: 0, null: 1, false: 2 })[String(this.sameAsActive(id))];   // the same broadcast first, unknown, then a different one
+    // the same broadcast (or the same channel on the other provider) first, then unknown ones, then a different one
+    const rank = (id) => (this.sameAsActive(id) === false ? 2 : this.canTake(id) ? 0 : 1);
     const cands = [...this.alts, this.primary].filter((id, i, a) => a.indexOf(id) === i && id !== this.active.id && configured.has(providers.providerOf(id)) && providers.providerOf(id) !== this.avoid
       && !(instead && (id === instead.id || rank(id) === 2))
       && (this.avoid != null || (!this.shunned(id) && !chanquality.failedRecently(id) && !chanquality.placeholderSince(id, 30 * 60000))))   // (making room for a recording: a copy that failed a minute ago is still worth a try)
       .map((id, i) => ({ id, i })).sort((x, y) => rank(x.id) - rank(y.id) || x.i - y.i).map((x) => x.id);
+    // within each rank the other provider first (it covers an outage of this one); a copy playing can switch to beats one it can't
     const other = cands.filter((id) => providers.providerOf(id) !== this.active.p), same = cands.filter((id) => providers.providerOf(id) === this.active.p);
-    for (const id of other) if ((await free(providers.providerOf(id))) >= 1) return id;
-    if (same.length && (await free(this.active.p)) >= 1) return same[0];
+    const sameFree = same.length && (await free(this.active.p)) >= 1;
+    for (const r of [0, 1, 2]) {
+      for (const id of other) if (rank(id) === r && (await free(providers.providerOf(id))) >= 1) return id;
+      if (sameFree) { const id = same.find((x) => rank(x) === r); if (id != null) return id; }
+    }
     // the same channel on its own provider, on a plan with a connection to spare: covers a dropped connection, not an outage
     if (!same.length && (await free(this.active.p)) >= 1 && this.active.id === this.primary) return this.primary;
     return null;
@@ -526,7 +571,7 @@ class Session {
     const t0 = Date.now();
     const ok = await s.open();
     if (this.closed) { s.close(); return; }
-    diag.log('live.standby', { key: s.key, ok, provider: s.p + 1, ms: Date.now() - t0, via: s.via, for: this.active ? `live:${this.active.id}` : '', error: ok ? undefined : String((s.error || {}).reason || '').slice(0, 80) });
+    diag.log('live.standby', { key: s.key, name: providers.nameOf(id).slice(0, 80), ok, provider: s.p + 1, ms: Date.now() - t0, via: s.via, for: this.active ? `live:${this.active.id}` : '', error: ok ? undefined : String((s.error || {}).reason || '').slice(0, 80) });
     if (!ok && this.standby === s) { this.standby = null; this.shun(id, s.placeholder ? 'placeholder' : 'failed'); s.close(); this.standbyAt = Date.now() - 6000; }   // the next one in 2 s
     else if (ok) s.info().catch(() => {});   // measures its picture (for the "better picture" check) from its own data
   }
@@ -542,18 +587,20 @@ class Session {
       // the active source stopped sending, or ended: move to the standby if it's ready; else end the response, and the player's
       // next request reconnects this one (and joins on where it left off)
       if (a.state === 'live') livehistory.watched(a.p, 1000);
+      if (this.dryFrom && a.state === 'live' && now - a.lastData < 1500) this.dryFrom = 0;
       if (a.state === 'live' && now - a.lastData > a.silentMs() && !this.holdQuiet(a, now)) {
         if (a.heldSince) { diag.log('live.quiet.gaveup', { key: a.key, quietS: Math.round((now - a.lastData) / 1000), heldS: Math.round((now - a.heldSince) / 1000), buffered: Math.round(this.playerBuffer() || 0) }); a.heldSince = 0; }
         const sb = this.standby, fresh = !!(sb && sb.fresh());
         diag.log('live.source.silent', { key: a.key, secs: Math.round((now - a.lastData) / 1000), via: a.via, standby: sb ? (fresh ? 'receiving' : sb.healthy() ? 'quiet too' : sb.state) : null });
         livehistory.incident(a.p, 'silent');
-        if (fresh) this.switchTo('silent');
-        else if (!(await this.rescue(a))) { a.drop(); this.pipe.finish(); }
+        if (fresh && this.canTake(sb.id)) this.switchTo('silent');
+        else if (!(await this.rescue(a))) { if (fresh) this.hold(a, 'standby not known to carry this broadcast'); a.drop(); this.pipe.finish(); }
       } else if (a.state === 'live' && this.earlySwitch(a, now)) {
         // switched before the player's cushion ran low (earlySwitch)
       } else if ((a.state === 'ended' || a.state === 'failed') && this.pipe && !this.pipe.finishing) {
         if (a.state === 'ended') livehistory.incident(a.p, 'silent');
-        if (!this.switchTo(a.state)) this.pipe.finish();
+        const sb = this.standby;
+        if (!(sb && this.canTake(sb.id) && this.switchTo(a.state))) { if (sb) this.hold(a, 'standby not known to carry this broadcast'); this.pipe.finish(); }
       } else if (a.slow() && now - this.slowAt > 90000) {
         // still sending, but slower than the broadcast plays: move to a standby that keeps up (the slow one stays as the standby).
         // A standby known to carry a different broadcast only once it's getting serious (the jump in the game is worth it then).
@@ -563,7 +610,7 @@ class Session {
         const s = this.standby, ln = s && this.lines.get(s.id), buf = this.playerBuffer();
         const ahead = ln && ln.vs === a.id && now - ln.at < 180000 && Number.isFinite(ln.aheadBy) ? ln.aheadBy : null;
         const why = !s ? 'no standby' : !s.fresh() ? 'standby not receiving' : s.lag >= 2 ? `standby behind too (${s.lag} s)`
-          : !(this.sameAsActive(s.id) !== false || a.lag >= 12) ? 'standby is a different broadcast'
+          : !this.canTake(s.id) ? (this.sameAsActive(s.id) === false ? 'standby is a different broadcast' : 'standby not compared yet')
           : ahead != null && ahead < 1 ? `standby not ahead (${ahead} s)`
           : buf != null && buf >= 15 && a.lag < 10 ? `player has ${Math.round(buf)} s buffered` : '';
         const ok = !why;
@@ -605,16 +652,18 @@ class Session {
 
   /** The copy playing went quiet and the standby isn't receiving either: the feed both providers carry stalled at its source.
    *  Another feed of the channel or game (another network's broadcast of the game, another slot) plays instead: on the playing
-   *  copy's provider, whose connection is freed for it, or one with a connection to spare. A different broadcast first (it doesn't
-   *  share the stalled source), then unknown ones; at most once a minute. The player joins it by the clock. */
+   *  copy's provider, whose connection is freed for it, or one with a connection to spare; at most once a minute. The player joins it
+   *  by the clock. Only copies known to carry the same broadcast, or the same channel on the other provider (a rescue used to take
+   *  a different broadcast first, as it doesn't share the stalled source: on Dec 18 that was another channel); others only once
+   *  there has been nothing to play for DRY_MS. */
   async rescue(a) {
     if (Date.now() - (this.rescuedAt || 0) < 60000 || this.cfg.liveBackup === 'off') return false;
     const configured = new Set(providers.list(this.cfg).map((p) => p.idx));
     const offline = require('./offline');
     const recs = [...offline.active.values()].filter((x) => x.kind === 'rec' && x.channelId != null).map((x) => providers.providerOf(x.channelId));
     const spare = async (p) => (await providers.maxConnections(this.cfg, p)) - providers.holding(p) - recs.filter((x) => x === p).length + (p === a.p && a.release ? 1 : 0);
-    const rank = (id) => ({ false: 0, null: 1, true: 2 })[String(this.sameAs(id, a.id))];
-    const cands = [...this.alts, this.primary].filter((id, i, l) => l.indexOf(id) === i && id !== a.id && !(this.standby && id === this.standby.id)
+    const rank = (id) => ({ true: 0, null: 1, false: 2 })[String(this.sameAs(id, a.id))];   // (known-same first; the rest only when dry)
+    const cands = [...this.alts, this.primary].filter((id, i, l) => l.indexOf(id) === i && id !== a.id && !(this.standby && id === this.standby.id) && this.canTake(id)
       && configured.has(providers.providerOf(id)) && !this.shunned(id) && !chanquality.failedRecently(id)
       // (not a feed the background check saw showing a "coming up" card lately: a rescue once moved straight onto one)
       && !chanquality.placeholderSince(id, 30 * 60000))
@@ -623,7 +672,7 @@ class Session {
     for (const c of cands) if ((await spare(providers.providerOf(c))) >= 1) { id = c; break; }
     if (id == null || this.closed) return false;
     this.rescuedAt = Date.now();
-    diag.log('live.rescue', { from: a.key, to: String(id), standby: this.standby ? this.standby.key : null, same: this.sameAs(id, a.id) });
+    diag.log('live.rescue', { from: a.key, to: String(id), standby: this.standby ? this.standby.key : null, same: this.sameAs(id, a.id), name: providers.nameOf(id).slice(0, 80) });
         a.close(); this.shun(a.id, 'silent'); this.leftFor.set(a.id, Date.now());
     const next = this.active = new Source(this.cfg, id, { backlog: this.opts.backlog, extra: this.extra });
     this.switchedAt = Date.now();
@@ -885,4 +934,4 @@ async function moveOff(p) {
   return true;
 }
 
-module.exports = { Pipe, serve, get, playing, closeAll, activeProviders, reserve, moveOff, Source, Session, _sessions: sessions };
+module.exports = { Pipe, serve, get, playing, closeAll, activeProviders, reserve, moveOff, Source, Session, _sessions: sessions, _pairs: pairs, DRY_MS };

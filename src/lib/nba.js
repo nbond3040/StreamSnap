@@ -257,8 +257,18 @@ function matchChannels(game, channels, limit = 12, { catName = () => '' } = {}) 
   const rsnWhy = (S, k) => (tv[k].length ? `${S.t.nick}' network (${tv[k][0]})` : !listed ? `${S.t.nick}' regional network` : `${S.t.nick}' network (this game may be national TV only)`);
   const out = [];
   const teamsOf = require('./events').teamsOf;   // (required here: lib/events.js requires this file)
+  // every way below of scoring needs one of these words in the name (the first word of each team, city, network or regional-network
+  // name, an abbreviation, or "nba"): a channel with none of them is passed over before the slower checks. All 56 000 channels
+  // of one list took 1.7 s here and froze the app's server for up to 8 s a time on the viewer's laptop (two lists, every 2 minutes
+  // while the NBA page showed a live game)
+  const keys = new Set(['nba']);
+  const first = (run) => { const r = Array.isArray(run) ? run : words(run); if (r.length) keys.add(r[0]); };
+  for (const S of [H, A]) { first(S.nick); first(S.city); for (const a of S.abbrs) keys.add(String(a).toLowerCase()); for (const r of S.rsn) first(r); first(words(S.t.name)); }
+  for (const n of nets) first(n.w);
+  for (const k of ['home', 'away']) for (const n of listedRegional(k)) first(n.w);
   for (const ch of channels) {
     const w = words(ch.name);
+    if (!w.some((x) => keys.has(x))) continue;
     if (w.length === 0 || /\b(vod|movie|series|replay|highlights)\b/i.test(ch.name) || /^\s*#|#{3,}/.test(ch.name) || isSlot(ch.name)) continue;   // (slots: see slotChannels)
     const cat = catName(ch.cat), ctx = nbaContext(ch.name, cat);
     // another country's category (Canada's networks carry the Raptors, so it counts as home): its copy of a game ranks lower, and
@@ -341,17 +351,24 @@ async function confirmWithGuide(game, cands, epgFor, top = 10) {
   }
 }
 
-/** Re-rank candidates with measured quality (lib/chanquality.js) where it's known, in place of the guess from the channel's name. */
+/**
+ * Re-rank candidates: measured quality (lib/chanquality.js) where it's known, in place of the guess from the channel's name.
+ * Every "sure" match (100+: the game's own channel, a team's own, a network listed for it) carries the game, so between those the
+ * picture decides: the 40 points between those tiers count for a third (a 720p game channel at 4.9 Mbit/s used to rank over a
+ * 1080p60 team channel at 9.5, on Dec 18). An unmeasured "4K" in a name counts as no more than FHD (most such channels send
+ * 1080p), and a channel that has stalled while watched this week ranks a little lower (lib/feed-score.js).
+ */
 function rankByQuality(cands, cq) {
   for (const c of cands) {
+    if (c.match >= 100) c.score -= (c.match - 100) * 0.7;
     const f = cq.failedRecently && cq.failedRecently(c.id);
     if (f) { c.score -= 200; c.failed = true; c.why = `Didn’t play ${Math.max(1, Math.round((Date.now() - f.at) / 60000))} min ago`; }
-    c.score -= require('./feed-score').penaltyFor(c.id);   // a provider that has let the viewer down more lately
+    c.score -= require('./feed-score').penaltyFor(c.id);   // a provider (and channel) that has let the viewer down more lately
     // showing a "coming up" card a few minutes ago: below the channels already on (it may still be the feed once the game starts)
     if (cq.placeholder && cq.placeholder(c.id)) { c.score -= 150; c.placeholder = true; if (!c.failed) c.why = 'Showing a “coming up” card'; continue; }
-    const q = cq.get(c.id);
-    if (!q) continue;
-    c.score += cq.points(q) - qualityOf(c.name)[0];
+    const q = cq.get(c.id), guess = qualityOf(c.name)[0];
+    if (!q) { if (guess > 30) c.score -= guess - 30; continue; }
+    c.score += cq.points(q) - guess;
     c.quality = cq.label(q); c.measured = true;
   }
   return cands.sort((a, b) => b.score - a.score || a.num - b.num);

@@ -81,6 +81,11 @@ function stall(id) {
   list.push(now);
   store.set(k, list.slice(-50));
 }
+/** Ranking points off channel `id` for stalling while watched this week: 3 a stall, at most 15. */
+function stallPenalty(id) {
+  const now = Date.now(), n = (store.get(`c:${Number(id)}`) || []).filter((t) => now - t < WEEK).length;
+  return Math.min(15, n * 3);
+}
 /** Extra seconds of cushion for channel `id`: 0, 10 (stalled 3+ times this week) or 20 (6+). */
 function cushion(id) {
   const now = Date.now(), n = (store.get(`c:${Number(id)}`) || []).filter((t) => now - t < WEEK).length;
@@ -94,4 +99,4 @@ function setAudioDelay(id, ms) { store.set(`ad:${Number(id)}`, ms == null ? null
 /** Set by the viewer for this channel (null: cleared, back to automatic). */
 const hasAudioDelay = (id) => store.get(`ad:${Number(id)}`) != null;
 
-module.exports = { audioDelay, setAudioDelay, hasAudioDelay, watched, incident, reliability, penalty, penaltyFor, stall, cushion, flush, _store: store, _reset() { pending.clear(); lastSave = 0; cached = { at: 0, by: new Map() }; } };
+module.exports = { audioDelay, setAudioDelay, hasAudioDelay, watched, incident, reliability, penalty, penaltyFor, stall, stallPenalty, cushion, flush, _store: store, _reset() { pending.clear(); lastSave = 0; cached = { at: 0, by: new Map() }; } };

@@ -68,6 +68,18 @@ async function catalog(cfg) {
   memo = { sig, value };
   return value;
 }
+/** A channel's name from the last combined list ('' before one was fetched). */
+function nameOf(id) {
+  if (!memo) return '';
+  if (!memo.names) memo.names = new Map(memo.value.channels.map((c) => [Number(c.id), c.name]));
+  return memo.names.get(Number(id)) || '';
+}
+/** A name with provider prefixes ("US| ", "NBA: "), quality tags and punctuation taken out: the same channel on two providers
+ *  ("…Warriors @ Dec 18 7:00 PM :NBA 03" on both) comes out the same. */
+const nameKey = (n) => String(n || '').normalize('NFKC').toLowerCase()
+  .replace(/^\s*[a-z0-9+&]{1,5}\s*[|:]\s*/, '')
+  .replace(/\b(uhd|fhd|hd|sd|4k|8k|raw|hevc|h265|h264|backup|vip|exclusive)\b/g, ' ')
+  .replace(/[^a-z0-9]+/g, ' ').trim();
 
 // ---- connections: how many each provider allows, and how many we hold ----
 const limits = new Map();   // idx -> { max, at }
@@ -85,4 +97,4 @@ const held = new Map();   // idx -> number of connections open right now (live s
 const hold = (idx) => { held.set(idx, (held.get(idx) || 0) + 1); let done = false; return () => { if (!done) { done = true; held.set(idx, Math.max(0, (held.get(idx) || 1) - 1)); } }; };
 const holding = (idx) => held.get(idx) || 0;
 
-module.exports = { list, configured, route, providerOf, publicId, catId, forId, liveUrl, epg, catalog, maxConnections, hold, holding, OFFSET, _limits: limits };
+module.exports = { list, configured, route, providerOf, publicId, catId, forId, liveUrl, epg, catalog, nameOf, nameKey, maxConnections, hold, holding, OFFSET, _limits: limits };

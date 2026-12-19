@@ -86,7 +86,7 @@ function checkCandidates(game, cands, cfg) {
   const top = cands[0] ? cands[0].score : 0;
   // a card seen two minutes ago is looked at again (cheap: its playlist), as the feed can start at tip-off
   const skip = (id) => Date.now() - (checkFailed.get(id) || 0) < 10 * 60000 || showingCard(id, 2 * 60000);
-  const want = cands.filter((c) => !c.measured && c.score >= top - 60 - (c.placeholder ? 150 : 0) && !skip(c.id)).slice(0, 6);
+  const want = cands.filter((c) => !c.measured && c.score >= top - 60 - (c.placeholder ? 150 : 0) && !skip(c.id)).slice(0, 8);
   for (const c of want) checkQueue.set(c.id, true);
   for (const p of new Set([...checkQueue.keys()].map((id) => providers.providerOf(id)))) if (!checkers.has(p)) runChecks(p, cfg);
   return want.length;
@@ -109,21 +109,30 @@ async function runChecks(p, cfg) {
 }
 /** The channels to watch a game on, best first (both providers ranked together), and how many are being checked. */
 const cardLogged = new Map();   // game id -> when its timings were last logged
+const matchMemo = new WeakMap();   // the combined channel list -> game id -> its matched channels
 async function gameStreams(game, cfg, { check = true } = {}) {
   const t0 = Date.now();
   const { channels, categories } = await providers.catalog(cfg);
   const t1 = Date.now();
-  const catNames = new Map(categories.map((c) => [c.id, c.name])), catName = (cid) => catNames.get(cid) || '';
-  const cands = nba.matchChannels(game, channels, 16, { catName });
-  // plus the basketball slots whose names don't say what's on (League Pass 1-10…): kept only if their guide names this game
-  cands.push(...nba.slotChannels(game, channels, { catName, taken: new Set(cands.map((c) => c.id)), max: 24 }));
-  const looked = cands.length;
+  // matched once per game while the channel lists stay the same (they're cached for 10 minutes): the card refreshes every 30 s
+  let byGame = matchMemo.get(channels);
+  if (!byGame) { byGame = new Map(); matchMemo.set(channels, byGame); }
+  let found = byGame.get(game.id);
+  if (!found) {
+    const catNames = new Map(categories.map((c) => [c.id, c.name])), catName = (cid) => catNames.get(cid) || '';
+    found = nba.matchChannels(game, channels, 16, { catName });
+    // plus the basketball slots whose names don't say what's on (League Pass 1-10…): kept only if their guide names this game
+    found.push(...nba.slotChannels(game, channels, { catName, taken: new Set(found.map((c) => c.id)), max: 24 }));
+    byGame.set(game.id, found);
+  }
+  const cands = found.map((c) => ({ ...c }));   // (the guide and the ranking change their copies)
+  const looked = cands.length, tm = Date.now();
   const streams = rankByQuality(await nba.confirmWithGuide(game, cands, (cid) => providers.epg(cfg, cid, 6), 14));
   const measuring = check ? checkCandidates(game, streams, cfg) : 0;
   for (const s of streams) s.p = providers.providerOf(s.id);
   if (check && Date.now() - (cardLogged.get(game.id) || 0) > 60000) {
     remember(cardLogged, game.id, Date.now(), 50);
-    diag.log('nba.card', { game: game.id, state: game.state, listMs: t1 - t0, guideMs: Date.now() - t1, looked, kept: streams.length, measured: streams.filter((x) => x.measured).length, cards: streams.filter((x) => x.placeholder).length, measuring });
+    diag.log('nba.card', { game: game.id, state: game.state, listMs: t1 - t0, matchMs: tm - t1, guideMs: Date.now() - tm, looked, kept: streams.length, measured: streams.filter((x) => x.measured).length, cards: streams.filter((x) => x.placeholder).length, measuring });
   }
   return { streams, measuring };
 }
@@ -814,6 +823,8 @@ function createServer(port) {
       const b = await readBody(req), ss = livesession.get(String(b.sid || ''));
       if (!ss) throw new HttpError(404, 'Nothing is playing.');
       const reason = ['manual', 'stalls'].includes(b.reason) ? b.reason : 'manual';
+      // the player asking on its own (stalls) gets the same rule as the server's own switches; the viewer's button always switches
+      if (reason === 'stalls' && ss.standby && !ss.canTake(ss.standby.id)) throw new HttpError(409, 'The other stream isn’t known to carry the same broadcast yet.');
       if (!ss.switchTo(reason, true)) throw new HttpError(409, ss.standby ? 'The other stream isn’t ready yet.' : 'There’s no other stream to switch to.');
       return ss.status();
     },
