@@ -88,7 +88,8 @@ test('the worker says plainly when the SDK is missing, instead of failing', () =
   assert.match(j.error, /ModuleNotFoundError|No module/);
 });
 
-test('VSR after a system upgrade (Fedora 45): installed but its Python gone is "broken", not "not installed", and says what to do', async (t) => {
+// (Linux only: the SDK's own Python environment; on Windows the NVIDIA driver does VSR, so there's nothing installed to break)
+test('VSR after a system upgrade (Fedora 45): installed but its Python gone is "broken", not "not installed", and says what to do', { skip: process.platform === 'win32' && 'Linux only' }, async (t) => {
   const data = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-vsrdata-'));
   const was = { xdg: process.env.XDG_DATA_HOME, py: process.env.STREAMSNAP_VSR_PYTHON };
   process.env.XDG_DATA_HOME = data; delete process.env.STREAMSNAP_VSR_PYTHON;
