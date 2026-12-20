@@ -10,9 +10,15 @@ const net = require('node:net');
 const path = require('node:path');
 
 const SMOKE = process.argv.includes('--smoke-test');
-const ICON = path.join(__dirname, '..', 'public', 'icons', '512.png');
+const ICO = path.join(__dirname, '..', 'public', 'icons', 'streamsnap.ico');
+// (Windows: the .ico, with each size drawn for itself, so the taskbar and Alt+Tab icons aren't a scaled-down 512 px picture)
+const ICON = process.platform === 'win32' ? ICO : path.join(__dirname, '..', 'public', 'icons', '512.png');
+const APP_ID = 'io.github.nbond3040.StreamSnap';
 
 app.setName('StreamSnap');
+// Windows: StreamSnap's own identity on the taskbar (otherwise it's grouped as "Electron", and a pinned StreamSnap opened a second
+// button beside the pin), matching its Start menu entry (ensureStartMenu)
+if (process.platform === 'win32') app.setAppUserModelId(APP_ID);
 if (process.platform === 'linux') app.setDesktopName('streamsnap.desktop');
 if (process.platform === 'linux') app.commandLine.appendSwitch('class', 'streamsnap'); // lets the desktop match the window to the menu entry and icon
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
@@ -140,6 +146,9 @@ async function start() {
   await win.loadURL(url);
   if (SMOKE) {
     const ok = await win.webContents.executeJavaScript("!!document.querySelector('#top') && typeof Player === 'object' && !!document.querySelector('#view')");
+    // (what the server found: the packaged Windows app has to find its own FFmpeg)
+    const info = await fetch(`${url}api/info`).then((r) => r.json()).catch(() => null);
+    if (info) console.log(`SMOKE tools ffmpeg=${info.players.ffmpeg} ffprobe=${info.players.ffprobe} vlc=${info.players.vlc} mpv=${info.players.mpv}`);
     console.log(ok ? 'SMOKE OK' : 'SMOKE FAIL');
     app.exit(ok ? 0 : 1);
   }
@@ -277,9 +286,9 @@ function watchForCrashes(url) {
   // The last run ended without quitting (the whole app crashed, was killed, or the computer went down)?
   if (SMOKE) return;
   const marker = path.join(require('../src/lib/config').dir, 'run.json');
-  const { Crumbs, sample, trend } = require('../src/lib/crumbs');
+  const { Crumbs, sample, trend, askHandles } = require('../src/lib/crumbs');
   const crumbs = new Crumbs(path.join(require('../src/lib/config').dir, 'crumbs.json'));
-  const brief = (s) => s && { procs: s.procs.map(({ type, mb, fds, maps }) => ({ type, mb, fds, maps })), server: s.node, shm: s.shm, live: s.live };
+  const brief = (s) => s && { procs: s.procs.map(({ type, mb, fds, maps, handles }) => ({ type, mb, fds, maps, ...(handles != null ? { handles } : {}) })), server: s.node, shm: s.shm, live: s.live };
   try {
     const last = JSON.parse(fs.readFileSync(marker, 'utf8'));
     if (last && !last.clean) {
@@ -295,14 +304,15 @@ function watchForCrashes(url) {
   let resLogged = 0, leakReloadAt = 0;
   setInterval(() => {
     const inMain = !!process.env.STREAMSNAP_SERVER_IN_MAIN;
-    let s; try { s = sample(app.getAppMetrics(), inMain ? process.memoryUsage() : serverStatus.mem, { live: inMain ? require('../src/lib/health').active() : serverStatus.live }); } catch { return; }
+    let s; try { const m = app.getAppMetrics(); askHandles(m.map((p) => p.pid)); s = sample(m, inMain ? process.memoryUsage() : serverStatus.mem, { live: inMain ? require('../src/lib/health').active() : serverStatus.live }); } catch { return; }
     crumbs.add(s);
     // A window leaking open files ran out at about 2,940 on Dec 13 (every request refused, then a crash): well before that, reload
     // it the way a crashed one is (it offers to carry on with what was playing), at most every 10 minutes.
     const tab = s.procs.find((p) => p.type === 'Tab');
-    if (tab && (tab.fds > 1500 || tab.maps > 20000) && Date.now() - leakReloadAt > 600000) {
+    // (Windows: its handles, a few hundred to two thousand normally; the same leak would have been many thousands)
+    if (tab && (tab.fds > 1500 || tab.maps > 20000 || tab.handles > 12000) && Date.now() - leakReloadAt > 600000) {
       leakReloadAt = Date.now();
-      diag.log('app.leak', { proc: 'window', fds: tab.fds, maps: tab.maps, mb: tab.mb });
+      diag.log('app.leak', { proc: 'window', fds: tab.fds, maps: tab.maps, handles: tab.handles, mb: tab.mb });
       reload('resources');
     }
     // in the ordinary report too, every 5 minutes (what grows over an evening shows without a crash)
@@ -390,7 +400,23 @@ function dumpsSince(t) {
   return n;
 }
 
+/**
+ * Windows: a Start menu entry for the portable app, as Linux gets an app-menu entry at every start (lib/desktop.js): made the first
+ * time, and pointed at the new place when the folder was moved. Not when run from a source checkout (that's `electron` itself), or
+ * with STREAMSNAP_NO_DESKTOP set.
+ */
+function ensureStartMenu() {
+  if (process.platform !== 'win32' || !app.isPackaged || process.env.STREAMSNAP_NO_DESKTOP || SMOKE) return;
+  try {
+    const link = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'StreamSnap.lnk');
+    const want = { target: process.execPath, cwd: path.dirname(process.execPath), description: 'Movies, shows and Live TV', icon: ICO, iconIndex: 0, appUserModelId: APP_ID };
+    let have = null; try { have = shell.readShortcutLink(link); } catch { /* none yet */ }
+    if (have && have.target === want.target && have.icon === want.icon) return;
+    shell.writeShortcutLink(link, have ? 'replace' : 'create', want);
+  } catch { /* no Start menu folder: the app works without it */ }
+}
+
 // opened again: bring the window up (show it too: one that never appeared stayed hidden when StreamSnap was opened again)
 app.on('second-instance', () => { if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); if (!win.isVisible()) win.show(); win.focus(); } });
 app.on('window-all-closed', () => app.quit());
-app.whenReady().then(start);
+app.whenReady().then(() => { ensureStartMenu(); return start(); });

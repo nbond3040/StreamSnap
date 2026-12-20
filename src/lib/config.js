@@ -3,14 +3,23 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const dir = process.env.STREAMSNAP_HOME ||
-  path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'streamsnap');
+/** Where settings and data live: ~/.config/streamsnap; on Windows %APPDATA%\StreamSnap, unless an earlier version already made
+ *  ~/.config/streamsnap there (that one keeps being used, so nothing is lost). */
+function homeDir(env = process.env, platform = process.platform, exists = fs.existsSync, home = os.homedir()) {
+  if (env.STREAMSNAP_HOME) return env.STREAMSNAP_HOME;
+  const unix = path.join(env.XDG_CONFIG_HOME || path.join(home, '.config'), 'streamsnap');
+  if (platform !== 'win32' || !env.APPDATA || env.XDG_CONFIG_HOME || exists(unix)) return unix;
+  return path.join(env.APPDATA, 'StreamSnap');
+}
+const dir = homeDir();
 const configFile = path.join(dir, 'config.json');
 const dataFile = path.join(dir, 'data.json');
 
-function systemLanguage() {
-  const raw = process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || process.env.LANGUAGE || 'en';
-  const code = raw.split(/[_.:@-]/)[0].toLowerCase();
+/** The computer's language: LANG and friends (Linux), else the system's locale (Windows sets none of them: it was always English). */
+function systemLanguage(env = process.env, intl = () => Intl.DateTimeFormat().resolvedOptions().locale) {
+  let raw = env.LC_ALL || env.LC_MESSAGES || env.LANG || env.LANGUAGE || '';
+  if (!raw || /^(C|POSIX)(\.|$)/i.test(raw)) { try { raw = intl() || ''; } catch { raw = ''; } }
+  const code = String(raw || 'en').split(/[_.:@-]/)[0].toLowerCase();
   return /^[a-z]{2}$/.test(code) ? code : 'en';
 }
 
@@ -108,4 +117,4 @@ const timed = (name, fn) => require('./diag').timeSync(name, fn, 15);
 function loadData() { return timed('read data.json', () => ({ ...DATA_DEFAULTS, ...readJson(dataFile, {}) })); }
 function saveData(data) { timed('write data.json', () => writeJson(dataFile, data)); }
 
-module.exports = { DEFAULTS, loadConfig, saveConfig, loadData, saveData, dir };
+module.exports = { DEFAULTS, loadConfig, saveConfig, loadData, saveData, dir, homeDir, systemLanguage };

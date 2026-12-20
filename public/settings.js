@@ -254,6 +254,10 @@ async function settings(sectionId, focusId) {
     { id: 'liveVsr', sec: 'live', group: 'Watching', label: 'RTX Video Super Resolution', hint: 'NVIDIA’s AI model enlarges channels under 1080p on your graphics card. Also the AI button, or U, in the player.',
       keys: 'vsr rtx nvidia ai upscale upscaling super resolution sharpen picture quality', when: () => !!(vsr && vsr.available),
       render: () => seg('liveVsr', [['off', 'Off'], ['streaming', 'Streaming ultra'], ['ultra', 'Ultra']], { value: vsrOn, onSet: (v) => save(v === 'off' ? { liveVsr: false } : { liveVsr: true, liveVsrMode: v }) }) },
+    // Windows: the NVIDIA driver enlarges video in Chromium windows itself (StreamSnap's included): nothing to install, one switch
+    { id: 'liveVsrWin', sec: 'live', group: 'Watching', label: 'RTX Video Super Resolution', keys: 'vsr rtx nvidia ai upscale upscaling super resolution sharpen picture quality',
+      hint: 'On Windows NVIDIA’s driver does this for StreamSnap’s window: in the NVIDIA app, Graphics > Global settings > RTX Video Enhancement, turn on Super Resolution. It enlarges anything under the window’s size, Live TV and films alike.',
+      when: () => !!(info.desktop && info.desktop.windows && info.encoder && info.encoder.nvenc && !(vsr && vsr.available)), render: () => h('span', { class: 'subtle' }, 'In the NVIDIA app') },
     { id: 'liveTextSize', sec: 'live', group: 'Browsing channels', label: 'Text size', keys: 'font text size big large guide readable',
       render: () => seg('liveTextSize', [['standard', 'Standard'], ['large', 'Large'], ['xlarge', 'Extra large']], { onSet: async (v) => { document.documentElement.dataset.livesize = v; await save({ liveTextSize: v }); } }) },
     { id: 'liveLayout', sec: 'live', group: 'Browsing channels', label: 'Category list', keys: 'layout categories sidebar dropdown drill menu',

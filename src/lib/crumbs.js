@@ -36,10 +36,31 @@ function limits() {
   return out;
 }
 
+/**
+ * Windows has no /proc: what stands in for open files there is each process's handle count (a socket, file or event each), asked
+ * of PowerShell at most every 2 minutes, in the background. A window leaking connections shows as handles growing, as it showed as
+ * open files on Linux. -> Map(pid -> handles), via `done`.
+ */
+let handles = new Map(), handlesAt = 0, asking = false;
+function askHandles(pids, { platform = process.platform, now = Date.now(), run = require('child_process').execFile } = {}) {
+  if (platform !== 'win32' || asking || now - handlesAt < 120000 || !pids.length) return;
+  asking = true; handlesAt = now;
+  const ids = pids.filter((p) => Number.isInteger(p) && p > 0).join(',');
+  run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `Get-Process -Id ${ids} -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Id) $($_.HandleCount)" }`],
+    { timeout: 20000, windowsHide: true }, (err, stdout) => {
+      asking = false;
+      if (err && !stdout) return;
+      const m = new Map();
+      for (const line of String(stdout || '').split(/\r?\n/)) { const [a, b] = line.trim().split(/\s+/).map(Number); if (a > 0 && b >= 0) m.set(a, b); }
+      if (m.size) handles = m;
+    });
+}
+
 /** metrics: Electron's app.getAppMetrics(). node: process.memoryUsage() of the server's process. */
 function sample(metrics, node, extra = {}) {
   const procs = metrics.filter((p) => ['Browser', 'Tab', 'GPU', 'Utility'].includes(p.type))
-    .map((p) => proc(p.pid, p.type !== 'Utility' ? p.type : /streamsnap/i.test(p.name || '') ? 'Server' : (p.serviceName || p.name || 'utility').replace(/^.*\./, ''), (p.memory && p.memory.workingSetSize) || 0));
+    .map((p) => proc(p.pid, p.type !== 'Utility' ? p.type : /streamsnap/i.test(p.name || '') ? 'Server' : (p.serviceName || p.name || 'utility').replace(/^.*\./, ''), (p.memory && p.memory.workingSetSize) || 0))
+    .map((p) => (handles.has(p.pid) ? { ...p, handles: handles.get(p.pid) } : p));
   return { t: Date.now(), procs, node: node && { rssMB: Math.round(node.rss / 1048576), heapMB: Math.round(node.heapUsed / 1048576),
     externalMB: Math.round(node.external / 1048576), buffersMB: Math.round((node.arrayBuffers || 0) / 1048576) }, shm: shm(), ...extra };
 }
@@ -51,7 +72,7 @@ function trend(list) {
   for (const p of b.procs) {
     const q = a.procs.find((x) => x.type === p.type && x.pid === p.pid);
     if (!q) continue;
-    for (const k of ['mb', 'fds', 'maps']) if (p[k] != null && q[k] != null && p[k] - q[k] > Math.max(50, q[k] * 0.25)) out.push({ what: `${p.type} ${k}`, from: q[k], to: p[k], grew: (p[k] - q[k]) / Math.max(1, q[k]) });
+    for (const k of ['mb', 'fds', 'maps', 'handles']) if (p[k] != null && q[k] != null && p[k] - q[k] > Math.max(50, q[k] * 0.25)) out.push({ what: `${p.type} ${k}`, from: q[k], to: p[k], grew: (p[k] - q[k]) / Math.max(1, q[k]) });
   }
   if (a.node && b.node) for (const k of ['buffersMB', 'externalMB', 'heapMB']) if (b.node[k] - a.node[k] > Math.max(100, a.node[k] * 0.5)) out.push({ what: `server ${k}`, from: a.node[k], to: b.node[k], grew: (b.node[k] - a.node[k]) / Math.max(1, a.node[k]) });
   if (a.shm && b.shm && b.shm.usedMB - a.shm.usedMB > 200) out.push({ what: 'shared memory MB', from: a.shm.usedMB, to: b.shm.usedMB, grew: (b.shm.usedMB - a.shm.usedMB) / Math.max(1, a.shm.usedMB) });
@@ -74,4 +95,4 @@ class Crumbs {
   }
 }
 
-module.exports = { Crumbs, sample, trend, proc, limits };
+module.exports = { Crumbs, sample, trend, proc, limits, askHandles, _setHandles(m) { handles = m; handlesAt = 0; asking = false; } };

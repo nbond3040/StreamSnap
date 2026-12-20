@@ -1,0 +1,45 @@
+name: Windows
+# The whole test suite on Windows, the portable ZIP built (with its own FFmpeg and exe icon), and the packaged StreamSnap.exe started
+# for real: its window loads and it finds the FFmpeg that comes with it (with nothing else on PATH).
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+jobs:
+  test-and-package:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: FFmpeg for the tests (Live TV, conversions)
+        run: choco install ffmpeg -y --no-progress
+      - run: npm ci
+      - name: Tests
+        run: npm test
+      - name: Package
+        run: |
+          npm install --no-save --package-lock=false resedit
+          python packaging/windows.py
+      - name: Start the packaged app
+        shell: pwsh
+        run: |
+          Expand-Archive dist/StreamSnap-Windows-x64.zip -DestinationPath out
+          $env:STREAMSNAP_HOME = "$env:RUNNER_TEMP\streamsnap-home"
+          $env:Path = "C:\Windows\system32;C:\Windows;C:\Windows\System32\WindowsPowerShell\v1.0"   # only the bundled FFmpeg to find
+          $p = Start-Process out\StreamSnap\StreamSnap.exe -ArgumentList '--smoke-test' -RedirectStandardOutput smoke.txt -RedirectStandardError smoke-err.txt -PassThru
+          if (-not $p.WaitForExit(180000)) { Stop-Process -Id $p.Id -Force; throw 'StreamSnap.exe did not finish in 3 minutes' }
+          Get-Content smoke.txt
+          Get-Content smoke-err.txt -Tail 20
+          $out = Get-Content smoke.txt -Raw
+          if ($out -notmatch 'SMOKE OK') { throw 'the window did not load' }
+          if ($out -notmatch 'ffmpeg=true' -or $out -notmatch 'ffprobe=true') { throw 'the bundled FFmpeg was not found' }
+          (Get-Item out\StreamSnap\StreamSnap.exe).VersionInfo | Format-List FileDescription, ProductName, FileVersion
+      - uses: actions/upload-artifact@v4
+        with:
+          name: StreamSnap-Windows-x64
+          path: dist/StreamSnap-Windows-x64.zip

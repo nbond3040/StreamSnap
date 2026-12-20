@@ -1,4 +1,6 @@
 'use strict';
+// Windows: FFmpeg, VLC and mpv where Windows keeps them, on PATH for everything below (lib/winenv.js)
+const winTools = require('./lib/winenv').extendPath();
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -735,7 +737,7 @@ function createServer(port) {
     },
     async 'GET /api/info'() {
       await gpuenc.detect();
-      return { players: player.available(), encoder: gpuenc.report(), vsr: vsr.report(), desktop: { app: host.desktop(), linux: process.platform === 'linux', wayland: !!process.env.WAYLAND_DISPLAY }, languages: Object.fromEntries(Object.entries(LANGS).map(([k, v]) => [k, v.name])) };
+      return { players: player.available(), encoder: gpuenc.report(), vsr: vsr.report(), desktop: { app: host.desktop(), linux: process.platform === 'linux', windows: process.platform === 'win32', wayland: !!process.env.WAYLAND_DISPLAY }, languages: Object.fromEntries(Object.entries(LANGS).map(([k, v]) => [k, v.name])) };
     },
     async 'GET /api/catalog'(req, q) {
       return cinemeta.catalog(q.get('type'), { search: q.get('q') || '', genre: q.get('genre') || '', skip: q.get('skip') || 0 });
@@ -1264,7 +1266,7 @@ function createServer(port) {
   };
 
   diag.start(() => health.active() > 0);
-  diag.log('app.start', { port, pid: process.pid });
+  diag.log('app.start', { port, pid: process.pid, ...(winTools.length ? { toolsFrom: winTools.join(' ; ').slice(0, 300) } : {}) });
   // the providers' channel lists, fetched once the app is up rather than when a game card or the guide first needs them
   setTimeout(() => { const cfg = config.loadConfig(); if (providers.configured(cfg)) providers.catalog(cfg).catch(() => {}); }, 3000).unref();
   const sampler = setInterval(() => health.sample(), 5000);

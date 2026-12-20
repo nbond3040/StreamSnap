@@ -39,6 +39,7 @@ function detect() {
     const py = python();
     if (String(process.env.STREAMSNAP_VSR || '').toLowerCase() === 'off') state.detail = 'turned off (STREAMSNAP_VSR=off)';
     else if (!gpuenc._state.nvenc) state.detail = 'needs the NVIDIA encoder';
+    else if (process.platform === 'win32') state.detail = 'on Windows the NVIDIA driver does RTX Video Super Resolution for the window (NVIDIA app: RTX Video Enhancement)';
     else if (!py) state.detail = 'the NVIDIA VFX SDK isn’t installed (bin/install-vsr.sh)';
     else {
       const t0 = Date.now();

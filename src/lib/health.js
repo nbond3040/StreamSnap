@@ -5,6 +5,7 @@
 const fs = require('fs');
 const os = require('os');
 const diag = require('./diag');
+const cpuload = require('./cpuload');
 
 const streams = new Map();            // key -> entry, for streams that are running right now
 const TICK = 100;                     // Linux clock ticks per second (USER_HZ)
@@ -98,7 +99,7 @@ function inKbps(e) {
 }
 
 /** 'ok' | 'provider' | 'local' | 'unknown' */
-function verdict(e, cores = os.cpus().length, load = os.loadavg()[0]) {
+function verdict(e, cores = os.cpus().length, load = cpuload.load()) {
   if (Date.now() - e.startedAt < 5000) return 'unknown';
   if (e.mode === 'direct') {
     const k = inKbps(e);
@@ -156,7 +157,8 @@ function appCpu() {
   } catch { return null; }
 }
 function sample() {
-  const load = Math.round(os.loadavg()[0] * 10) / 10;
+  cpuload.tick();
+  const load = Math.round(cpuload.load() * 10) / 10;
   const a = appCpu();
   if (a) { const total = a.window + a.gpu + a.app + a.other + a.ffmpeg; if ((streams.size && ++ticks % 3 === 0) || total >= 200) diag.log('appcpu', { ...a, total, load }); }
   for (const e of streams.values()) {
