@@ -23,9 +23,22 @@ const feed = require('./feed-score');
 // ---------- time ----------
 const ZONES = { EST: 'America/New_York', EDT: 'America/New_York', ET: 'America/New_York', CST: 'America/Chicago', CDT: 'America/Chicago', CT: 'America/Chicago',
   PST: 'America/Los_Angeles', PDT: 'America/Los_Angeles', PT: 'America/Los_Angeles', GMT: 'UTC', UTC: 'UTC', BST: 'Europe/London', UK: 'Europe/London', CET: 'Europe/Paris' };
+// Making a time-zone formatter is slow (tens of microseconds): one was made for every channel name with a time in it, and reading
+// the Events slots of two providers' lists took the app's server 3-4 s (a freeze, each time the background quality check rebuilt its
+// list). One formatter per zone, and each zone's offset remembered per quarter hour (daylight saving changes on the hour).
+const fmts = new Map();
+const fmt = (tz, opts) => { const k = tz + JSON.stringify(opts); if (!fmts.has(k)) fmts.set(k, new Intl.DateTimeFormat('en-US', { timeZone: tz, ...opts })); return fmts.get(k); };
+const offsets = new Map();
 const offsetMin = (ms, tz) => {
-  const p = {}; for (const x of new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).formatToParts(ms)) p[x.type] = x.value;
-  return (Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour % 24, +p.minute) - Math.floor(ms / 60000) * 60000) / 60000;
+  const k = `${tz}|${Math.floor(ms / 900000)}`;
+  let v = offsets.get(k);
+  if (v == null) {
+    const p = {}; for (const x of fmt(tz, { hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).formatToParts(ms)) p[x.type] = x.value;
+    v = (Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour % 24, +p.minute) - Math.floor(ms / 60000) * 60000) / 60000;
+    if (offsets.size > 5000) offsets.clear();
+    offsets.set(k, v);
+  }
+  return v;
 };
 /** A wall-clock time in a time zone -> epoch ms (daylight saving included). */
 function zoned(y, mo, d, h, mi, tz = 'America/New_York') {
@@ -44,7 +57,7 @@ function nearestYear(mo, d, h, mi, tz, now) {
 const hour12 = (h, ap) => (ap ? (+h % 12) + (/p/i.test(ap) ? 12 : 0) : +h);
 /** Today's date in a time zone, as [y, m, d]. */
 function todayIn(tz, now) {
-  const p = {}; for (const x of new Intl.DateTimeFormat('en-US', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(now)) p[x.type] = x.value;
+  const p = {}; for (const x of fmt(tz, { year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(now)) p[x.type] = x.value;
   return [+p.year, +p.month - 1, +p.day];
 }
 
@@ -310,9 +323,11 @@ function collect(categories, channels, { hidden = [], all = false, offsets = {},
   const catName = new Map(categories.map((c) => [c.id, c.name]));
   const skip = all ? new Set() : new Set(hidden.map(String));
   const slots = [];
+  const kinds = new Map();   // category id -> its kind (worked out once per category, not once per channel)
+  const kindOf = (id, name) => { if (!kinds.has(id)) kinds.set(id, lineup.categoryKind(name)); return kinds.get(id); };
   for (const ch of channels) {
     const cname = catName.get(ch.cat);
-    if (lineup.categoryKind(cname) !== 'events' || skip.has(ch.cat)) continue;
+    if (kindOf(ch.cat, cname) !== 'events' || skip.has(ch.cat)) continue;
     const p = parse(ch.name, now);
     if (!p || p.status === 'end' || p.country !== 'US') continue;
     const catLeague = leagueOfCategory(cname);
