@@ -5,7 +5,7 @@ import * as ScreenOrientation from 'expo-screen-orientation';
 import { VideoView, useVideoPlayer } from 'expo-video';
 import { tagMatches } from '../src/lib/language';
 import { observe } from '../src/lib/feed-score.native';
-import { diagnoseLive, guide, liveProblem, liveSource } from './catalog';
+import { connections, diagnoseLive, guide, liveProblem, liveSource } from './catalog';
 import { log } from './diag';
 import { account, ChannelRow, Guide, listings } from './Live';
 import Storage from '@react-native-async-storage/async-storage';
@@ -406,7 +406,7 @@ function Native({ cfg, session, channel, ts, position, callbacks, paused, fit, s
         // The smallest distance from live this feed reaches is its normal edge.
         edge.current = Math.min(edge.current ?? Infinity, player.currentOffsetFromLive);
       }
-      if (live && advancing && !playedAt) {
+      if (live && advancing && !playedAt && player.status === 'readyToPlay') {
         playedAt = t;
         const v = player.videoTrack || {};
         log('live.playing', { tune, ms: t - t0, height, width: v.size?.width, mime: v.mimeType, kbps: v.bitrate ? Math.round(v.bitrate / 1000) : undefined,
@@ -655,7 +655,8 @@ export default function Playback({ cfg, session, close, select, watch, record, n
   const [checking, setChecking] = useState(false);
   const [problem, setProblem] = useState(null);
   const checked = useRef(new Set());
-  const cooled = useRef(new Set());
+  const cooled = useRef(new Map());   // channel id -> times waited for a free connection
+  const [held, setHeld] = useState(null);   // while waiting: { active, max, waited }
   const [done, finish] = useState(false);
   const [revision, remount] = useState(0);
   const [route, routeTo] = useState({ index: 0, ts: false });
@@ -788,12 +789,15 @@ export default function Playback({ cfg, session, close, select, watch, record, n
       log('live.probe', { ch: channel.label || channel.name, slot: channel.slot + 1, ...d });
       const p = liveProblem(d);
       if (!p || p.retry) return;
-      // Refused, or every connection in use: often this phone's own last connection, which the provider counts for a while after
-      // the player let go. Wait for it to lapse and try once more before saying the channel won't play.
-      if ((d.kind === 'refused' || (d.max > 0 && d.active >= d.max)) && !cooled.current.has(channel.id)) {
-        cooled.current.add(channel.id);
-        log('live.cooldown', { ch: channel.label || channel.name, status: d.status, active: d.active, max: d.max });
-        setProblem({ ...p, cooling: true });
+      // Refused, or every connection in use: another device's, the computer's background checks, or this phone's own last one,
+      // which the provider goes on counting for up to a minute after the player let go. Watch the account's count and start the
+      // moment it frees up (Dec 20: refused for 50 s after the phone had left a channel, then given up on after one 12 s wait).
+      const waits = cooled.current.get(channel.id) || 0;
+      if ((d.kind === 'refused' || (d.max > 0 && d.active >= d.max)) && waits < 3) {
+        cooled.current.set(channel.id, waits + 1);
+        log('live.cooldown', { ch: channel.label || channel.name, status: d.status, active: d.active, max: d.max, wait: waits + 1 });
+        setHeld({ active: d.active, max: d.max, waited: 0 });
+        setProblem({ ...p, cooling: true, since: Date.now() });
         return;
       }
       log('live.problem', { ch: channel.label || channel.name, text: p.text });
@@ -806,9 +810,29 @@ export default function Playback({ cfg, session, close, select, watch, record, n
   }, [waiting]);
   useEffect(() => {
     if (!problem?.cooling || !active) return;
-    const timer = setTimeout(() => { setProblem(null); checked.current.delete(channel.id); restart(); }, 12000);
-    return () => clearTimeout(timer);
-  }, [problem, active]);
+    let gone = false, timer;
+    const ctrl = new AbortController(), since = problem.since || Date.now(), ch = channel.label || channel.name;
+    const again = () => { setProblem(null); setHeld(null); checked.current.delete(channel.id); restart(); };
+    async function poll() {
+      if (gone) return;
+      let c = null;
+      try { c = await connections(account(cfg, channel), ctrl.signal); } catch { /* ask again */ }
+      if (gone) return;
+      const waited = Date.now() - since;
+      if (c && c.max > 0 && c.active < c.max) { log('live.freed', { ch, waitedMs: waited, active: c.active, max: c.max }); return again(); }
+      // (a provider that won't say: just try again after a while)
+      if ((!c || !c.max) && waited >= 12000) { log('live.freed', { ch, waitedMs: waited, unknown: true }); return again(); }
+      if (waited >= 90000) {
+        log('live.problem', { ch, text: problem.text, waitedMs: waited, active: c?.active, max: c?.max });
+        setHeld(null);
+        return setProblem({ ...problem, cooling: false });
+      }
+      if (c) setHeld({ active: c.active, max: c.max, waited });
+      timer = setTimeout(poll, 3000);
+    }
+    timer = setTimeout(poll, 2000);
+    return () => { gone = true; clearTimeout(timer); ctrl.abort(); };
+  }, [problem?.cooling, active]);
   useEffect(() => {
     if (!active || !waiting || delay === null || checking || problem) return;
     const timer = setTimeout(() => {
@@ -828,10 +852,12 @@ export default function Playback({ cfg, session, close, select, watch, record, n
         <Header title={live ? channel.name : session.title.name} back={close} />
         <Notice busy={problem ? !!problem.cooling : (delay !== null || checking)}
           title={problem?.cooling ? 'Waiting for a free connection…' : problem ? 'This channel won’t play' : delay === null ? 'Playback interrupted' : 'Reconnecting…'}
-          text={problem?.cooling ? problem.text.replace(/: close it there, then try again\.$/, '.') + ' Trying again in a few seconds.' :
+          text={problem?.cooling ? `Your provider counts ${held?.max ? `${held.active} of ${held.max}` : 'all'} connection${held?.max === 1 ? '' : 's'} in use: `
+            + 'another device, StreamSnap on your computer, or this phone’s last stream, which the provider keeps counting for up to a minute. '
+            + `It will start as soon as one is free${held?.waited ? ` (waiting ${Math.round(held.waited / 1000)} s)` : ''}.` :
             problem ? problem.text : delay === null ? (live ? 'Try again or choose a different channel.' : 'Try again or pick another source.') :
             checking ? 'Checking with your provider…' : 'Attempt ' + (failures.current + 1) + ' of 4'}
-          retry={(delay === null || problem) && (() => { setProblem(null); checked.current.delete(channel.id); restart(); })}>
+          retry={(delay === null || problem) && (() => { setProblem(null); setHeld(null); checked.current.delete(channel.id); restart(); })}>
           {live && <Button text="Next channel" onPress={() => callbacks.current.step(1)} />}
         </Notice>
         {!!others.length && <View style={s.box}>

@@ -33,6 +33,7 @@ test('phone diagnostics findings: open rate, formats, failures, provider checks'
     { type: 'live.tune', tune: 'b', fmt: 'TS' }, { type: 'live.playing', tune: 'b', ms: 2400 },
     { type: 'live.rebuffer', tune: 'b', ms: 6000 }, { type: 'live.fail', tune: 'b', reason: 'Buffering for 18 seconds', playedS: 95 },
     { type: 'live.probe', kind: 'live', segment: { ok: true, kbps: 5200 } },
+    { type: 'live.cooldown' }, { type: 'live.freed', waitedMs: 21000 }, { type: 'live.cooldown' }, { type: 'live.problem', waitedMs: 90000 },
   ];
   const f = findings(ev).join('\n');
   assert.match(f, /2 attempt\(s\) to open a channel, 1 showed a picture \(50%\)/);
@@ -42,6 +43,7 @@ test('phone diagnostics findings: open rate, formats, failures, provider checks'
   assert.match(f, /connections were all in use at 1 check/);
   assert.match(f, /ok ~5\.2 Mbit\/s/);
   assert.match(f, /Buffering while playing: 1 time/);
+  assert.match(f, /Waited for a free connection 2 time\(s\): freed 1 time\(s\) after 21 s \(median\), still in use after 90 s 1 time/);
   const r = buildReport({ events: ev, app: { version: '0.5.4' }, device: {}, settings: { buffer: 'stable', pass: 'x' }, now: 0 });
   assert.equal(r.kind, 'streamsnap-phone-diagnostics');
   assert.equal(r.settings.pass, undefined);

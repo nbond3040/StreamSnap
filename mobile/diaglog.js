@@ -65,6 +65,11 @@ function findings(events) {
     const seg = probes.filter((e) => e.segment);
     if (seg.length) out.push(`Segment downloads at the checks: ${top(count(seg, (e) => (e.segment.ok ? `ok ~${Math.round(e.segment.kbps / 100) / 10} Mbit/s` : `failed ${e.segment.status || e.segment.error || ''}`)))}.`);
   }
+  const waits = events.filter((e) => e.type === 'live.cooldown');
+  if (waits.length) {
+    const freed = events.filter((e) => e.type === 'live.freed' && !e.unknown), gaveUp = events.filter((e) => e.type === 'live.problem' && e.waitedMs);
+    out.push(`Waited for a free connection ${waits.length} time(s): freed ${freed.length} time(s)${freed.length ? ` after ${Math.round(median(freed.map((e) => e.waitedMs)) / 1000)} s (median)` : ''}, still in use after 90 s ${gaveUp.length} time(s).`);
+  }
   const rebuf = events.filter((e) => e.type === 'live.rebuffer');
   if (rebuf.length) out.push(`Buffering while playing: ${rebuf.length} time(s), ${Math.round(rebuf.reduce((n, e) => n + (e.ms || 0), 0) / 1000)} s in all (longest ${Math.round(Math.max(...rebuf.map((e) => e.ms || 0)) / 1000)} s).`);
   const vf = events.filter((e) => e.type === 'vod.fail');

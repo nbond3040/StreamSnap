@@ -271,6 +271,12 @@ async function diagnoseLive(cfg, id, signal) {
   out.ms = Date.now() - t0;
   return out;
 }
+/** The account's connections in use and allowed, as the provider counts them (an API call: it doesn't take a connection itself). */
+async function connections(cfg, signal) {
+  const info = (await xtream(cfg, '', signal))?.user_info;
+  return info ? { active: Number(info.active_cons) || 0, max: Number(info.max_connections) || 0 } : null;
+}
+
 /** What to tell the viewer, and whether trying the same channel again could help. */
 function liveProblem(d) {
   if (!d) return null;
@@ -335,4 +341,4 @@ async function collection(cfg, id) {
   return c && { name: c.name, parts: c.parts.map(p => poster(p)) };
 }
 
-module.exports = { diagnoseLive, liveProblem, PROVIDER_UA, canStream, isHttp, browse, liveSource, settings, guide, providerList, qualities, person, cast, collection };
+module.exports = { diagnoseLive, liveProblem, connections, PROVIDER_UA, canStream, isHttp, browse, liveSource, settings, guide, providerList, qualities, person, cast, collection };
