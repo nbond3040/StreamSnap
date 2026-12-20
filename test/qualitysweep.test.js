@@ -107,3 +107,20 @@ test('sweep: leaves a provider alone while someone else watches on it (the phone
   await sweep._step(o);
   assert.equal(seen.length, before, 'and not asked again straight away');
 });
+
+test('sweep: never checks an account that allows one connection (it would lock the phone out)', async (t) => {
+  const { srv, seen } = provider(); await new Promise((r) => srv.listen(0, r)); t.after(() => srv.close());
+  const real = xtream.clientFor;
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  xtream.clientFor = () => ({ liveUrl: (id, ext) => `${base}/live/u/p/${id}.${ext === 'm3u8' ? 'm3u8' : 'ts'}` });
+  t.after(() => { xtream.clientFor = real; sweep._reset(); });
+  const cfg = { xtreamUrl: base, xtreamUser: 'u', xtreamPass: 'p', liveFormat: 'auto' };
+  let max = 1;
+  const o = { cfg: () => cfg, busy: () => false, wanted: async () => [1, 3], othersOn: async () => 0, maxOn: async () => max };
+  sweep._reset();
+  for (let i = 0; i < 3; i++) await sweep._step(o);
+  assert.equal(seen.length, 0, 'one connection: nothing opened');
+  max = 2; sweep._reset();
+  await sweep._step(o);
+  assert.ok(seen.length > 0, 'two connections: checked');
+});

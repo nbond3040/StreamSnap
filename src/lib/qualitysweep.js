@@ -26,6 +26,10 @@ const notOn = new Map();     // channel id -> when its playlist was a placeholde
 const YIELD_MS = 3 * 60000;
 const yieldUntil = new Map();   // provider index -> until when
 const REFUSED = /answered (401|403|429|45[6-9]|46[0-2]|509|503)\b/;
+// An account that allows one connection isn't checked in the background at all: each check (a playlist, a couple of megabytes
+// of stream) holds the only connection, and the provider goes on counting it for up to a minute after. The phone app was refused
+// (460, "1 of 1 connections in use") again and again, 50 s after it had let go, while this ran up to 120 checks an hour (Dec 20).
+const solo = new Set();   // providers skipped for that, logged once
 const gaveNothing = new Map();   // channel id -> when a check got nothing usable (off air, refused): not tried again for 6 hours
 let queue = [], builtAt = 0, timer = null, running = false, done = [], startedAt = 0;
 const stats = { playlist: 0, measured: 0, placeholders: 0, failed: 0 };
@@ -65,6 +69,12 @@ async function step(o) {
     const id = queue.shift();
     if (id == null || o.busy()) return;
     const p = providers.providerOf(id);
+    const max = o.maxOn ? await o.maxOn(cfg, p).catch(() => 1) : Infinity;
+    if (max <= 1) {
+      queue = queue.filter((x) => providers.providerOf(x) !== p);
+      if (!solo.has(p)) { solo.add(p); diag.log('quality.sweep.skip', { provider: p + 1, why: 'the account allows one connection: a check would lock out the phone and other devices' }); }
+      return;
+    }
     if ((yieldUntil.get(p) || 0) > now) { queue.push(id); return; }
     // (somebody else on this account right now: not now)
     const others = o.othersOn ? await o.othersOn(cfg, p).catch(() => 0) : 0;
@@ -119,4 +129,4 @@ const placeholder = (id, ms = NOT_ON_MS) => Date.now() - (notOn.get(Number(id)) 
 /** When this channel's playlist was last seen finished (0: never). */
 const placeholderAt = (id) => notOn.get(Number(id)) || 0;
 
-module.exports = { start, stop, check, yieldNow, _yieldUntil: yieldUntil, placeholder, placeholderAt, _step: step, _stats: stats, _notOn: notOn, _reset() { queue = []; builtAt = 0; done = []; startedAt = 0; running = false; notOn.clear(); gaveNothing.clear(); yieldUntil.clear(); Object.assign(stats, { playlist: 0, measured: 0, placeholders: 0, failed: 0 }); } };
+module.exports = { start, stop, check, yieldNow, _yieldUntil: yieldUntil, placeholder, placeholderAt, _step: step, _stats: stats, _notOn: notOn, _reset() { queue = []; builtAt = 0; done = []; startedAt = 0; running = false; notOn.clear(); gaveNothing.clear(); yieldUntil.clear(); solo.clear(); Object.assign(stats, { playlist: 0, measured: 0, placeholders: 0, failed: 0 }); } };
