@@ -678,7 +678,7 @@ const Live = (() => {
     el.replaceChildren(h('div', {}, kind === 'spin' && h('div', { class: 'spinner' }), h('div', { class: 'lp-msg' }, msg),
       kind === 'err' && h('div', { class: 'btns' },
         retry && h('button', { class: 'btn', onclick: () => retry() }, 'Try again'),
-        playlist.length > 1 && h('button', { class: 'btn ghost', onclick: () => zap(1) }, 'Next channel ↓'),
+        playlist.length > 1 && h('button', { class: 'btn ghost', onclick: () => zap(1, 'error screen') }, 'Next channel ↓'),
         h('button', { class: 'btn ghost', onclick: close }, 'Back to channels'))));
   }
 
@@ -893,9 +893,12 @@ const Live = (() => {
   $('#lpInfo').style.cursor = 'pointer'; $('#lpName').parentElement.style.cursor = 'pointer';
 
   const setFavIcon = () => { const b = $('#lpFav'); b.classList.toggle('on', fav.has(current.id)); setIcon(b.firstElementChild, fav.has(current.id) ? 'starFill' : 'star'); };
-  const zap = (d) => {
+  // (how: what asked for the next channel, for the report: a channel change by hand looks the same as the app's own otherwise)
+  const zap = (d, how = 'key') => {
     if (!playlist.length || (playlist.length === 1 && idx === 0)) return;
+    const from = current ? current.id : null;
     idx = idx < 0 ? (d > 0 ? 0 : playlist.length - 1) : (idx + d + playlist.length) % playlist.length; // idx is -1 when the watched channel isn't in the guide's current list
+    Diag.log('live.zap', { how, from: from != null ? `live:${from}` : '', to: playlist[idx] ? `live:${playlist[idx].id}` : '' });
     tune();
   };
 
@@ -964,7 +967,7 @@ const Live = (() => {
     } else if (n === 1) { Diag.log('live.ladder', { step: 'restart', strike: n }); toast('Picture kept stalling, so the channel was restarted.'); tune(true, current); return; }
     warn.replaceChildren(h('span', {}, `This channel keeps ${reason === 'dropped' ? 'dropping frames' : 'stalling'}; your computer may be struggling with it.`),
       h('button', { class: 'btn sm', onclick: () => { warn.hidden = true; refresh(); } }, 'Refresh'),
-      playlist.length > 1 && h('button', { class: 'btn ghost sm', onclick: () => { warn.hidden = true; zap(1); } }, 'Next channel'),
+      playlist.length > 1 && h('button', { class: 'btn ghost sm', onclick: () => { warn.hidden = true; zap(1, 'stalling warning'); } }, 'Next channel'),
       h('button', { class: 'btn ghost sm', onclick: () => (warn.hidden = true) }, 'Dismiss'));
     warn.hidden = false;
   }, onDrift: (ms, n) => {
@@ -1049,8 +1052,8 @@ const Live = (() => {
   }
 
   $('#lpBack').onclick = close;
-  $('#lpPrev').onclick = () => zap(-1);
-  $('#lpNext').onclick = () => zap(1);
+  $('#lpPrev').onclick = () => zap(-1, 'button');
+  $('#lpNext').onclick = () => zap(1, 'button');
   $('#lpFull').onclick = fullscreen;
   // volume: a slider beside mute (← / → and the controller's d-pad left / right too), remembered between channels and sessions
   const recallVol = () => { try { const v = parseFloat(localStorage.getItem('ss.live.volume')); return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 1; } catch { return 1; } };
@@ -1123,7 +1126,7 @@ const Live = (() => {
       paused: video.paused, volume: Math.round(video.volume * 100) / 100, muted: video.muted, fullscreen: !!document.fullscreenElement }),
     ctl(action, v) {
       if (action === 'toggle') video.paused ? video.play().catch(() => {}) : video.pause();
-      else if (action === 'channel') zap(v > 0 ? 1 : -1);
+      else if (action === 'channel') zap(v > 0 ? 1 : -1, 'remote');
       else if (action === 'volume') setVol(v);
       else if (action === 'mute') $('#lpMute').click();
       else if (action === 'fullscreen') fullscreen();
