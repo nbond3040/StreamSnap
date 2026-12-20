@@ -71,3 +71,11 @@ test('align: how much later one copy carries its sound against its picture than 
   assert.ok(same && Math.abs(same.rel) < 0.03, JSON.stringify(same));
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('align: ffprobe\'s packet list read the same with Windows line endings (every join there fell back to the clock)', () => {
+  const text = '0,0.100000,564,K__\n1,0.120000,1128,K__\n0,0.140000,1692,___\n0,video\n1,audio\n';
+  const unix = align.parsePackets(text), win = align.parsePackets(text.replace(/\n/g, '\r\n'));
+  assert.equal(unix.length, 3);
+  assert.deepEqual(win, unix);
+  assert.deepEqual(win.map((p) => [p.v, p.key]), [[true, true], [false, true], [true, false]]);
+});

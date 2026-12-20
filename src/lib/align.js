@@ -50,8 +50,12 @@ async function envelope(ts) {
 /** Where the audio and video packets of an MPEG-TS stretch are: [{ v: bool, pts, pos, key }] in file order. */
 async function packets(ts) {
   const out = await run('ffprobe', ['-v', 'error', '-f', 'mpegts', '-i', 'pipe:0', '-show_entries', 'stream=index,codec_type:packet=stream_index,pts_time,pos,flags', '-of', 'csv=p=0'], ts);
-  if (!out) return null;
-  const types = {}, list = [], lines = out.toString().split('\n').map((l) => l.split(','));
+  return out ? parsePackets(out.toString()) : null;
+}
+/** ffprobe's packet list (csv) -> [{ v, pts, pos, key }]. (Windows' ffprobe ends its lines with \r\n: "video\r" matched no stream,
+ *  so no packet was found there and every switch between copies was joined by the clock instead of by sound.) */
+function parsePackets(text) {
+  const types = {}, list = [], lines = String(text).split(/\r?\n/).map((l) => l.split(',').map((x) => x.trim()));
   for (const f of lines) if (f.length === 2 && /^(video|audio|subtitle|data)$/.test(f[1])) types[f[0]] = f[1];   // (listed after the packets)
   for (const f of lines) {
     if (f.length < 4) continue;
@@ -207,4 +211,4 @@ async function avOffset(aBuf, bBuf, why = {}) {
   return { rel: Math.round((sa.d - sv.d) * 1000) / 1000, audioScore: sa.score, videoScore: sv.score, audioShift: Math.round(sa.d * 1000) / 1000, videoShift: Math.round(sv.d * 1000) / 1000 };
 }
 
-module.exports = { joinPoint, lineup, avOffset, motion, timedEnvelope, match, envelope, envelopeOf, packets, RATE };
+module.exports = { joinPoint, lineup, avOffset, motion, timedEnvelope, match, envelope, envelopeOf, packets, parsePackets, RATE };

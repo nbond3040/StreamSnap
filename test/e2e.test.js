@@ -44,7 +44,8 @@ test('end to end against mock Torrentio/Cinemeta', async (t) => {
   const cfg = await r.json();
   assert.equal(cfg.realDebridKey, undefined);
   assert.equal(cfg.hasRealDebridKey, true);
-  assert.equal(fs.statSync(path.join(home, 'config.json')).mode & 0o777, 0o600);
+  // (owner-only file permissions are a Unix thing: on Windows the user's own profile folder keeps it private)
+  if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(home, 'config.json')).mode & 0o777, 0o600);
 
   const res = await (await fetch(base + '/api/streams?type=movie&id=tt0000001')).json();
   assert.deepEqual(res.picks.map((p) => p.resolution), ['2160p', '1080p', '720p']);
