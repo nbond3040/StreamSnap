@@ -21,6 +21,7 @@ function provider() {
     if (req.url.endsWith('/high.m3u8')) return m3u('#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:5\n#EXTINF:6.0,\na.ts\n');
     if (req.url.endsWith('/2.m3u8')) return m3u('#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\ncard.ts\n#EXT-X-ENDLIST\n');
     if (req.url.endsWith('/3.m3u8')) return m3u('#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:9\n#EXTINF:6.0,\nb.ts\n');
+    if (req.url.endsWith('/7.ts')) { res.writeHead(460); return res.end(); }   // the account's connections are all in use (one provider's answer)
     res.writeHead(404); res.end();
   });
   return { srv, seen };
@@ -81,4 +82,28 @@ test('check: a placeholder is told from its playlist alone, no video fetched; th
   // a stopped check says so, and is not counted as "nothing there"
   const ac = new AbortController(); ac.abort();
   assert.equal((await sweep.check(cfg, 3, { signal: ac.signal })).how, 'stopped');
+});
+
+test('sweep: leaves a provider alone while someone else watches on it (the phone app), and backs off when it refuses (460)', async (t) => {
+  const { srv, seen } = provider(); await new Promise((r) => srv.listen(0, r)); t.after(() => srv.close());
+  const real = xtream.clientFor;
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  xtream.clientFor = () => ({ liveUrl: (id, ext) => `${base}/live/u/p/${id}.${ext === 'm3u8' ? 'm3u8' : 'ts'}` });
+  t.after(() => { xtream.clientFor = real; sweep._reset(); });
+  const cfg = { xtreamUrl: base, xtreamUser: 'u', xtreamPass: 'p', liveFormat: 'ts' };
+  let others = 1;
+  const o = { cfg: () => cfg, busy: () => false, wanted: async () => [3, 7], othersOn: async () => others };
+  sweep._reset();
+  await sweep._step(o);
+  assert.equal(seen.length, 0, 'someone is watching on this account: nothing opened');
+  assert.ok(sweep._yieldUntil.get(0) > Date.now());
+  // nobody else on it: checked; a refusal (460) puts the provider aside too
+  others = 0; sweep._yieldUntil.clear();
+  await sweep._step(o);   // channel 3
+  await sweep._step(o);   // channel 7: 460
+  assert.ok(seen.some((u) => u.endsWith('/7.ts')));
+  assert.ok(sweep._yieldUntil.get(0) > Date.now(), 'refused: left alone for a while');
+  const before = seen.length;
+  await sweep._step(o);
+  assert.equal(seen.length, before, 'and not asked again straight away');
 });

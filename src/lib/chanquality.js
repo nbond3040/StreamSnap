@@ -87,7 +87,7 @@ function cancelChecks() { for (const ac of checks) ac.abort(); checks.clear(); }
 const checking = () => checks.size > 0;
 
 /** Check one channel without watching it: read its first couple of megabytes (or 6 s), then let go of the connection. */
-async function measure(id, url, { maxBytes = 2.5e6, maxMs = 6000, signal } = {}) {
+async function measure(id, url, { maxBytes = 2.5e6, maxMs = 6000, signal, why = {} } = {}) {
   const ac = new AbortController();
   if (signal) { if (signal.aborted) return null; signal.addEventListener('abort', () => ac.abort(), { once: true }); }
   checks.add(ac);
@@ -100,7 +100,7 @@ async function measure(id, url, { maxBytes = 2.5e6, maxMs = 6000, signal } = {})
     const reader = r.body.getReader();
     while (size < maxBytes) { const { value, done } = await reader.read(); if (done) break; chunks.push(Buffer.from(value)); size += value.length; }
     reader.cancel().catch(() => {});
-  } catch (e) { if (!size) { diag.log('channel.measure', { key: String(id), ok: false, error: String(e.message || e).slice(0, 80) }); return null; } }
+  } catch (e) { if (!size) { why.error = String(e.message || e).slice(0, 80); diag.log('channel.measure', { key: String(id), ok: false, error: why.error }); return null; } }
   finally { clearTimeout(timer); ac.abort(); checks.delete(ac); }
   const info = await analyze(Buffer.concat(chunks));
   diag.log('channel.measure', { key: String(id), ok: !!info.height, ms: Date.now() - t0, mb: Math.round(size / 1e5) / 10 });

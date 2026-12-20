@@ -44,7 +44,8 @@ class Xtream {
   async account() {
     const u = (await this.api('')).user_info;
     if (!u || Number(u.auth) !== 1) throw new Error('The server rejected the username or password.');
-    return { status: u.status || 'Active', expires: Number(u.exp_date) > 0 ? Number(u.exp_date) * 1000 : null, maxConnections: Number(u.max_connections) || null };
+    return { status: u.status || 'Active', expires: Number(u.exp_date) > 0 ? Number(u.exp_date) * 1000 : null, maxConnections: Number(u.max_connections) || null,
+      active: Number.isFinite(Number(u.active_cons)) ? Number(u.active_cons) : null };
   }
 
   categories() {

@@ -19,6 +19,13 @@ const { PROVIDER_UA } = require('./xtream');
 
 const TICK_MS = 15000, FRESH_MS = 24 * 3600000, NOT_ON_MS = 60 * 60000, PER_HOUR = 120, START_AFTER_MS = 2 * 60000;
 const notOn = new Map();     // channel id -> when its playlist was a placeholder
+// A provider someone else is watching on (the phone app, another device: the provider counts their connection) is left alone for a
+// while. Each check takes the account's connection for a few seconds, every 15 s: a provider that drops the oldest connection when
+// a new one comes cut the phone's stream off again and again (it "almost never" opened), one that refuses answered 460 to each
+// check instead (20 times in a row on Dec 18).
+const YIELD_MS = 3 * 60000;
+const yieldUntil = new Map();   // provider index -> until when
+const REFUSED = /answered (401|403|429|45[6-9]|46[0-2]|509|503)\b/;
 const gaveNothing = new Map();   // channel id -> when a check got nothing usable (off air, refused): not tried again for 6 hours
 let queue = [], builtAt = 0, timer = null, running = false, done = [], startedAt = 0;
 const stats = { playlist: 0, measured: 0, placeholders: 0, failed: 0 };
@@ -57,6 +64,11 @@ async function step(o) {
     }
     const id = queue.shift();
     if (id == null || o.busy()) return;
+    const p = providers.providerOf(id);
+    if ((yieldUntil.get(p) || 0) > now) { queue.push(id); return; }
+    // (somebody else on this account right now: not now)
+    const others = o.othersOn ? await o.othersOn(cfg, p).catch(() => 0) : 0;
+    if (others > 0) { yieldUntil.set(p, now + YIELD_MS); queue.push(id); diag.log('quality.sweep.yield', { provider: p + 1, active: others, why: 'in use elsewhere' }); return; }
     done.push(now);
     await one(cfg, id, o);
   } finally { running = false; }
@@ -75,8 +87,10 @@ async function check(cfg, id, { signal } = {}) {
     if (info && info.complete) { notOn.set(Number(id), Date.now()); return { how: 'placeholder' }; }
     if (info && info.height && info.kbps) { chanquality.record(id, info, 'playlist'); return { how: 'playlist', q: chanquality.get(id) }; }
   }
-  const q = await chanquality.measure(id, providers.liveUrl(cfg, id), { signal });
+  const why = {};
+  const q = await chanquality.measure(id, providers.liveUrl(cfg, id), { signal, why });
   if (q) return { how: 'measured', q };
+  if (REFUSED.test(why.error || '')) return { how: 'refused', error: why.error };   // (the account's connections are in use)
   if (signal && signal.aborted) return { how: 'stopped' };
   if (chanquality.placeholderSince(id, 60000)) { notOn.set(Number(id), Date.now()); return { how: 'placeholder' }; }
   return { how: 'nothing' };
@@ -96,6 +110,7 @@ async function one(cfg, id, o) {
   if (r.how === 'placeholder') stats.placeholders++;
   else if (r.how === 'playlist') stats.playlist++;
   else if (r.how === 'measured') stats.measured++;
+  else if (r.how === 'refused') { const p = providers.providerOf(id); yieldUntil.set(p, Date.now() + YIELD_MS); diag.log('quality.sweep.yield', { provider: p + 1, why: r.error }); }
   else if (r.how === 'nothing' && !o.busy()) { gaveNothing.set(id, Date.now()); stats.failed++; }   // (not when it was cut short for something starting to play)
 }
 
@@ -104,4 +119,4 @@ const placeholder = (id, ms = NOT_ON_MS) => Date.now() - (notOn.get(Number(id)) 
 /** When this channel's playlist was last seen finished (0: never). */
 const placeholderAt = (id) => notOn.get(Number(id)) || 0;
 
-module.exports = { start, stop, check, yieldNow, placeholder, placeholderAt, _step: step, _stats: stats, _notOn: notOn, _reset() { queue = []; builtAt = 0; done = []; startedAt = 0; running = false; notOn.clear(); gaveNothing.clear(); Object.assign(stats, { playlist: 0, measured: 0, placeholders: 0, failed: 0 }); } };
+module.exports = { start, stop, check, yieldNow, _yieldUntil: yieldUntil, placeholder, placeholderAt, _step: step, _stats: stats, _notOn: notOn, _reset() { queue = []; builtAt = 0; done = []; startedAt = 0; running = false; notOn.clear(); gaveNothing.clear(); yieldUntil.clear(); Object.assign(stats, { playlist: 0, measured: 0, placeholders: 0, failed: 0 }); } };

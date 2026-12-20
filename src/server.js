@@ -1325,6 +1325,8 @@ function createServer(port) {
     cfg: () => config.loadConfig(),
     // (anything playing counts, a movie too: the sweep's downloads and ffprobe runs ran under a whole episode)
     busy: () => checkers.size > 0 || livesession._sessions.size > 0 || health.activeKinds().length > 0 || [...offline.active.values()].some((a) => a.kind === 'rec'),
+    // someone else watching on this provider (the provider's own count: the phone app, another device)
+    othersOn: async (cfg, p) => (await providers.activeConnections(cfg, p)) - providers.holding(p),
     wanted: async (cfg) => {
       const { categories, channels } = await providers.catalog(cfg);
       const now = Date.now(), d = config.loadData();

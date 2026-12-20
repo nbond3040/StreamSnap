@@ -93,8 +93,22 @@ async function maxConnections(cfg, idx) {
   limits.set(idx, { max, at: Date.now() });
   return max;
 }
+/**
+ * Connections the provider counts on this account right now (its own figure: StreamSnap's, the phone app's, any other device's),
+ * asked at most every 45 s. null when it won't say.
+ */
+const inUse = new Map();   // idx -> { n, at }
+async function activeConnections(cfg, idx) {
+  const hit = inUse.get(idx);
+  if (hit && Date.now() - hit.at < 45000) return hit.n;
+  const p = list(cfg).find((x) => x.idx === idx);
+  let n = null;
+  try { if (p) n = (await p.client.account()).active; } catch { /* unknown */ }
+  inUse.set(idx, { n, at: Date.now() });
+  return n;
+}
 const held = new Map();   // idx -> number of connections open right now (live sessions; recordings are counted by the caller)
 const hold = (idx) => { held.set(idx, (held.get(idx) || 0) + 1); let done = false; return () => { if (!done) { done = true; held.set(idx, Math.max(0, (held.get(idx) || 1) - 1)); } }; };
 const holding = (idx) => held.get(idx) || 0;
 
-module.exports = { list, configured, route, providerOf, publicId, catId, forId, liveUrl, epg, catalog, nameOf, nameKey, maxConnections, hold, holding, OFFSET, _limits: limits };
+module.exports = { list, configured, route, providerOf, publicId, catId, forId, liveUrl, epg, catalog, nameOf, nameKey, maxConnections, activeConnections, hold, holding, OFFSET, _limits: limits, _inUse: inUse };
