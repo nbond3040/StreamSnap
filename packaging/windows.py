@@ -1,6 +1,6 @@
 """Build the portable Windows x64 ZIP: Electron (the version npm ci installed), StreamSnap's own exe icon and name, and FFmpeg.
 
-    python packaging/windows.py [electron.zip] [--ffmpeg ffmpeg.zip | --no-ffmpeg] [--ffmpeg-branch 8.1] [--plain-exe]
+    python packaging/windows.py [electron.zip] [--ffmpeg ffmpeg.zip | --no-ffmpeg] [--ffmpeg-branch 9.1] [--plain-exe]
 
 Electron's archive is downloaded (or taken from the path given) and checked against the checksums the installed electron package
 lists. StreamSnap.exe gets StreamSnap's icon and version details (Task Manager and Explorer say StreamSnap, not Electron): that
@@ -8,7 +8,7 @@ needs Node and the resedit package (npm install --no-save --package-lock=false r
 
 FFmpeg (ffmpeg.exe, ffprobe.exe and their DLLs) goes in resources\\ffmpeg, where the app looks for it first (src/lib/winenv.js): Live
 TV, DVR and format conversion work without installing anything. It is BtbN's GPL build (github.com/BtbN/FFmpeg-Builds, with the
-NVIDIA encoder), the release branch Linux users have (8.1) unless --ffmpeg-branch says otherwise, the shared variant (the two
+NVIDIA encoder), the release branch Linux has (FFmpeg 9 since Fedora 45: 9.1) unless --ffmpeg-branch says otherwise, the shared variant (the two
 programs share their DLLs: about 200 MB instead of 335), checked against the release's own checksums. Its licence goes with it.
 The ZIP is unsigned."""
 import sys as _sys
@@ -90,7 +90,7 @@ def main():
     ap.add_argument('electron', nargs='?', help="Electron's win32-x64 zip (downloaded when not given)")
     ap.add_argument('--ffmpeg', help='a BtbN win64 FFmpeg zip to use instead of downloading one')
     ap.add_argument('--no-ffmpeg', action='store_true', help='leave FFmpeg out (the app then needs one installed)')
-    ap.add_argument('--ffmpeg-branch', default='8.1')
+    ap.add_argument('--ffmpeg-branch', default='9.1')
     ap.add_argument('--plain-exe', action='store_true', help="keep Electron's icon and name on the exe")
     a = ap.parse_args()
 
