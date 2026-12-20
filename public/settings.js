@@ -251,8 +251,13 @@ async function settings(sectionId, focusId) {
       render: () => h('div', { class: 'set-provs' }, provider(false), cfg.xtreamUrl ? provider(true) : null) },
     { id: 'liveDelay', sec: 'live', group: 'Watching', label: 'Live delay', hint: 'More rides out hiccups at the provider; less keeps you closer to live.', keys: 'delay buffer behind live latency stutter buffering',
       render: () => seg('liveDelay', [['low', 'Low · 4 s'], ['balanced', 'Balanced · 8 s'], ['stable', 'Extra stable · 20 s']]) },
-    { id: 'liveVsr', sec: 'live', group: 'Watching', label: 'RTX Video Super Resolution', hint: 'NVIDIA’s AI model enlarges channels under 1080p on your graphics card. Also the AI button, or U, in the player.',
-      keys: 'vsr rtx nvidia ai upscale upscaling super resolution sharpen picture quality', when: () => !!(vsr && vsr.available),
+    { id: 'liveVsr', sec: 'live', group: 'Watching', label: 'RTX Video Super Resolution',
+      hint: () => (vsr && !vsr.available && vsr.installed ? h('span', {}, h('b', {}, 'Not working right now: '), vsr.reason || vsr.detail, ' ', h('button', { type: 'button', class: 'btn ghost sm', onclick: async (e) => {
+        e.target.disabled = true; e.target.textContent = 'Checking…';
+        try { Object.assign(vsr, await api('/vsr/recheck', {})); } catch { /* the reason stays */ }
+        render();
+      } }, 'Check again')) : 'NVIDIA’s AI model enlarges channels under 1080p on your graphics card. Also the AI button, or U, in the player.'),
+      keys: 'vsr rtx nvidia ai upscale upscaling super resolution sharpen picture quality', when: () => !!(vsr && (vsr.available || vsr.installed)),
       render: () => seg('liveVsr', [['off', 'Off'], ['streaming', 'Streaming ultra'], ['ultra', 'Ultra']], { value: vsrOn, onSet: (v) => save(v === 'off' ? { liveVsr: false } : { liveVsr: true, liveVsrMode: v }) }) },
     // Windows: the NVIDIA driver enlarges video in Chromium windows itself (StreamSnap's included): nothing to install, one switch
     { id: 'liveVsrWin', sec: 'live', group: 'Watching', label: 'RTX Video Super Resolution', keys: 'vsr rtx nvidia ai upscale upscaling super resolution sharpen picture quality',

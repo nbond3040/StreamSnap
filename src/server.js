@@ -729,6 +729,8 @@ function createServer(port) {
     },
     // RTX Video Super Resolution for Live TV: waits for the startup test (the player asks once, in the background)
     async 'GET /api/vsr'() { await vsr.detect(); return vsr.report(); },
+    // check again (after bin/install-vsr.sh or a driver update), without restarting StreamSnap
+    async 'POST /api/vsr/recheck'() { await vsr.recheck(); return vsr.report(); },
     // Settings' "Restart now" (drawing settings take effect on a restart): only in the app window
     async 'POST /api/app/restart'() {
       if (!host.desktop()) throw new HttpError(400, 'Restart StreamSnap yourself to apply this.');

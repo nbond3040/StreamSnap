@@ -23,13 +23,26 @@ const TARGET_H = 1080;   // what Live TV converts to at most (gpu.nvencArgs, the
 const state = { checked: false, ok: false, python: '', detail: '', ms: {}, broken: '', used: 0 };
 let checking = null;
 
+/** The environment bin/install-vsr.sh makes. */
+const venv = () => path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'streamsnap', 'vsr');
 /** Where the SDK's Python lives: STREAMSNAP_VSR_PYTHON, or the environment bin/install-vsr.sh makes. */
 function python() {
   if (process.env.STREAMSNAP_VSR_PYTHON) return process.env.STREAMSNAP_VSR_PYTHON;
-  const base = process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share');
-  const p = path.join(base, 'streamsnap', 'vsr', 'bin', 'python');
+  const p = path.join(venv(), 'bin', 'python');
   return fs.existsSync(p) ? p : '';
 }
+/** 'none' (never installed), 'ok', or 'broken': installed, but its Python is gone. A system upgrade that moves to a new Python
+ *  (Fedora 45) removes the one the environment was made with: its bin/python then points at nothing. */
+function installState() {
+  if (process.env.STREAMSNAP_VSR_PYTHON) return 'ok';
+  const p = path.join(venv(), 'bin', 'python');
+  let link = false; try { fs.lstatSync(p); link = true; } catch { /* none */ }
+  if (fs.existsSync(p)) return 'ok';
+  return link || fs.existsSync(venv()) ? 'broken' : 'none';
+}
+const REINSTALL = 'Run bin/install-vsr.sh again (it makes a fresh one), then Check again.';
+// what an environment made for another Python says when the system's has changed under it: its packages aren't found
+const STALE = /No module named|ModuleNotFoundError|ImportError|cannot open shared object|libpython\S* |error while loading shared libraries/i;
 
 /** Find out (once) whether VSR works here: the NVIDIA encoder, the SDK, and a test frame through both models. */
 function detect() {
@@ -40,6 +53,7 @@ function detect() {
     if (String(process.env.STREAMSNAP_VSR || '').toLowerCase() === 'off') state.detail = 'turned off (STREAMSNAP_VSR=off)';
     else if (!gpuenc._state.nvenc) state.detail = 'needs the NVIDIA encoder';
     else if (process.platform === 'win32') state.detail = 'on Windows the NVIDIA driver does RTX Video Super Resolution for the window (NVIDIA app: RTX Video Enhancement)';
+    else if (!py && installState() === 'broken') { state.stale = true; state.detail = `its Python stopped working: this computer’s Python was updated (a system upgrade). ${REINSTALL}`; }
     else if (!py) state.detail = 'the NVIDIA VFX SDK isn’t installed (bin/install-vsr.sh)';
     else {
       const t0 = Date.now();
@@ -50,7 +64,12 @@ function detect() {
       if (j && j.ok) {
         state.ok = true; state.python = py; state.ms = { ultra: j.ultra_ms, streaming: j.streaming_ms };
         state.detail = `VFX SDK ${j.sdk} on ${j.gpu}: 720p to 1080p takes ${j.ultra_ms} ms (Ultra), ${j.streaming_ms} ms (Streaming ultra); test in ${Date.now() - t0} ms`;
-      } else state.detail = `test failed: ${(j && j.error) || (r.err && r.err.message) || r.errText.trim().split('\n').pop() || 'no output'}`.slice(0, 300);
+      } else {
+        const why = String((j && j.error) || r.errText.trim().split('\n').pop() || (r.err && r.err.message) || 'no output');
+        // an environment made for the Python the system had before (a system upgrade): the SDK's packages aren't there for this one
+        if (STALE.test(why) || STALE.test(r.errText)) { state.stale = true; state.detail = `its Python environment no longer matches this computer’s Python (a system upgrade?): ${why.slice(0, 120)}. ${REINSTALL}`; }
+        else state.detail = `test failed: ${why}`.slice(0, 300);
+      }
     }
     state.checked = true;
     diag.log('vsr.detect', { ok: state.ok, detail: state.detail });
@@ -60,6 +79,22 @@ function detect() {
 }
 
 const available = () => state.ok && !state.broken && gpuenc.useGpu();
+
+/** Why it isn't available right now ('' when it is): shown beside a greyed-out AI button rather than the button just vanishing. */
+function reason() {
+  if (available()) return '';
+  if (!state.checked) return 'still being checked';
+  if (state.ok && state.broken) return `it stopped working while a channel played (${state.broken.slice(0, 120)}); it’s off until StreamSnap restarts`;
+  if (state.ok && !gpuenc.useGpu()) return gpuenc._state.disabled ? 'the graphics card’s encoder kept failing, so StreamSnap stopped using it until it restarts' : 'the graphics card is resting after a failed conversion (a few minutes), or conversions are set to the processor';
+  return state.detail;
+}
+
+/** Check again (after bin/install-vsr.sh, or a driver update), without restarting. */
+function recheck() {
+  checking = null;
+  Object.assign(state, { checked: false, ok: false, python: '', detail: '', ms: {}, broken: '', stale: false });
+  return detect();
+}
 
 /**
  * What to do with a channel: { inW, inH, outW, outH, rate, mode } to enlarge it, or null to play it as usual.
@@ -150,6 +185,8 @@ function chain(argsFor, plan, onEvent = () => {}) {
 const vsrError = (text) => /^vsr:|nvvfx|NvVFX|NVCV_ERR|TensorRT|cupy|Traceback/im.test(String(text || ''));
 function broke(why) { state.broken = String(why || 'failed').slice(0, 200); diag.log('vsr.broken', { why: state.broken }); }
 
-const report = () => ({ available: available(), checked: state.checked, detail: state.detail, broken: state.broken || null, used: state.used, ms: state.ms, modes: MODES });
+// installed: VSR was set up here (bin/install-vsr.sh), working or not: the AI button and the Settings row then stay, with the reason
+const report = () => ({ available: available(), installed: process.platform !== 'win32' && installState() !== 'none', checked: state.checked, detail: state.detail, reason: reason(),
+  stale: !!state.stale, broken: state.broken || null, used: state.used, ms: state.ms, modes: MODES });
 
-module.exports = { detect, available, plan, chain, formatKey, vsrError, broke, report, MODES, _state: state, _python: python };
+module.exports = { detect, recheck, available, plan, chain, formatKey, vsrError, broke, report, installState, MODES, _state: state, _python: python };

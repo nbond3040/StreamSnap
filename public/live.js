@@ -500,9 +500,14 @@ const Live = (() => {
     return `&vsr=${vsrMode()}` + (skip.length ? `&vsrskip=${encodeURIComponent(skip.join(','))}` : '');
   }
   function refreshVsrInfo() { api('/vsr').then((r) => { vsrInfo = r; paintVsr(); }).catch(() => {}); }
+  // installed here but not working right now (a system upgrade broke its Python, the card is resting): the button stays, greyed
+  // out, and its menu says why (it used to just disappear)
+  const vsrBroken = () => !vsrAvailable() && !!(vsrInfo && vsrInfo.installed && vsrInfo.checked);
   function paintVsr() {
-    $('#lpVsrWrap').hidden = !vsrAvailable();
+    $('#lpVsrWrap').hidden = !vsrAvailable() && !vsrBroken();
     const b = $('#lpVsr'), on = vsrWanted(), [from, to] = vsrNow.split('>');
+    b.classList.toggle('unavail', vsrBroken());
+    if (vsrBroken()) { b.classList.remove('on', 'idle'); b.title = `RTX Video Super Resolution isn’t working right now: ${vsrInfo.reason || vsrInfo.detail}`; return; }
     b.classList.toggle('on', on && vsrActive());
     b.classList.toggle('idle', on && !vsrActive());
     b.title = !on ? 'RTX Video Super Resolution: off. Click to choose (U turns it on)'
@@ -525,6 +530,17 @@ const Live = (() => {
   }
   function buildVsrMenu() {
     const menu = $('#lpVsrMenu'), on = vsrWanted();
+    if (vsrBroken()) {
+      const again = h('button', { onclick: async (e) => {
+        e.stopPropagation(); again.disabled = true; again.firstChild.textContent = 'Checking…';
+        try { vsrInfo = await api('/vsr/recheck', {}); } catch { /* the reason stays */ }
+        paintVsr(); buildVsrMenu();
+        if (vsrAvailable()) { toast('RTX Video Super Resolution works again'); if (vsrWanted() && current) tune(true, current); }
+      } }, h('span', {}, 'Check again'));
+      menu.replaceChildren(h('div', { class: 'mh' }, 'RTX Video Super Resolution'),
+        h('div', { class: 'subtle note' }, `Not working right now: ${vsrInfo.reason || vsrInfo.detail}`), again);
+      return;
+    }
     const item = (label, sel, fn, small) => h('button', { class: sel ? 'on' : '', onclick: (e) => { e.stopPropagation(); menu.hidden = true; fn(); } }, h('span', {}, label, small && h('small', { class: 'subtle' }, small)));
     menu.replaceChildren(h('div', { class: 'mh' }, 'RTX Video Super Resolution'),
       item('Off', !on, () => setVsr(false)),

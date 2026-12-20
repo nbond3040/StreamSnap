@@ -87,3 +87,26 @@ test('the worker says plainly when the SDK is missing, instead of failing', () =
   assert.equal(j.ok, false);
   assert.match(j.error, /ModuleNotFoundError|No module/);
 });
+
+test('VSR after a system upgrade (Fedora 45): installed but its Python gone is "broken", not "not installed", and says what to do', async (t) => {
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-vsrdata-'));
+  const was = { xdg: process.env.XDG_DATA_HOME, py: process.env.STREAMSNAP_VSR_PYTHON };
+  process.env.XDG_DATA_HOME = data; delete process.env.STREAMSNAP_VSR_PYTHON;
+  t.after(() => { if (was.xdg === undefined) delete process.env.XDG_DATA_HOME; else process.env.XDG_DATA_HOME = was.xdg; if (was.py !== undefined) process.env.STREAMSNAP_VSR_PYTHON = was.py; vsr.recheck().catch(() => {}); });
+  assert.equal(vsr.installState(), 'none');
+  const bin = path.join(data, 'streamsnap', 'vsr', 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  fs.symlinkSync('/usr/bin/python3.0-gone', path.join(bin, 'python'));   // what the upgrade leaves: a link to a removed Python
+  assert.equal(vsr.installState(), 'broken');
+  // with the NVIDIA encoder there, the check says why and how to fix it, and the report keeps the button (installed)
+  gpu._state.nvenc = true;
+  t.after(() => { gpu._state.nvenc = false; });
+  const real = gpu.detect; gpu.detect = async () => gpu._state;
+  t.after(() => { gpu.detect = real; });
+  await vsr.recheck();
+  const r = vsr.report();
+  assert.equal(r.available, false);
+  assert.equal(r.installed, process.platform !== 'win32');
+  assert.equal(r.stale, true);
+  assert.match(r.reason, /Python was updated.*install-vsr\.sh again/);
+});

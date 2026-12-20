@@ -872,3 +872,5 @@ body.playing #view, body.playing #top { content-visibility:hidden; }
 .sp-menu a { display:flex; align-items:baseline; gap:10px; padding:9px 12px; border-radius:9px; color:var(--fg2); }
 .sp-menu a b { min-width:3.6em; color:var(--fg); font-weight:600; } .sp-menu a span { color:var(--dim); font-size:13px; }
 .sp-menu a:hover, .sp-menu a:focus-visible, .sp-menu a.on { background:var(--s2); outline:0; }
+/* the AI (RTX VSR) button when VSR is installed but not working right now: greyed, with the reason in its menu */
+#lpVsr.unavail { opacity:.45; } #lpVsr.unavail:hover { opacity:.8; }
