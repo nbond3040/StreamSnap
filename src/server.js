@@ -364,15 +364,63 @@ async function backfillGenres(data) {
   if (missing.some((m) => Array.isArray(m.genres))) config.saveData(data);
 }
 
-/** Continue watching: the latest unfinished item per title, plus titles the user pinned by hand. */
-function continueList(data) {
+/**
+ * Continue watching. The most recent record of each title decides, as on the phone: unfinished, it's resumed; a finished episode
+ * gives way to the next aired one not watched yet (`nextOf`, from the show's episode list), and a show with none waits off the
+ * row. Plus titles pinned by hand. It used to offer the most recent *unfinished* episode, so finishing one brought back whatever
+ * older episode had been left half-watched: Young Sheldon offered S1 E18 the evening after S3 E5-E7 were watched (Dec 17).
+ * nextOf(meta) -> { videoId, season, episode, episodeName } | null; without it (a quick yes/no) every finished show counts.
+ */
+function continueList(data, nextOf = () => ({})) {
+  const latest = new Map();
+  for (const [key, p] of Object.entries(data.progress)) {
+    if (!p.meta || !TITLE_ID.test(p.meta.id)) continue;
+    const cur = latest.get(p.meta.id);
+    if (!cur || (p.at || 0) > (cur.p.at || 0)) latest.set(p.meta.id, { key, p });
+  }
   const items = new Map();
-  const live = Object.entries(data.progress)
-    .filter(([, p]) => p.meta && TITLE_ID.test(p.meta.id) && p.pos > 10 && !(p.dur && p.pos / p.dur > 0.9))
-    .sort((a, b) => b[1].at - a[1].at);
-  for (const [key, p] of live) if (!items.has(p.meta.id)) items.set(p.meta.id, { key, pos: p.pos, dur: p.dur, at: p.at, ...p.meta });
+  for (const [id, { key, p }] of latest) {
+    const finished = p.dur > 0 && p.pos / p.dur > 0.9;
+    if (!finished && p.pos > 10) { items.set(id, { key, pos: p.pos, dur: p.dur, at: p.at, ...p.meta }); continue; }
+    if (!p.meta.videoId) continue;   // a film: finished, or opened for a moment
+    // an episode opened for a moment (the next one autoplay started, say) is where the show is up to; a finished one, the next
+    if (!finished) { items.set(id, { key, pos: 0, dur: 0, at: p.at, ...p.meta }); continue; }
+    const next = nextOf(p.meta, data);
+    // (the next one started some time before and left partway: from where it was left)
+    const part = next && next.videoId && data.progress[`series:${next.videoId}`];
+    const resume = part && part.pos > 10 && !(part.dur && part.pos / part.dur > 0.9) ? { key: `series:${next.videoId}`, pos: part.pos, dur: part.dur } : { key: null, pos: 0, dur: 0 };
+    if (next) items.set(id, { at: p.at, ...p.meta, stream: undefined, ...next, ...resume, upNext: !resume.pos });
+  }
   for (const m of data.pinned || []) if (!items.has(m.id)) items.set(m.id, { key: null, pos: 0, dur: 0, ...m });
-  return [...items.values()].sort((a, b) => b.at - a.at).slice(0, 24);
+  return [...items.values()].sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 24);
+}
+
+/** The episode after `meta.videoId` in the order the app plays a show (regular seasons, in order; specials only if that's all
+ *  there is), skipping ones already watched; aired ones only. null when the show is caught up. */
+function nextEpisode(show, meta, data, now = Date.now()) {
+  const id = meta.id, kitsu = /^kitsu:/.test(id);
+  const all = ((show && show.videos) || []).filter((v) => v.season != null && v.episode != null);
+  const regular = all.filter((v) => v.season > 0);
+  const list = (regular.length ? regular : all).map((v) => ({ vid: kitsu ? `${id}:${v.episode}` : `${id}:${v.season}:${v.episode}`, v }))
+    .sort((a, b) => a.v.season - b.v.season || a.v.episode - b.v.episode);
+  const i = list.findIndex((x) => x.vid === meta.videoId);
+  if (i < 0) return null;
+  for (const x of list.slice(i + 1)) {
+    const aired = Date.parse(x.v.released || x.v.firstAired || '');
+    if (Number.isFinite(aired) && aired > now) return null;   // not out yet
+    if (data.watched[`series:${x.vid}`]) continue;
+    return { videoId: x.vid, season: x.v.season, episode: x.v.episode, episodeName: x.v.name || x.v.title || '' };
+  }
+  return null;
+}
+/** Continue watching with each finished show's next episode looked up (the details are cached; a slow one is left off this time). */
+async function continueWatching(data) {
+  const shows = new Map();
+  const quick = continueList(data);
+  await Promise.all(quick.filter((c) => c.upNext).map(async (c) => {
+    try { shows.set(c.id, await Promise.race([metaFor('series', c.id), new Promise((r) => setTimeout(() => r(null), 4000))])); } catch { /* left off */ }
+  }));
+  return continueList(data, (meta) => nextEpisode(shows.get(meta.id), meta, data));
 }
 
 /** Aired episodes after the furthest one watched; shows never started have no badge. */
@@ -1214,7 +1262,7 @@ function createServer(port) {
     async 'POST /api/dvr/stop'(req) { offline.stopRecording(String((await readBody(req)).id)); return { ok: true }; },
     async 'GET /api/library'() {
       const data = config.loadData();
-      const cont = continueList(data);
+      const cont = await continueWatching(data);
       await backfillGenres(data);
       return { library: data.library, continueWatching: cont, watched: data.watched };
     },
@@ -1423,4 +1471,4 @@ async function proxyStream(req, res, ref, { track = true } = {}) {
   body.on('data', (c) => health.countIn(e, c.length)).on('error', () => res.destroy()).pipe(res);
 }
 
-module.exports = { createServer, newEpisodeCount, compatArgs };
+module.exports = { createServer, newEpisodeCount, compatArgs, continueList, nextEpisode };

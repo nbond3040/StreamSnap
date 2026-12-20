@@ -75,7 +75,7 @@ function card(m, prog, onRemove, onOpen) {
   const c = h('a', { class: 'card', href: `#/detail/${m.type}/${id}`, 'data-tt': m.type === 'series' ? id : null, 'data-anime': /^kitsu:/.test(id) ? id : null },
     h('div', { class: 'img', style: m.poster ? `background-image:url("${encodeURI(m.poster)}")` : '' },
       m.imdbRating && h('span', { class: 'rate' }, '★ ' + m.imdbRating), h('div', { class: 'badges' }), play),
-    h('div', { class: 't', title: m.name }, m.name, h('small', {}, m.season ? `S${m.season} E${m.episode}` : m.releaseInfo || m.year || '')));   // always two lines, so every cover in a row is the same height
+    h('div', { class: 't', title: m.name }, m.name, h('small', {}, m.season ? `${m.upNext ? 'Next: ' : ''}S${m.season} E${m.episode}` : m.releaseInfo || m.year || '')));   // always two lines, so every cover in a row is the same height
   if (!onRemove && !libraryIds.has(id) && /^(tt\d+|kitsu:\d+)$/.test(id)) {
     const a = h('button', { class: 'rm add', title: 'Add to library', 'aria-label': 'Add to library', onclick: async (e) => {
       e.preventDefault(); e.stopPropagation();
@@ -158,8 +158,9 @@ async function heroSlides(cont, movies) {
   const slides = withArt.filter(Boolean).map(({ c, m }) => {
     const left = c.dur && c.pos ? Math.max(1, Math.round((c.dur - c.pos) / 60)) : 0;
     const what = c.season ? `S${c.season} E${c.episode}${c.episodeName ? ' · ' + c.episodeName : ''}` : '';
-    return { bg: m.background, label: 'Continue watching', title: m.name || c.name, meta: [what, left ? `${left} min left` : ''], desc: m.description,
-      progress: c.dur ? c.pos / c.dur : 0, primary: ['▶ Resume', () => resumeWatching(c)], href: `#/detail/${c.type}/${c.id}` };
+    // (a show whose last episode was finished: its next one, from the start)
+    return { bg: m.background, label: c.upNext ? 'Up next' : 'Continue watching', title: m.name || c.name, meta: [what, left ? `${left} min left` : ''], desc: m.description,
+      progress: c.dur ? c.pos / c.dur : 0, primary: [c.upNext || !c.pos ? '▶ Play' : '▶ Resume', () => resumeWatching(c)], href: `#/detail/${c.type}/${c.id}` };
   });
   for (const m of movies.filter((x) => x.background && x.description)) {
     if (slides.length >= 5) break;
@@ -514,7 +515,8 @@ function buildEpisodes(meta, id) {
 /** Where to pick a series up: the episode in progress, else the one after the last finished, else the first unwatched. */
 function startEpisode(meta, episodes) {
   const last = meta.lastWatched, li = last ? episodes.findIndex((e) => e.vid === last.videoId) : -1;
-  if (li >= 0) return last.finished ? episodes[li + 1] || episodes[li] : episodes[li];
+  // (finished: the next one not watched yet, as Continue watching offers it)
+  if (li >= 0) return last.finished ? episodes.slice(li + 1).find((e) => !e.watched) || episodes[li + 1] || episodes[li] : episodes[li];
   return episodes.find((e) => !e.watched) || episodes[0];
 }
 
