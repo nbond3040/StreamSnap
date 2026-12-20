@@ -1,0 +1,82 @@
+'use strict';
+// The phone's diagnostics log, without React Native in it (tested in Node: test/mobile-diag.test.js). mobile/diag.js keeps it on
+// the phone and shares it.
+//
+// Every event: { t, type, ...fields }. Kept: the last MAX events, across restarts. Nothing that could carry a login goes in: a
+// value that looks like an address is replaced, and fields named like credentials are dropped (stream addresses carry the account's
+// username and password).
+
+const MAX = 2000;
+const SECRET_KEY = /^(pass|password|user|username|url|uri|address|token|key)$/i;
+const ADDRESS = /\b[a-z][a-z0-9+.-]*:\/\/\S+/gi;
+
+function scrub(v) {
+  if (typeof v === 'string') return v.replace(ADDRESS, '<address>').replace(/\/live\/[^/\s]+\/[^/\s]+\//gi, '/live/<login>/').slice(0, 300);
+  if (typeof v === 'number') return Number.isFinite(v) ? Math.round(v * 1000) / 1000 : null;
+  if (typeof v === 'boolean' || v == null) return v;
+  if (Array.isArray(v)) return v.slice(0, 20).map(scrub);
+  if (typeof v === 'object') { const o = {}; for (const [k, x] of Object.entries(v)) if (!SECRET_KEY.test(k)) o[k] = scrub(x); return o; }
+  return String(v).slice(0, 100);
+}
+
+function createLog({ now = () => Date.now(), max = MAX } = {}) {
+  let events = [];
+  return {
+    log(type, fields = {}) {
+      const e = { t: now(), type, ...scrub(fields) };
+      events.push(e);
+      if (events.length > max) events = events.slice(events.length - max);
+      return e;
+    },
+    /** Events kept from before (the last run): put in front of this run's. */
+    restore(old) { if (Array.isArray(old)) events = [...old.filter((e) => e && e.type && e.t), ...events].slice(-max); },
+    events: () => events,
+    clear() { events = []; },
+  };
+}
+
+const median = (a) => { const v = a.filter(Number.isFinite).sort((x, y) => x - y); return v.length ? v[v.length >> 1] : null; };
+const count = (list, key) => { const out = {}; for (const e of list) { const k = typeof key === 'function' ? key(e) : e[key]; if (k != null) out[k] = (out[k] || 0) + 1; } return out; };
+const top = (o, n = 6) => Object.entries(o).sort((a, b) => b[1] - a[1]).slice(0, n).map(([k, v]) => `${k} ×${v}`).join(', ');
+
+/** What a person (or Claude) should know first, from the events: the same idea as the desktop report's findings. */
+function findings(events) {
+  const out = [];
+  const tunes = events.filter((e) => e.type === 'live.tune'), playing = events.filter((e) => e.type === 'live.playing'), fails = events.filter((e) => e.type === 'live.fail');
+  if (tunes.length) {
+    const byTune = new Map(); for (const e of playing) byTune.set(e.tune, e);
+    const opened = tunes.filter((e) => byTune.has(e.tune)).length;
+    out.push(`Live TV: ${tunes.length} attempt(s) to open a channel, ${opened} showed a picture (${Math.round((opened / tunes.length) * 100)}%); time to the picture ${median(playing.map((e) => e.ms)) ?? '?'} ms (median).`);
+    const fmt = (f) => { const t = tunes.filter((e) => e.fmt === f); return t.length ? `${f} ${t.filter((e) => byTune.has(e.tune)).length}/${t.length}` : ''; };
+    out.push(`Opened by format: ${[fmt('HLS'), fmt('TS')].filter(Boolean).join(', ') || 'none'}.`);
+  }
+  if (fails.length) {
+    out.push(`Live TV failures: ${top(count(fails, (e) => String(e.reason || '').replace(/:.*$/, '').slice(0, 60)))}.`);
+    const after = fails.filter((e) => e.playedS > 0);
+    if (after.length) out.push(`${after.length} failure(s) came after the picture had started (it played ${median(after.map((e) => e.playedS))} s first, median): the stream was cut or stalled, not refused.`);
+    const errs = fails.filter((e) => e.error).map((e) => e.error);
+    if (errs.length) out.push(`Player errors: ${top(count(errs.map((x) => ({ x: String(x).replace(/\d{3,}/g, (n) => (n.length === 3 ? n : '#')).slice(0, 90) })), 'x'), 4)}.`);
+  }
+  const probes = events.filter((e) => e.type === 'live.probe');
+  if (probes.length) {
+    out.push(`Provider checks after a failure: ${top(count(probes, (e) => `${e.kind}${e.status ? ' ' + e.status : ''}`))}.`);
+    const full = probes.filter((e) => e.max > 0 && e.active >= e.max);
+    if (full.length) out.push(`The account's connections were all in use at ${full.length} check(s) (${full[0].active} of ${full[0].max}): another device (StreamSnap on the computer?) had them.`);
+    const seg = probes.filter((e) => e.segment);
+    if (seg.length) out.push(`Segment downloads at the checks: ${top(count(seg, (e) => (e.segment.ok ? `ok ~${Math.round(e.segment.kbps / 100) / 10} Mbit/s` : `failed ${e.segment.status || e.segment.error || ''}`)))}.`);
+  }
+  const rebuf = events.filter((e) => e.type === 'live.rebuffer');
+  if (rebuf.length) out.push(`Buffering while playing: ${rebuf.length} time(s), ${Math.round(rebuf.reduce((n, e) => n + (e.ms || 0), 0) / 1000)} s in all (longest ${Math.round(Math.max(...rebuf.map((e) => e.ms || 0)) / 1000)} s).`);
+  const vf = events.filter((e) => e.type === 'vod.fail');
+  if (vf.length) out.push(`Films and shows: ${vf.length} source(s) failed: ${top(count(vf, (e) => String(e.reason || '').replace(/:.*$/, '').slice(0, 60)), 3)}.`);
+  const starts = events.filter((e) => e.type === 'app.start');
+  if (starts.length) out.push(`The app started ${starts.length} time(s) in this log; ${events.filter((e) => e.type === 'app.background').length} time(s) sent to the background.`);
+  return out;
+}
+
+/** The report: about the app and phone, the settings that matter (never logins), findings, and every event. */
+function buildReport({ events, app, device, settings, now = Date.now() }) {
+  return { kind: 'streamsnap-phone-diagnostics', generatedAt: new Date(now).toISOString(), app, device, settings: scrub(settings || {}), summary: { findings: findings(events) }, events };
+}
+
+module.exports = { createLog, scrub, findings, buildReport, MAX };

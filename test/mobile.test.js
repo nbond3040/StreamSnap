@@ -52,7 +52,8 @@ test('mobile live detects a starved feed in seconds, not after the 30-second wat
   assert.equal(check(16000, true, false), null);
   assert.equal(check(16500, false, true), null, 'recovering resets the clock');
   assert.equal(check(17000, true, false), null);
-  assert.equal(check(31000, true, false), 'Buffering for 14 seconds');
+  assert.equal(check(31000, true, false), null, 'a stream that played gets longer to refill');
+  assert.equal(check(42000, true, false), 'Buffering for 25 seconds');
 });
 
 test('mobile on-demand moves to the next source when one will not start, and resumes one that played', () => {

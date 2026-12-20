@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Alert, KeyboardAvoidingView, Platform, ScrollView, Share, Switch, Text, TextInput, View } from 'react-native';
+import { Alert, KeyboardAvoidingView, Platform, ScrollView, Switch, Text, TextInput, View } from 'react-native';
 import { LANGS } from '../src/lib/language';
 import { settings, qualities, isHttp } from './catalog';
 import { s, C, Button, Choices, HUES, PRESETS, Sheet, Tap, Icon, palette } from './ui';
+import * as diag from './diag';
 
 function Field({ label, value, change, secret, url, placeholder }) {
   return <View style={{ gap: 5 }}>
@@ -75,10 +76,17 @@ export default function Settings({ cfg, save, data, edit, diagnostics, look, dow
   const [report, showReport] = useState(false);
   const [language, showLanguage] = useState(false);
   const [saving, busy] = useState(false);
-  const summary = ['StreamSnap ' + VERSION + ' · ' + Platform.OS + ' ' + Platform.Version,
-    'Live TV · ' + diagnostics.stalls + ' interruptions · ' + diagnostics.switches + ' automatic feed switches',
-    ...diagnostics.log.map(v => new Date(v.time).toISOString() + '  P' + v.slot + '  ' + v.format + '  #' + v.attempt + '  ' + v.reason),
-  ].join('\n');
+  const [sharing, setSharing] = useState(false);
+  const [, refresh] = useState(0);
+  const recent = report ? diag.events().filter(e => /^(live|vod)\.(fail|playing|probe|problem|cooldown)$/.test(e.type)).slice(-40).reverse() : [];
+  const findings = report ? diag.summary() : [];
+  // What the report says about the setup: how, not where or who (no addresses, no logins).
+  const setup = () => ({ buffer: cfg.buffer, failover: !!cfg.failover, providers: cfg.backup?.base ? 2 : 1, https: /^https:/i.test(cfg.base || ''),
+    pip: !!cfg.pip, interruptions: diagnostics.stalls, switches: diagnostics.switches });
+  async function shareReport() {
+    setSharing(true);
+    try { await diag.share(setup()); } catch { Alert.alert('Cannot share on this device'); } finally { setSharing(false); }
+  }
   // Quick successive changes build on each other, not on the last stored copy.
   const stored = useRef(cfg);
   const pending = useRef(0);
@@ -156,7 +164,7 @@ export default function Settings({ cfg, save, data, edit, diagnostics, look, dow
           disabled={!data.recent.length && !data.history.length}
           onPress={() => Alert.alert('Clear history?', 'Removes recent channels, watched marks and resume positions.',
             [{ text: 'Cancel' }, { text: 'Clear', style: 'destructive', onPress: () => edit(d => ({ ...d, history: [], recent: [] })) }])} />
-        <Text style={s.small}>StreamSnap 0.4.1 · Credentials stay in secure device storage.</Text>
+        <Text style={s.small}>StreamSnap {VERSION} · Credentials stay in secure device storage.</Text>
       </View>
     </ScrollView>
     <View style={{ paddingHorizontal: 16, paddingVertical: 6 }}>
@@ -164,10 +172,19 @@ export default function Settings({ cfg, save, data, edit, diagnostics, look, dow
     </View>
     {report && <Sheet title="Playback diagnostics" close={() => showReport(false)}>
       <ScrollView contentContainerStyle={s.box}>
-        <Text style={s.text}>Last 48 interruptions this session. Times are UTC. No addresses, channel names or credentials are included.</Text>
-        <Button icon="share-outline" text="Share report" onPress={() => Share.share({ message: summary }).catch(() =>
-          Alert.alert('Cannot share on this device'))} />
-        <Text selectable style={s.name}>{summary}</Text>
+        <Text style={s.text}>What Live TV and the player did, kept on this phone (the last {diag.events().length} events). The report has no addresses,
+          logins or passwords: share it to see what goes wrong.</Text>
+        <Button primary icon="share-outline" text={sharing ? 'Preparing…' : 'Share report'} disabled={sharing} onPress={shareReport} />
+        <Button icon="trash-outline" text="Clear the log" color={C.warn} disabled={!diag.events().length}
+          onPress={() => Alert.alert('Clear the diagnostics log?', 'Starts it afresh.', [{ text: 'Cancel' },
+            { text: 'Clear', style: 'destructive', onPress: () => { diag.clear(); refresh(n => n + 1); } }])} />
+        <Text style={s.kicker}>FINDINGS</Text>
+        {!findings.length && <Text style={s.text}>Nothing yet: open a few channels first.</Text>}
+        {findings.map((f, i) => <Text key={i} selectable style={s.text}>• {f}</Text>)}
+        <Text style={s.kicker}>RECENT</Text>
+        {recent.map((e, i) => <Text key={i} selectable style={s.small}>{new Date(e.t).toLocaleTimeString()}  {e.type.replace(/^\w+\./, '')}  {[
+          e.ch, e.fmt, e.ms != null && e.ms + ' ms', e.kind, e.status, e.reason, e.error, e.text, e.max ? `${e.active}/${e.max} conn` : null,
+          e.segment && (e.segment.ok ? `segment ${e.segment.kbps} kbit/s` : `segment failed ${e.segment.status || e.segment.error || ''}`)].filter(Boolean).join(' · ')}</Text>)}
       </ScrollView>
     </Sheet>}
     {language && <Sheet title="Audio language" close={() => showLanguage(false)}>

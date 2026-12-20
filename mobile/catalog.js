@@ -200,32 +200,75 @@ function liveSource(cfg, id, useTS = false) {
   return { uri: liveUrl(cfg, id, useTS ? 'ts' : 'm3u8'), contentType: useTS ? 'progressive' : 'hls', useCaching: false, headers: { ...PROVIDER } };
 }
 
+/** How the provider answers a refusal: the account's connections in use, a ban, too many requests (one answered 460 to each). */
+const REFUSED = new Set([401, 403, 429, 456, 458, 459, 460, 461, 462, 509]);
+
+/** A few seconds of a segment's download, through XMLHttpRequest (React Native's fetch hands over a body only when it's all
+ *  there): { ok, status, type, ms, bytes, kbps } or { ok: false, error }. */
+function sampleSegment(url, { ms = 5000, signal } = {}) {
+  return new Promise((resolve) => {
+    if (typeof XMLHttpRequest === 'undefined') return resolve(null);
+    const x = new XMLHttpRequest(), t0 = Date.now();
+    let loaded = 0, status = 0, type = '', done = false;
+    const finish = (extra) => { if (done) return; done = true; clearTimeout(timer); try { x.abort(); } catch { /* gone */ }
+      const took = Math.max(1, Date.now() - t0);
+      resolve({ ok: status >= 200 && status < 300 && loaded > 0, status, type, ms: took, bytes: loaded, kbps: Math.round((loaded * 8) / took), ...extra }); };
+    const timer = setTimeout(() => finish({ cut: true }), ms);
+    if (signal) signal.addEventListener('abort', () => finish({ error: 'aborted' }));
+    x.open('GET', url);
+    x.setRequestHeader('User-Agent', PROVIDER_UA);
+    x.responseType = 'arraybuffer';
+    x.onreadystatechange = () => { if (x.readyState >= 2) { status = x.status; type = String(x.getResponseHeader('Content-Type') || '').slice(0, 40); } };
+    x.onprogress = (e) => { loaded = e.loaded || loaded; };
+    x.onload = () => { loaded = Math.max(loaded, (x.response && x.response.byteLength) || 0); status = x.status; finish({}); };
+    x.onerror = () => finish({ error: 'network error' });
+    x.send();
+  });
+}
+
 /**
  * Why a live channel won't play, asked of the provider itself (the player only says "error"): its playlist (refused, missing, or
- * a finished "coming up" card before an event), and the account's connections in use against its limit.
- * { kind: 'live' | 'placeholder' | 'refused' | 'missing' | 'not-hls' | 'error' | 'network', status, active, max }
+ * a finished "coming up" card before an event), a few seconds of a real segment (does video get to the phone at all, and how
+ * fast), and the account's connections in use against its limit. Never an address or a login in what it returns.
+ * { kind: 'live' | 'placeholder' | 'refused' | 'missing' | 'not-hls' | 'error' | 'network', status, hops, target, segments,
+ *   variants, segment, active, max, account, ms }
  */
 async function diagnoseLive(cfg, id, signal) {
   checkTransport(cfg);
-  const out = { kind: 'network' };
+  const t0 = Date.now(), out = { kind: 'network', hops: [] };
+  let segUrl = null;
   try {
     let url = liveUrl(cfg, id, 'm3u8');
     for (let hop = 0; hop < 2; hop++) {
       const res = await fetch(url, { signal, headers: PROVIDER });
+      const final = res.url || url;
       out.status = res.status;
-      if (!res.ok) { out.kind = [401, 403, 429, 458, 509].includes(res.status) ? 'refused' : [404, 410].includes(res.status) ? 'missing' : 'error'; break; }
+      out.hops.push({ status: res.status, type: String(res.headers.get('content-type') || '').slice(0, 40), redirected: final !== url,
+        protocol: final !== url && final.split(':')[0] !== url.split(':')[0] ? `${url.split(':')[0]}>${final.split(':')[0]}` : undefined });
+      if (!res.ok) { out.kind = REFUSED.has(res.status) ? 'refused' : [404, 410].includes(res.status) ? 'missing' : 'error'; break; }
       const text = (await res.text()).slice(0, 50000);
-      if (!/^#EXTM3U/m.test(text)) { out.kind = 'not-hls'; break; }
-      const variant = /#EXT-X-STREAM-INF[^\n]*\n([^#\s][^\n]*)/.exec(text);
-      if (variant && hop === 0) { url = new URL(variant[1].trim(), res.url || url).href; continue; }
+      if (!/^#EXTM3U/m.test(text)) { out.kind = 'not-hls'; out.head = text.slice(0, 40).replace(/[^\x20-\x7e]/g, '?'); break; }
+      const variants = [...text.matchAll(/#EXT-X-STREAM-INF:([^\n]*)\n([^#\s][^\n]*)/g)];
+      if (variants.length && hop === 0) {
+        out.variants = variants.map((m) => ({ bw: Number((/BANDWIDTH=(\d+)/.exec(m[1]) || [])[1]) || 0, res: (/RESOLUTION=(\d+x\d+)/.exec(m[1]) || [])[1] || '' }));
+        url = new URL(variants[0][2].trim(), final).href; continue;
+      }
+      const segs = [...text.matchAll(/#EXTINF:([\d.]+)[^\n]*\n([^#\s][^\n]*)/g)];
+      out.target = Number((/#EXT-X-TARGETDURATION:(\d+)/.exec(text) || [])[1]) || null;
+      out.segments = segs.length;
+      out.window = Math.round(segs.reduce((n, m) => n + Number(m[1]), 0));
       out.kind = /#EXT-X-ENDLIST/.test(text) ? 'placeholder' : 'live';
+      if (segs.length) segUrl = new URL(segs[segs.length - 1][2].trim(), final).href;
       break;
     }
-  } catch { if (signal && signal.aborted) return null; }
+  } catch (e) { if (signal && signal.aborted) return null; out.error = String((e && e.message) || e).slice(0, 80); }
+  // a real segment, for a few seconds: does the video itself get here, and how fast
+  if (segUrl && out.kind === 'live') { try { out.segment = await sampleSegment(segUrl, { signal }); } catch { /* still useful */ } }
   try {
     const info = (await xtream(cfg, '', signal))?.user_info;
-    if (info) { out.active = Number(info.active_cons) || 0; out.max = Number(info.max_connections) || 0; }
+    if (info) { out.active = Number(info.active_cons) || 0; out.max = Number(info.max_connections) || 0; out.account = String(info.status || '').slice(0, 20); }
   } catch { /* the playlist answer is still useful */ }
+  out.ms = Date.now() - t0;
   return out;
 }
 /** What to tell the viewer, and whether trying the same channel again could help. */
@@ -237,6 +280,8 @@ function liveProblem(d) {
     + '. StreamSnap on your computer or another device may be using it: close it there, then try again.', retry: false };
   if (d.kind === 'missing') return { text: 'The provider doesn’t have this channel any more.', retry: false, next: true };
   if (d.kind === 'network') return { text: 'Couldn’t reach your provider. Check the connection.', retry: true };
+  if (d.kind === 'live' && d.segment && !d.segment.ok && !d.segment.error?.startsWith('abort'))
+    return { text: 'Your provider lists the channel but its video isn’t coming through' + (d.segment.status ? ` (it answered ${d.segment.status})` : '') + '.', retry: true };
   return null;
 }
 

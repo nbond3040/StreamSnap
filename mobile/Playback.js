@@ -6,6 +6,7 @@ import { VideoView, useVideoPlayer } from 'expo-video';
 import { tagMatches } from '../src/lib/language';
 import { observe } from '../src/lib/feed-score.native';
 import { diagnoseLive, guide, liveProblem, liveSource } from './catalog';
+import { log } from './diag';
 import { account, ChannelRow, Guide, listings } from './Live';
 import Storage from '@react-native-async-storage/async-storage';
 import { bufferOptions, liveRoute, mediaId, tag } from './model';
@@ -312,7 +313,7 @@ const clean = (m) => String(m).replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, '<addres
 const passedOver = new WeakMap();
 
 function Native({ cfg, session, channel, ts, position, callbacks, paused, fit, setFit, portrait, landscape, rotate,
-  rate, pip, note, text }) {
+  rate, pip, note, text, attempt = 0 }) {
   const live = !!channel;
   const [sheet, open] = useState(null);
   const [show, controls] = useState(true);
@@ -346,7 +347,20 @@ function Native({ cfg, session, channel, ts, position, callbacks, paused, fit, s
   const edge = useRef(null);
   useEffect(() => {
     let ended = false, ready = false, lastSave = Date.now(), stable = false, dead = false, played = false, last = null;
-    const fail = reason => { if (!dead) { dead = true; callbacks.current.fail(reason); } };
+    // What this attempt did, for the phone's diagnostics (Settings > Playback diagnostics): one "tune" id ties its events together.
+    const t0 = Date.now(), tune = t0.toString(36) + Math.random().toString(36).slice(2, 5), kind = live ? 'live' : 'vod';
+    let lastError = '', errorTicks = 0, playedAt = 0, rebufferSince = 0, rebuffers = 0, lastStatus = '';
+    const stats = () => { try { return { offset: live ? player.currentOffsetFromLive : undefined, buffered: player.bufferedPosition - player.currentTime }; } catch { return {}; } };
+    if (live) log('live.tune', { tune, ch: channel.label || channel.name, slot: channel.slot + 1, fmt: ts ? 'TS' : 'HLS', attempt: attempt + 1,
+      feeds: session.feeds?.length || 1, buffer: cfg.buffer, failover: !!cfg.failover });
+    else log('vod.open', { tune, kind: session.title?.type, source: session.row?.name, resume: Math.round(position.current.time || 0) });
+    const fail = reason => {
+      if (dead) return;
+      dead = true;
+      log(kind + '.fail', { tune, ch: live ? channel.label || channel.name : undefined, reason, error: lastError || undefined, status: lastStatus, ms: Date.now() - t0,
+        playedS: playedAt ? Math.round((Date.now() - playedAt) / 1000) : 0, rebuffers, ...stats() });
+      callbacks.current.fail(reason);
+    };
     function init() {
       if (ready || player.status !== 'readyToPlay') return;
       ready = true;
@@ -361,8 +375,12 @@ function Native({ cfg, session, channel, ts, position, callbacks, paused, fit, s
       }
     }
     const status = player.addListener('statusChange', e => {
-      if (e.status === 'error') fail('Player error' + (e.error && e.error.message ? ': ' + clean(e.error.message) : ''));
-      else init();
+      if (e.status !== lastStatus) log(kind + '.status', { tune, status: e.status, ms: Date.now() - t0, error: e.error?.message ? clean(e.error.message) : undefined });
+      lastStatus = e.status;
+      if (e.status === 'error') {
+        lastError = e.error && e.error.message ? clean(e.error.message) : lastError;
+        fail('Player error' + (lastError ? ': ' + lastError : ''));
+      } else init();
     });
     const end = player.addListener('playToEnd', () => {
       if (live) return fail('Live feed ended');
@@ -371,7 +389,8 @@ function Native({ cfg, session, channel, ts, position, callbacks, paused, fit, s
     });
     function tick() {
       if (ended || dead) return;
-      if (player.status === 'error') return fail('Player error');
+      // (the status event carries the reason, and can arrive just after this: give it a second before failing without it)
+      if (player.status === 'error') { if (++errorTicks >= 2) fail('Player error' + (lastError ? ': ' + lastError : '')); return; }
       init();
       const time = player.currentTime, duration = player.duration;
       const height = player.videoTrack?.size?.height;
@@ -387,12 +406,22 @@ function Native({ cfg, session, channel, ts, position, callbacks, paused, fit, s
         // The smallest distance from live this feed reaches is its normal edge.
         edge.current = Math.min(edge.current ?? Infinity, player.currentOffsetFromLive);
       }
+      if (live && advancing && !playedAt) {
+        playedAt = t;
+        const v = player.videoTrack || {};
+        log('live.playing', { tune, ms: t - t0, height, width: v.size?.width, mime: v.mimeType, kbps: v.bitrate ? Math.round(v.bitrate / 1000) : undefined,
+          fps: v.frameRate, audio: player.availableAudioTracks?.length, ...stats() });
+      }
+      if (live && playedAt && !paused.current) {
+        if (loading && !advancing && !rebufferSince) rebufferSince = t;
+        else if (advancing && rebufferSince) { rebuffers++; log('live.rebuffer', { tune, ms: t - rebufferSince, ...stats() }); rebufferSince = 0; }
+      }
       if (paused.current) return;
       const starve = starved.current(t, loading, advancing);
       if (starve) return fail(starve);
       if (!live && ready && Number.isFinite(time) && time > 0) {
         position.current = { time, duration: d };
-        if (!played && advancing) { played = true; callbacks.current.playing(); }
+        if (!played && advancing) { played = true; callbacks.current.playing(); log('vod.playing', { tune, ms: t - t0, height }); }
         if (t - lastSave >= 15000) { callbacks.current.save(); lastSave = t; }
       }
       if (live) {
@@ -400,6 +429,7 @@ function Native({ cfg, session, channel, ts, position, callbacks, paused, fit, s
         if (result === 'retry') fail('No progress for 30 seconds');
         if (!stable && result === 'stable') {
           stable = true;
+          log('live.stable', { tune, height, rebuffers });
           observe(channel.id, { height });
           callbacks.current.stable();
         }
@@ -407,7 +437,10 @@ function Native({ cfg, session, channel, ts, position, callbacks, paused, fit, s
     }
     tick();
     const timer = setInterval(tick, 1000);
-    return () => { clearInterval(timer); status.remove(); end.remove(); };
+    return () => {
+      clearInterval(timer); status.remove(); end.remove();
+      if (!dead && !ended) log(kind + '.end', { tune, ms: Date.now() - t0, playedS: playedAt ? Math.round((Date.now() - playedAt) / 1000) : 0, rebuffers, status: lastStatus });
+    };
   }, [player]);
   useEffect(() => {
     if (!show || sheet || stopped || held || scrub !== null) return;
@@ -622,6 +655,7 @@ export default function Playback({ cfg, session, close, select, watch, record, n
   const [checking, setChecking] = useState(false);
   const [problem, setProblem] = useState(null);
   const checked = useRef(new Set());
+  const cooled = useRef(new Set());
   const [done, finish] = useState(false);
   const [revision, remount] = useState(0);
   const [route, routeTo] = useState({ index: 0, ts: false });
@@ -751,8 +785,18 @@ export default function Playback({ cfg, session, close, select, watch, record, n
       clearTimeout(timer);
       if (!d) return;
       entry.reason += ` · provider: ${d.kind}${d.status ? ' ' + d.status : ''}${d.max ? `, ${d.active}/${d.max} connections` : ''}`;
+      log('live.probe', { ch: channel.label || channel.name, slot: channel.slot + 1, ...d });
       const p = liveProblem(d);
       if (!p || p.retry) return;
+      // Refused, or every connection in use: often this phone's own last connection, which the provider counts for a while after
+      // the player let go. Wait for it to lapse and try once more before saying the channel won't play.
+      if ((d.kind === 'refused' || (d.max > 0 && d.active >= d.max)) && !cooled.current.has(channel.id)) {
+        cooled.current.add(channel.id);
+        log('live.cooldown', { ch: channel.label || channel.name, status: d.status, active: d.active, max: d.max });
+        setProblem({ ...p, cooling: true });
+        return;
+      }
+      log('live.problem', { ch: channel.label || channel.name, text: p.text });
       setProblem(p);
       // a "coming up" card or a channel gone: on to the game's next feed, once each
       const { list, item } = session, seen = passedOver.get(list) || new Set();
@@ -761,9 +805,16 @@ export default function Playback({ cfg, session, close, select, watch, record, n
     }).catch(() => {}).finally(() => setChecking(false));
   }, [waiting]);
   useEffect(() => {
+    if (!problem?.cooling || !active) return;
+    const timer = setTimeout(() => { setProblem(null); checked.current.delete(channel.id); restart(); }, 12000);
+    return () => clearTimeout(timer);
+  }, [problem, active]);
+  useEffect(() => {
     if (!active || !waiting || delay === null || checking || problem) return;
     const timer = setTimeout(() => {
       const target = liveRoute(++failures.current, feeds.length, Platform.OS === 'android', cfg.failover);
+      log('live.retry', { attempt: failures.current + 1, delay, slot: (feeds[target.index] || channel).slot + 1, fmt: target.ts ? 'TS' : 'HLS',
+        switched: target.index !== route.index });
       if (target.index !== route.index) diagnostics.switches++;
       routeTo(target);
       wait(false);
@@ -775,8 +826,10 @@ export default function Playback({ cfg, session, close, select, watch, record, n
     {!active ? null : done ? <UpNext episode={session.next} next={next} close={close} autoplay={cfg.autoplay} /> :
       waiting ? <ScrollView contentContainerStyle={{ flexGrow: 1 }}>
         <Header title={live ? channel.name : session.title.name} back={close} />
-        <Notice busy={!problem && (delay !== null || checking)} title={problem ? 'This channel won’t play' : delay === null ? 'Playback interrupted' : 'Reconnecting…'}
-          text={problem ? problem.text : delay === null ? (live ? 'Try again or choose a different channel.' : 'Try again or pick another source.') :
+        <Notice busy={problem ? !!problem.cooling : (delay !== null || checking)}
+          title={problem?.cooling ? 'Waiting for a free connection…' : problem ? 'This channel won’t play' : delay === null ? 'Playback interrupted' : 'Reconnecting…'}
+          text={problem?.cooling ? problem.text.replace(/: close it there, then try again\.$/, '.') + ' Trying again in a few seconds.' :
+            problem ? problem.text : delay === null ? (live ? 'Try again or choose a different channel.' : 'Try again or pick another source.') :
             checking ? 'Checking with your provider…' : 'Attempt ' + (failures.current + 1) + ' of 4'}
           retry={(delay === null || problem) && (() => { setProblem(null); checked.current.delete(channel.id); restart(); })}>
           {live && <Button text="Next channel" onPress={() => callbacks.current.step(1)} />}
@@ -789,6 +842,6 @@ export default function Playback({ cfg, session, close, select, watch, record, n
       <Native key={revision} cfg={cfg} session={session} channel={channel} ts={route.ts}
         position={position} callbacks={callbacks} paused={paused} fit={fit} setFit={setFit}
         portrait={portrait} landscape={landscape} rotate={() => setLandscape(v => !v)}
-        rate={rate} pip={pip} note={setNote} text={text} />}
+        rate={rate} pip={pip} note={setNote} text={text} attempt={failures.current} />}
   </View>;
 }

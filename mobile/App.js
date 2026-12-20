@@ -12,6 +12,7 @@ import { Live, NBA, useChannels } from './Live';
 import { Discover, Details, Library, Sources } from './Discover';
 import Settings from './Settings';
 import Playback from './Playback';
+import './diag'; // the phone's diagnostics log: starts recording with the app
 import { s, C, Button, Header, Icon, Notice, Tap, applyTheme, useBack } from './ui';
 
 const configKey = 'streamsnap.config';

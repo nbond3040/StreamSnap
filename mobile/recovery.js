@@ -22,7 +22,9 @@ const retryDelay = (attempt) => [1500, 3000, 6000, 12000][attempt] ?? null;
 // A live feed that is stuck rebuffering is starved, not slow. Waiting the full
 // 30 seconds of the progress watchdog leaves a spinner on screen for too long.
 // The limit follows the buffer preset: a bigger cushion takes longer to refill.
-const starveAfter = { quick: 8000, balanced: 10000, stable: 14000, ondemand: 40000 };
+// Once a stream has played, give it longer: tearing the player down and reconnecting costs more than a short wait (a provider
+// counts the dropped connection for a while, and one-connection accounts then refuse the new one).
+const starveAfter = { quick: 12000, balanced: 18000, stable: 25000, ondemand: 40000 };
 function buffering(preset, start, startLimit = 20000) {
   const limit = starveAfter[preset] || starveAfter.stable;
   let since = null, played = false;
