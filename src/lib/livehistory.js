@@ -54,14 +54,29 @@ function reliability(p) {
   const hours = ms / 3600000;
   return { hours: Math.round(hours * 10) / 10, incidents: Math.round(n * 10) / 10, perHour: hours > 0 ? Math.round((n / hours) * 10) / 10 : null };
 }
-/** Ranking points to take off copies on provider `p`: 0 for the most dependable provider, up to 8 for one that has had clearly more
- *  trouble per hour watched. Nothing until each has half an hour of watching behind it. */
+/** How long provider `p` took to hand over a channel (its playlist), ms: the last 40, kept two weeks. */
+function answered(p, ms) {
+  const k = `a:${p}`, list = (store.get(k) || []).slice(-39);
+  list.push(Math.round(ms));
+  store.set(k, list);
+}
+/** The slow end of it (three answers in four are faster): null until there are eight. A provider that usually takes 1 s and now and
+ *  then 4 is the one that feels slow, so not the average. */
+function answerMs(p) {
+  const list = [...(store.get(`a:${p}`) || [])].sort((a, b) => a - b);
+  return list.length >= 8 ? list[Math.floor(list.length * 0.75)] : null;
+}
+/** Ranking points to take off copies on provider `p`: 0 for the most dependable one, up to 14 for one with clearly more trouble per
+ *  hour watched (2 points for each one more an hour: enough, at the far end, to put the other provider's 720p copy first: a sharper
+ *  picture that keeps stopping isn't the better one), and up to 3 for one that is slower to answer (1 per 0.4 s). Trouble counts once
+ *  each has half an hour of watching behind it. */
 function penalty(p, all = [0, 1]) {
-  const mine = reliability(p);
-  if (mine.hours < 0.5) return 0;
-  const rates = all.map(reliability).filter((r) => r.hours >= 0.5).map((r) => r.perHour);
-  if (rates.length < 2) return 0;
-  return Math.max(0, Math.min(8, Math.round((mine.perHour - Math.min(...rates)) * 2)));
+  let pts = 0;
+  const mine = reliability(p), rates = all.map(reliability).filter((r) => r.hours >= 0.5).map((r) => r.perHour);
+  if (mine.hours >= 0.5 && rates.length >= 2) pts += Math.max(0, Math.min(14, Math.round((mine.perHour - Math.min(...rates)) * 2)));
+  const slow = all.map(answerMs), me = answerMs(p);
+  if (me != null && slow.every((x) => x != null)) pts += Math.max(0, Math.min(3, Math.floor((me - Math.min(...slow)) / 400)));
+  return pts;
 }
 
 /** The penalty() of the provider channel `id` is on (worked out once a minute: rankings ask for thousands of channels). */
@@ -99,4 +114,4 @@ function setAudioDelay(id, ms) { store.set(`ad:${Number(id)}`, ms == null ? null
 /** Set by the viewer for this channel (null: cleared, back to automatic). */
 const hasAudioDelay = (id) => store.get(`ad:${Number(id)}`) != null;
 
-module.exports = { audioDelay, setAudioDelay, hasAudioDelay, watched, incident, reliability, penalty, penaltyFor, stall, stallPenalty, cushion, flush, _store: store, _reset() { pending.clear(); lastSave = 0; cached = { at: 0, by: new Map() }; } };
+module.exports = { answered, answerMs, audioDelay, setAudioDelay, hasAudioDelay, watched, incident, reliability, penalty, penaltyFor, stall, stallPenalty, cushion, flush, _store: store, _reset() { pending.clear(); lastSave = 0; cached = { at: 0, by: new Map() }; } };

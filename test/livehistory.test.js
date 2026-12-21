@@ -390,3 +390,13 @@ test('a channel that stalled while watched this week ranks a little lower in the
   const r = nba.rankByQuality([cand(91, 'Raptors vs Warriors :NBA 03'), cand(92, 'Raptors vs Warriors :NBA 05')], cq);
   assert.deepEqual(r.map((c) => c.id), [92, 91]);
 });
+
+test('a provider that is slower to answer loses a few points, once it is known', () => {
+  livehistory._reset();
+  for (let i = 0; i < 7; i++) { livehistory.answered(0, 900); livehistory.answered(1, 2200); }
+  assert.equal(livehistory.answerMs(0), null, 'not from a few answers');
+  livehistory.answered(0, 900); livehistory.answered(1, 2200);
+  assert.deepEqual([livehistory.answerMs(0), livehistory.answerMs(1)], [900, 2200]);
+  const p0 = livehistory.penalty(0), p1 = livehistory.penalty(1);
+  assert.ok(p1 >= 3, `${p0} ${p1}`);
+});

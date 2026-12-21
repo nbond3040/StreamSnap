@@ -191,3 +191,52 @@ test('simple mode: a channel with an error of its own isn\'t taken for a full ac
   assert.equal((await livedirect.reachable(cfg, 6)).reachable, true);
   livedirect._lastAnswer.clear();
 });
+
+test('starting a channel: the better copy first, whichever provider it is on, and a copy that just failed last', () => {
+  const chanquality = require('../src/lib/chanquality'), livehistory = require('../src/lib/livehistory');
+  const cfg = { xtreamUrl: 'http://a.example', xtreamUser: 'u', xtreamPass: 'p', xtream2Url: 'http://b.example', xtream2User: 'u', xtream2Pass: 'p' };
+  const A = 9101, B = 1000009101;
+  livehistory._reset();
+  chanquality.record(A, { height: 720, fps: 60, video: 'h264' }, 'watched');
+  chanquality.record(B, { height: 1080, fps: 60, video: 'h264' }, 'watched');
+  let r = livedirect.rank(cfg, [A, B]);
+  assert.deepEqual(r.map((c) => c.id), [B, A], 'provider 2 has the better picture of this one');
+  assert.deepEqual([r[0].provider, r[0].height, r[0].fps], [1, 1080, 60]);
+  chanquality.record(A, { height: 1080, fps: 60, video: 'h264' }, 'watched');
+  chanquality.record(B, { height: 720, fps: 30, video: 'h264' }, 'watched');
+  assert.deepEqual(livedirect.rank(cfg, [B, A]).map((c) => c.id), [A, B], 'and provider 1 of that one');
+  livedirect._lastAnswer.set(A, { status: 460, at: Date.now() });
+  assert.deepEqual(livedirect.rank(cfg, [A, B]).map((c) => c.id), [B, A], 'refused a moment ago: last');
+  livedirect._lastAnswer.set(A, { status: 460, at: Date.now() - 200000 });
+  assert.deepEqual(livedirect.rank(cfg, [A, B]).map((c) => c.id), [A, B], 'and forgiven after three minutes');
+  assert.deepEqual(livedirect.rank({ ...cfg, xtream2Url: '' }, [A, B]).map((c) => c.id), [A], 'a provider that is gone is left out');
+});
+
+test('a channel being watched is measured by watching it', async (t) => {
+  const chanquality = require('../src/lib/chanquality');
+  const p = provider(); const base = await listen(p.srv); t.after(() => p.srv.close());
+  const cfg = { xtreamUrl: base, xtreamUser: 'alice', xtreamPass: 's3cret' };
+  const a = app(cfg); const local = await listen(a); t.after(() => { livedirect.closeAll('test'); a.close(); });
+  await (await fetch(`${local}/api/live/direct/ch/2.m3u8?sid=tuneseen`)).text();
+  livedirect.seen(2, { height: 1080, fps: 59.6 });
+  assert.deepEqual([chanquality.get(2).height, chanquality.get(2).fps, chanquality.get(2).how], [1080, 60, 'watched']);
+  livedirect.seen(77, { height: 1080, fps: 60 });
+  assert.equal(chanquality.get(77), null, 'not one that isn’t playing');
+  livedirect.seen(2, { height: 5, fps: 60 });
+  assert.equal(chanquality.get(2).height, 1080, 'nor a size that can’t be');
+});
+
+test('the provider moved away from is only blamed once the other one plays', async (t) => {
+  const livehistory = require('../src/lib/livehistory');
+  const p = provider(); const base = await listen(p.srv); t.after(() => p.srv.close());
+  const cfg = { xtreamUrl: 'http://127.0.0.1:1', xtreamUser: 'x', xtreamPass: 'y', xtream2Url: base, xtream2User: 'alice', xtream2Pass: 's3cret' };
+  const a = app(cfg); const local = await listen(a); t.after(() => { livedirect.closeAll('test'); a.close(); });
+  livehistory._reset();
+  const before = livehistory.reliability(0).incidents;
+  assert.deepEqual(livedirect.backup(cfg, { id: 2, alts: [1000000002], why: 'frozen' }), { id: 1000000002 });
+  assert.equal(livehistory.reliability(0).incidents, before, 'the internet could be what failed');
+  const media = await (await fetch(`${local}/api/live/direct/ch/1000000002.m3u8?sid=tuneblame`)).text();
+  await (await fetch(local + media.split('\n').find((l) => l.startsWith('/api/')))).arrayBuffer();
+  await new Promise((r) => setTimeout(r, 50));
+  assert.ok(livehistory.reliability(0).incidents > before, 'the other provider plays, so it was this one');
+});

@@ -82,11 +82,17 @@ const Live = (() => {
     }
     if (q) return data.channels.filter((c) => shown.has(c.cat) && !isSep(c.name) && (c.name.toLowerCase().includes(q) || String(c.num) === q));
     if (s.type === 'lineup') return lineupRows;
-    if (s.type === 'fav') return data.channels.filter((c) => fav.has(c.id));
+    if (s.type === 'fav') return favRows();
     if (s.type === 'cat') return data.channels.filter((c) => c.cat === s.id);
     if (s.type === 'region') return data.channels.filter((c) => shown.has(c.cat) && catById.get(c.cat).region === s.id);
     return data.channels.filter((c) => shown.has(c.cat)); // all
   }
+  /** The favourites: a starred copy of a network stands for the network (its best copy plays, the others behind it). */
+  function favRows() {
+    const seen = new Set();
+    return data.channels.filter((c) => fav.has(c.id)).map((c) => rowOf(c) || c).filter((c) => !seen.has(c.id) && seen.add(c.id));
+  }
+  const isFav = (ch) => !!ch && (ch.copies || [ch]).some((c) => fav.has(c.id));
   function title() {
     const s = state.sel;
     if (state.q.trim()) return `Results for “${state.q.trim()}”`;
@@ -367,8 +373,8 @@ const Live = (() => {
     function gridRow(ch) {
       const name = disp(ch);
       const logo = h('span', { class: ch.netLogo ? 'logo net' : 'logo' }, ch.logo ? h('img', { src: ch.logo, alt: '', loading: 'lazy', onerror: (e) => e.target.replaceWith(initials(name)) }) : initials(name));
-      const star = h('button', { class: 'star' + (fav.has(ch.id) ? ' on' : ''), title: 'Favorite', onclick: (e) => { e.stopPropagation(); toggleFav(ch.id); } });
-      setIcon(star, fav.has(ch.id) ? 'starFill' : 'star');
+      const star = h('button', { class: 'star' + (isFav(ch) ? ' on' : ''), title: 'Favorite', onclick: (e) => { e.stopPropagation(); toggleFav(ch.id); } });
+      setIcon(star, isFav(ch) ? 'starFill' : 'star');
       return h('div', { class: 'lg2-row', 'data-id': ch.id },
         h('div', { class: 'lg2-ch', 'data-id': ch.id, tabindex: 0, title: `Watch ${ch.name}`, onclick: () => play(ch, playable), onkeydown: (e) => { if (e.key === 'Enter') play(ch, playable); } },
           h('span', { class: 'num' }, ch.num), logo, h('b', { class: 'name' }, name), star),
@@ -405,8 +411,8 @@ const Live = (() => {
   function row(ch, playable) {
     const name = disp(ch);
     const logo = h('span', { class: ch.netLogo ? 'logo net' : 'logo' }, ch.logo ? h('img', { src: ch.logo, alt: '', loading: 'lazy', onerror: (e) => e.target.replaceWith(initials(name)) }) : initials(name));
-    const star = h('button', { class: 'star' + (fav.has(ch.id) ? ' on' : ''), title: 'Favorite', onclick: (e) => { e.stopPropagation(); toggleFav(ch.id); } });
-    setIcon(star, fav.has(ch.id) ? 'starFill' : 'star');
+    const star = h('button', { class: 'star' + (isFav(ch) ? ' on' : ''), title: 'Favorite', onclick: (e) => { e.stopPropagation(); toggleFav(ch.id); } });
+    setIcon(star, isFav(ch) ? 'starFill' : 'star');
     const el = h('div', { class: 'ch', tabindex: 0, 'data-id': ch.id, title: ch.name, onclick: () => play(ch, playable), onkeydown: (e) => { if (e.key === 'Enter') play(ch, playable); } },
       h('span', { class: 'num' }, ch.num), logo, h('b', { class: 'name' }, name),
       h('span', { class: 'gnow' }, h('span', { class: 't' }), h('span', { class: 'tm' }), h('i', { class: 'bar' }, h('u'))),
@@ -427,9 +433,11 @@ const Live = (() => {
   const paint = (id) => { const el = listBox && listBox.querySelector(`.ch[data-id="${id}"]`); if (el) paintRow(el, id); };
 
   async function toggleFav(id) {
-    try { fav = new Set((await api('/live/favorite', { id })).favorites); } catch (e) { return toast(e.message); }
+    const row = lineupRows.find((r) => r.id === id && r.copies), mine = row ? row.copies.filter((c) => fav.has(c.id)).map((c) => c.id) : [];
+    try { for (const x of mine.length ? mine : [id]) fav = new Set((await api('/live/favorite', { id: x })).favorites); } catch (e) { return toast(e.message); }
+    const on = isFav(row || { id });
     if (state.sel.type === 'fav' && !state.q.trim()) draw();
-    else document.querySelectorAll(`.ch[data-id="${id}"] .star, .lg2-ch[data-id="${id}"] .star`).forEach((b) => { b.classList.toggle('on', fav.has(id)); setIcon(b, fav.has(id) ? 'starFill' : 'star'); });
+    else document.querySelectorAll(`.ch[data-id="${id}"] .star, .lg2-ch[data-id="${id}"] .star`).forEach((b) => { b.classList.toggle('on', on); setIcon(b, on ? 'starFill' : 'star'); });
     if (cfg.liveLayout === 'grouped') { const f = [...document.querySelectorAll('.live-rail .cat')].find((b) => /Favorites/.test(b.textContent)); if (f) f.querySelector('small').textContent = n(fav.size); }
   }
 
@@ -543,13 +551,17 @@ const Live = (() => {
   function setVsr(on, mode = vsrMode()) {
     const retry = on && !!vsrSource && !!vsrSkip[vsrSource];
     if (retry) { delete vsrSkip[vsrSource]; saveVsrSkip(); }   // chosen again: give this kind of channel another go
-    if (on === vsrWanted() && mode === vsrMode() && !retry) return;
+    if (on === vsrWanted() && mode === vsrMode() && !retry && !(on && direct && video.videoHeight > 0 && video.videoHeight < 1000)) return;   // (chosen again on a channel playing without it: now)
     cfg.liveVsr = on; cfg.liveVsrMode = mode;
     api('/config', { liveVsr: on, liveVsrMode: mode }).catch((err) => toast(err.message));
     Diag.log('vsr.toggle', { on, mode });
     toast(on ? `RTX Video Super Resolution: ${VSR_NAMES[mode]}` : 'RTX Video Super Resolution off');
     paintVsr();
-    if (current && !$('#livePlayer').hidden) tune(true, current);
+    if (!current || $('#livePlayer').hidden) return;
+    // a channel playing directly at 1080 lines looks the same either way: no restart for that
+    if (direct && direct.played && (!on || video.videoHeight >= 1000)) { vsrNow = on ? 'no' : ''; return paintVsr(); }
+    if (on && direct && video.videoHeight > 0) { small.set(current.id, Date.now()); saveSmall(); }
+    tune(true, current);
   }
   function buildVsrMenu() {
     const menu = $('#lpVsrMenu'), on = vsrWanted();
@@ -633,7 +645,7 @@ const Live = (() => {
     delayNow = 0;
     if (direct) {
       const d = direct; direct = null;
-      clearTimeout(d.frozen); video.removeEventListener('playing', d.onPlaying); video.removeEventListener('waiting', d.onWaiting); video.removeEventListener('ended', d.onEnded);
+      clearTimeout(d.frozen); clearInterval(d.start); clearInterval(d.watch); clearTimeout(d.measure); video.removeEventListener('playing', d.onPlaying); video.removeEventListener('waiting', d.onWaiting); video.removeEventListener('ended', d.onEnded);
       try { d.hls.destroy(); } catch { /* gone */ }
       api('/live/direct/stop', { sid: d.sid }).catch(() => {});
     }
@@ -666,7 +678,10 @@ const Live = (() => {
     const hls = new Hls({
       // how far behind live it plays: two or three of the provider's segments (Settings > Live delay), and up to a minute ready ahead
       liveSyncDurationCount: cfg.liveDelay === 'low' ? 2 : 3, maxBufferLength: cfg.liveDelay === 'stable' ? 60 : 30, maxMaxBufferLength: 120,
-      backBufferLength: 30, enableWorker: true, lowLatencyMode: false, startFragPrefetch: true,
+      backBufferLength: 30, enableWorker: true, lowLatencyMode: false, startFragPrefetch: true, autoStartLoad: false,
+      // The first piece is played as it arrives: these providers cut the broadcast into 10-12 s pieces of about 8 MB, and waiting for a
+      // whole one was half of every channel change. (hls.js calls this experimental: only the first piece, see below)
+      progressive: true,
       // a refusal (4xx) isn't retried (it waits for a free connection below); a provider slow to answer is, with growing pauses
       playlistLoadPolicy: { default: { maxTimeToFirstByteMs: 10000, maxLoadTimeMs: 20000, timeoutRetry: { maxNumRetry: 4, retryDelayMs: 0, maxRetryDelayMs: 0 },
         errorRetry: { maxNumRetry: 6, retryDelayMs: 1000, maxRetryDelayMs: 8000, shouldRetry } } },
@@ -678,11 +693,30 @@ const Live = (() => {
     $('#lpSrc').hidden = false; $('#lpSwap').hidden = true;
     $('#lpSrc').textContent = `${provLabel(providerIdx(mine.id)) || 'Provider'} · simple mode${fo.origin && fo.origin.id !== mine.id ? ' · backup copy' : ''}`;
     $('#lpSrc').classList.remove('ready');
+    // Start at the beginning of a piece, two or three back from live. (By itself hls.js aims for a moment in the middle of one, and most
+    // of that piece has to arrive before the picture can.)
+    hls.on(Hls.Events.MANIFEST_PARSED, (e, m) => {
+      const det = m.levels && m.levels[0] && m.levels[0].details, frags = det && det.live ? det.fragments : [];
+      const at = frags.length ? frags[Math.max(0, frags.length - (cfg.liveDelay === 'low' ? 2 : 3))].start : -1;
+      hls.startLoad(at);
+    });
+    // ... and as soon as a second of it is there, not once it has all arrived
+    const early = () => {
+      if (direct !== d || generation !== gen) return;
+      const b = video.buffered;
+      if (!b.length || b.end(0) - b.start(0) < 1) return;
+      hls.off(Hls.Events.BUFFER_APPENDED, early);
+      if (video.currentTime < b.start(0)) video.currentTime = b.start(0) + 0.01;
+      video.play().catch(() => {});
+    };
+    hls.on(Hls.Events.BUFFER_APPENDED, early);
     hls.on(Hls.Events.MANIFEST_PARSED, (e, m) => {
       const lv = (m.levels || []).map((l) => `${l.height || '?'}p ${Math.round((l.bitrate || 0) / 1000)} kbit/s ${l.videoCodec || ''}/${l.audioCodec || ''}`);
       Diag.log('live.direct.manifest', { key, levels: lv.slice(0, 4), ms: Math.round(performance.now() - t0) });
     });
     let firstFrag = true;
+    // the rest whole, by hls.js's usual way
+    hls.once(Hls.Events.FRAG_LOADED, () => { hls.config.progressive = false; hls.config.loader = Hls.DefaultConfig.loader; });
     hls.on(Hls.Events.FRAG_BUFFERED, (e, f) => {
       if (!firstFrag) return;
       firstFrag = false;
@@ -730,16 +764,42 @@ const Live = (() => {
         arm();
       }, 3000);
     };
+    // Before the first picture: a provider that fails twice in a row, or sends nothing for 9 s (6 when not even the
+    // playlist came; starts take 3.4 s in the middle, 5.5 at the slow end), and another copy to try: that one now. (It used to be 35 s, and the player's own retries before that.)
+    d.start = setInterval(async () => {
+      if (direct !== d || generation !== gen || d.played) return clearInterval(d.start);
+      if (d.asking || fo.moving || !copiesOf(fo.origin || mine).length) return;
+      const waited = performance.now() - t0;
+      d.asking = true;
+      const st = await api(`/live/direct/state?sid=${d.sid}`).catch(() => null);
+      d.asking = false;
+      if (direct !== d || generation !== gen || d.played || !st) return;
+      if (st.failStreak >= 2 && !st.refused) { clearInterval(d.start); if (!(await moveToBackup(mine, 'failed'))) d.start = 0; }
+      else if (waited > (st.answered ? 9000 : 6000) && !d.slowTried) { d.slowTried = true; await moveToBackup(mine, 'failed', 0, true); }
+    }, 1500);
+    // While it plays: the provider failing request after request, and only a few seconds left to show: the next copy now, not once the
+    // picture has stopped and been stopped for 6 s (the server knows: the player here retries without a word).
+    d.watch = setInterval(async () => {
+      if (direct !== d || generation !== gen) return clearInterval(d.watch);
+      if (!d.played || d.asking || fo.moving || video.paused || !video.buffered.length) return;
+      if (video.buffered.end(video.buffered.length - 1) - video.currentTime > 4 || !copiesOf(fo.origin || mine).length) return;
+      d.asking = true;
+      const st = await api(`/live/direct/state?sid=${d.sid}`).catch(() => null);
+      d.asking = false;
+      if (direct !== d || generation !== gen || !st || st.failStreak < 2 || st.sinceOkMs < DEAD_MS) return;
+      await moveToBackup(mine, st.refused ? 'refused' : 'stopped', Math.round((Date.now() - d.playedAt) / 1000), !!st.refused);
+    }, 1000);
     d.onPlaying = () => {
       const first = !d.played;
       if (first) d.playedAt = Date.now();
       d.played = true; d.waitingSince = 0; clearTimeout(d.frozen); fo.ended = false;
-      // the AI is on and this channel has fewer than 1080 lines: that's what it's for, so on to the conversion (remembered, so next
-      // time it starts there)
-      // (not a size the card has shown it can't keep up with: the conversion would then play it as it is too)
+      // Fewer than 1080 lines: remembered, so with the AI on it starts in the conversion next time (not a size the card has shown it
+      // can't keep up with). It isn't restarted into it now: the picture arriving, going, and coming back 4 s later was the first thing
+      // seen on such a channel. (Mostly the size is known before tuning: bestCopy.)
       const h = video.videoHeight;
       if (first && vsrWanted() && h >= 1000) { vsrNow = 'no'; paintVsr(); }
-      if (first && vsrWanted() && vsrAvailable() && h > 0 && h < 1000 && !Object.keys(vsrSkip).some((k) => k.startsWith(`${h}p`) || k.startsWith(`${h}i`))) { small.set(mine.id, Date.now()); saveSmall(); tune(true, mine); }
+      if (first && h > 0 && h < 1000 && !Object.keys(vsrSkip).some((k) => k.startsWith(`${h}p`) || k.startsWith(`${h}i`))) { small.set(mine.id, Date.now()); saveSmall(); }
+      if (first) measureSoon(d, mine);
     };
     // The provider finished the playlist: the broadcast is over, or the provider closed this feed. The last picture used to stay up for
     // good, with nothing said. Asked for once more (some finish one by mistake and carry on), then the next copy, then it says so.
@@ -758,6 +818,33 @@ const Live = (() => {
     video.addEventListener('ended', d.onEnded);
   }
   const ENDED = 'This broadcast has ended.';
+  /** What the channel really sends (size, frame rate), once it has played for a few seconds: said beside it, and told to the server,
+   *  which ranks the copies by it (nothing else can measure an account that allows one connection). */
+  function measureSoon(d, mine) {
+    const q0 = video.getVideoPlaybackQuality(), t0 = video.currentTime;
+    d.measure = setTimeout(() => {
+      if (direct !== d || current !== mine) return;
+      const span = video.currentTime - t0, got = video.getVideoPlaybackQuality().totalVideoFrames - q0.totalVideoFrames;
+      if (span < 4 || video.playbackRate !== 1) return;
+      const fps = [24, 25, 30, 50, 60].reduce((a, b) => (Math.abs(b - got / span) < Math.abs(a - got / span) ? b : a));
+      format = { height: video.videoHeight, fps }; health();
+      api('/live/direct/seen', { id: mine.id, height: video.videoHeight, fps: got / span }).catch(() => {});
+    }, 8000);
+  }
+  let format = null;   // { height, fps } of what's playing, once known
+  const health = () => {};
+  /** The copies of a channel as they stand right now, best first (by what each sends, and by how each provider has been doing lately:
+   *  lib/livedirect.js rank()), each with its known format. The order they came in if the server doesn't say within 0.6 s. */
+  async function ranked(copies) {
+    const r = await Promise.race([api(`/live/rank?ids=${copies.slice(0, 24).map((c) => c.id).join(',')}`).catch(() => null), new Promise((ok) => setTimeout(() => ok(null), 600))]);
+    if (!r || !r.copies || !r.copies.length) return copies;
+    for (const c of r.copies) {   // (known sizes decide whether the AI has anything to do before the channel starts, not after)
+      if (c.height >= 1000) small.delete(c.id); else if (c.height) small.set(c.id, Date.now());
+    }
+    const at = new Map(r.copies.map((c, i) => [c.id, i]));
+    if (copies.length > 1) Diag.log('live.rank', { first: r.copies[0].id, was: copies[0].id, provider: r.copies[0].provider + 1, scores: r.copies.slice(0, 6).map((c) => `${c.provider + 1}:${c.score}`).join(' ') });
+    return [...copies].sort((a, b) => (at.get(a.id) ?? 99) - (at.get(b.id) ?? 99));
+  }
   /** The other copies of what the viewer chose (best first), as channels: a game's feeds, or the network's copies in the Lineup. */
   function copiesOf(ch) {
     const list = gameList && gameList.some((c) => c.id === ch.id) ? gameList : ((lineupRows || []).find((r) => r.copies && r.copies.some((c) => c.id === ch.id)) || {}).copies || [];
@@ -781,7 +868,7 @@ const Live = (() => {
     const others = [fo.origin, ...copiesOf(fo.origin), ...copiesOf(mine)].filter((c, i, a) => c.id !== mine.id && !passed(c.id) && a.findIndex((x) => x.id === c.id) === i
       && (!other || providerIdx(c.id) !== providerIdx(mine.id)));
     if (!others.length || fo.moves.length >= 4) { if (fo.none !== mine.id) { fo.none = mine.id; Diag.log('live.failover', { from: `live:${mine.id}`, why, to: null, reason: others.length ? 'moved 4 times in 10 minutes' : 'no other copy to try' }); } return false; }
-    const r = await api('/live/direct/backup', { id: mine.id, origin: fo.origin.id, alts: others.map((c) => c.id), other }).catch(() => null);
+    const r = await api('/live/direct/backup', { id: mine.id, origin: fo.origin.id, alts: others.map((c) => c.id), other, why }).catch(() => null);
     if (current !== mine || $('#livePlayer').hidden || !r || r.id == null) return false;
     const next = others.find((c) => c.id === r.id);
     if (!next) return false;
@@ -790,7 +877,7 @@ const Live = (() => {
     const what = { frozen: 'froze', stopped: 'stopped sending', refused: 'refused the stream', failed: 'didn’t play' }[why] || 'stopped';
     const fromP = provLabel(providerIdx(mine.id)), toP = provLabel(providerIdx(next.id));
     Diag.log('live.failover', { from: `live:${mine.id}`, to: `live:${next.id}`, why, playedS, otherProvider: providerIdx(mine.id) !== providerIdx(next.id) });
-    toast(fromP && toP && fromP !== toP ? `${fromP} ${what}: now on ${toP}` : `${disp(mine)} ${what}: now on ${disp(next)}`);
+    if (playedS || why === 'frozen') toast(fromP && toP && fromP !== toP ? `${fromP} ${what}: now on ${toP}` : disp(mine) === disp(next) ? `${disp(mine)} ${what}: now on another copy of it` : `${disp(mine)} ${what}: now on ${disp(next)}`);
     tune(true, next);
     return true;
   }
@@ -810,6 +897,9 @@ const Live = (() => {
     // no HLS for this channel (a 404 for its playlist, or something else sent instead): its continuous stream, through the conversion
     if (code === 415 || code === 404) {
       if (direct && direct.played) { const d = direct; stopFeed(); if (await moveToBackup(mine, 'stopped', Math.round((Date.now() - d.playedAt) / 1000))) return; return giveUp('The provider dropped this channel.'); }
+      // (a dead copy, mostly: the next one. Two in a row and it's the provider that has no HLS)
+      if ((fo.missing = (fo.missing || 0) + 1) <= 2 && await moveToBackup(mine, 'failed')) return;
+      if (current !== mine) return;
       return toConversion('no HLS from the provider', 15 * 60000, String(code));
     }
     const played = !!(direct && direct.played), playedS = played ? Math.round((Date.now() - direct.playedAt) / 1000) : 0;
@@ -827,9 +917,8 @@ const Live = (() => {
       if (current !== mine) return;
       if (w.n++ < 3 && Date.now() - w.since < 120000) return waitForConnection(mine, r, Date.now(), copiesOf(fo.origin || mine).some((c) => providerIdx(c.id) !== providerIdx(mine.id)));
     }
-    // it had been playing: the provider dropped it after its own retries, so straight to the next copy (retrying this one first
-    // took 10-20 s more with the same answer); one that never started is tried again first (giveUp), then the next copy
-    if (played && r && r.kind !== 'refused' && await moveToBackup(mine, r.kind === 'placeholder' ? 'failed' : 'stopped', playedS)) return;
+    // the player's own retries are used up: straight to the next copy (trying this one again took 10-20 s more with the same answer)
+    if (r && r.kind !== 'refused' && await moveToBackup(mine, !played || r.kind === 'placeholder' ? 'failed' : 'stopped', playedS)) return;
     giveUp((r && r.reason) || 'The provider stopped sending this channel.');
   }
   /** @param elsewhere  the other provider has a copy: after 8 s it plays that instead of waiting on */
@@ -922,7 +1011,7 @@ const Live = (() => {
 
   /** A lineup row plays its best copy; the others stand behind it in case that one is dead. */
   function expand(row) {
-    gameList = row.copies.map((c, i) => ({ ...c, num: row.num, logo: c.logo || row.logo, name: i ? `${row.name} · copy ${i + 1}` : row.name }));
+    gameList = row.copies.map((c, i) => ({ ...c, num: row.num, logo: c.logo || row.logo, name: row.name }));
     gameTried = new Set();
     return gameList[0];
   }
@@ -968,8 +1057,15 @@ const Live = (() => {
     retryTimer = setTimeout(fn, wait);
     return true;
   }
+  /** The Lineup network a channel is a copy of. */
+  const rowOf = (ch) => (ch && ch.copies ? ch : lineupRows.find((r) => r.copies && r.copies.some((c) => c.id === ch.id)) || null);
+  // What the viewer picked (a network, or a channel): its name, number, listings and star, whichever copy of it is playing
+  let station = null;
+  let surfed = 0;
   function tune(keep, ch) {
     let next = ch || playlist[idx];
+    // a pick by the viewer (not a restart of what's on): which copy first is asked as it starts
+    const pick = !ch && next ? next : null;
     if (next && next.copies) next = expand(next);
     else if (!ch && gameList && !gameList.some((c) => c.id === (next && next.id))) gameList = null;   // stepped to another channel
     if (!keep) { liveMaxH = 1080; mseOff = false; localStrikes = 0; fo = freshFo(); }
@@ -977,19 +1073,34 @@ const Live = (() => {
     if (!retryFor || !next || retryFor !== next.id) { autoRetries = 0; retryFor = next && next.id; }
     current = next;
     if (!current) return;
+    station = (pick && pick.copies ? pick : rowOf(current)) || current;
     $('#lpWarn').hidden = true; watch.reset(!keep);
-    $('#lpName').textContent = `${current.num} · ${disp(current)}`;
+    $('#lpName').textContent = `${station.num} · ${disp(station)}`;
     $('#lpNow').textContent = '';
     setFavIcon();
-    status('spin', `Tuning to ${disp(current)}…`);
+    status('spin', `Tuning to ${disp(station)}…`);
     Diag.log('tune', { key: `live:${current.id}`, name: String(disp(current)).slice(0, 80), q: liveMaxH, refresh: !!ch });
     warnIfRecording();
+    format = null; health();
+    const mine = current;
+    const at = station;
+    fetchEpg([station.id]).then(() => { if (station === at) info(); });
+    info(); wake(true);
+    if (!pick) return begin();
+    // going through the channels quickly: each one shows at once, and only the one stopped at is opened
+    const now = performance.now(), quick = now - surfed < 900; surfed = now;
+    stopFeed(); video.removeAttribute('src'); video.load();
+    const gen = generation;
+    Promise.all([ranked(pick.copies || [pick]), quick && new Promise((ok) => setTimeout(ok, 350))]).then(([copies]) => {
+      if (generation !== gen || current !== mine || $('#livePlayer').hidden) return;
+      if (pick.copies) { current = expand({ ...pick, copies }); retryFor = current.id; setFavIcon(); }
+      begin();
+    });
+  }
+  function begin() {
     startFeed();   // a fresh connection every time, so a refresh really restarts it; dropping the old one stops the old ffmpeg
     video.play().catch(() => {});
     watchdog(35000);
-    const mine = current;
-    fetchEpg([current.id]).then(() => { if (current === mine) info(); });
-    info(); wake(true);
   }
 
   // a recording uses its own connection to the provider: on a one-connection plan, watching while recording will buffer or fail
@@ -1004,7 +1115,7 @@ const Live = (() => {
     }).catch(() => {});
   }
   function info() {
-    const list = (epg.get(current.id) || {}).list, now = nowOf(list), next = nextOf(list);
+    const list = (epg.get(station.id) || {}).list, now = nowOf(list), next = nextOf(list);
     $('#lpNow').textContent = now ? now.title : '';
     $('#lpInfo').replaceChildren(...[
       h('div', { class: 'lp-ch' }, `${current.num} · ${disp(current)}`),
@@ -1140,7 +1251,7 @@ const Live = (() => {
   function buildRecMenu() {
     const menu = $('#lpRecMenu');
     if (!current) return;
-    const now = Date.now(), cur = nowOf((epg.get(current.id) || {}).list, now);
+    const now = Date.now(), cur = nowOf((epg.get(station.id) || {}).list, now);
     const item = (label, fn, small) => h('button', { onclick: () => { menu.hidden = true; fn(); } }, h('span', {}, label), small && h('small', {}, small));
     menu.replaceChildren(h('div', { class: 'mh' }, 'Record this channel'),
       cur && item(cur.title.slice(0, 40), () => record(current, { start: cur.start, end: cur.end, padded: true }, `${disp(current)} - ${cur.title}`.slice(0, 120)), `until ${clock(cur.end)}`),
@@ -1160,7 +1271,7 @@ const Live = (() => {
   $('#lpName').parentElement.addEventListener('click', openGuide);
   $('#lpInfo').style.cursor = 'pointer'; $('#lpName').parentElement.style.cursor = 'pointer';
 
-  const setFavIcon = () => { const b = $('#lpFav'); b.classList.toggle('on', fav.has(current.id)); setIcon(b.firstElementChild, fav.has(current.id) ? 'starFill' : 'star'); };
+  const setFavIcon = () => { const b = $('#lpFav'), on = isFav(station); b.classList.toggle('on', on); setIcon(b.firstElementChild, on ? 'starFill' : 'star'); };
   // (how: what asked for the next channel, for the report: a channel change by hand looks the same as the app's own otherwise)
   const zap = (d, how = 'key') => {
     if (!playlist.length || (playlist.length === 1 && idx === 0)) return;
@@ -1200,7 +1311,7 @@ const Live = (() => {
       if (i >= 0) {
         const next = gameList[i];
         const go = () => {
-          toast(`${disp(current)} didn’t play. Trying ${disp(next)}…`);
+          if (disp(current) !== disp(next)) toast(`${disp(current)} didn’t play. Trying ${disp(next)}…`);
           Diag.log('live.fallthrough', { from: `live:${current.id}`, to: `live:${next.id}` });
           const j = playlist.findIndex((c) => c.id === next.id);
           if (j >= 0) idx = j;   // a lineup copy isn't in the list itself: ↑/↓ carry on from its row
@@ -1359,7 +1470,7 @@ const Live = (() => {
     $('#lpVol').value = video.muted ? 0 : video.volume;
     try { localStorage.setItem('ss.live.volume', String(video.volume)); } catch { /* fine */ }
   });
-  $('#lpFav').onclick = () => Live.toggleFav && current && Live.toggleFav(current.id).then(setFavIcon);
+  $('#lpFav').onclick = () => current && toggleFav(station.id).then(setFavIcon);
   $('#livePlayer').addEventListener('mousemove', () => wake(false));
   setInterval(() => { if (!$('#livePlayer').hidden && current) info(); }, 30000); // progress bar and "now" roll over
   addEventListener('keydown', (e) => {
@@ -1404,7 +1515,7 @@ const Live = (() => {
   async function watchChannel(ch, alternates = []) {
     if (current && current.id === ch.id && !$('#livePlayer').hidden) return;   // already on: don't restart it
     if (!(await ensureData())) return;
-    const row = !alternates.length && lineupRows.find((r) => r.copies && r.id === ch.id);
+    const row = !alternates.length && rowOf(ch);
     if (row) { state.sel = { type: 'lineup' }; state.q = ''; return play(row, lineupRows.filter((r) => !isSep(r.name))); }   // a lineup row: its copies behind it, ↑/↓ walk the lineup
     state.sel = { type: 'all' }; state.q = '';
     const list = [ch, ...alternates.filter((c) => c.id !== ch.id)];

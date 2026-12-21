@@ -127,6 +127,10 @@ function copyScore(ch) {
   return s;
 }
 
+/** The copies of one network, best first: by what each was measured to send, how steady it and its provider have been, and how fast the
+ *  provider answers (lib/feed-score.js, lib/livehistory.js), so whichever provider is the better one for this channel comes first. */
+const rank = (copies) => copies.map((c) => ({ c, s: copyScore(c) })).sort((a, b) => b.s - a.s || a.c.num - b.c.num).map((x) => x.c);
+
 /**
  * @returns { lineup: [{ key, name, group, ids: [best copy first] }], kinds: { categoryId: kind } }
  * Only channels in US/North-American categories count; West-coast feeds (a different schedule) and local stations don't.
@@ -146,10 +150,10 @@ function build(categories, channels) {
   const order = new Map(NETWORKS.map(([name], i) => [slug(name), i]));
   const lineup = [...rows.values()]
     .sort((a, b) => GROUP_ORDER.indexOf(a.group) - GROUP_ORDER.indexOf(b.group) || order.get(a.key) - order.get(b.key))
-    .map((r) => ({ key: r.key, name: r.name, group: r.group, ids: r.copies.map((c) => ({ c, s: copyScore(c) })).sort((a, b) => b.s - a.s || a.c.num - b.c.num).map((x) => x.c.id) }));
+    .map((r) => ({ key: r.key, name: r.name, group: r.group, ids: rank(r.copies).map((c) => c.id) }));
   // local stations filed in plain US categories (a "WABC NEW YORK" under US| ENTERTAINMENT): out of the list and search by default
   const localIds = channels.filter((ch) => kinds[ch.cat] === 'standard' && isLocalChannel(ch.name)).map((ch) => ch.id);
   return { lineup, kinds, localIds };
 }
 
-module.exports = { build, normalize, nfkc, categoryKind, isLocalChannel, regionOf, NETWORKS, GROUP_ORDER };
+module.exports = { build, rank, copyScore, normalize, nfkc, categoryKind, isLocalChannel, regionOf, NETWORKS, GROUP_ORDER };

@@ -339,7 +339,8 @@ http.createServer((req, res) => {
       if ((process.env.MOCK_NOHLS || '').split(',').includes(m[1])) { res.writeHead(404); return res.end(); }
       flaky.refusals = flaky.refusals ?? Number(process.env.MOCK_REFUSE_HLS || 0);
       if (flaky.refusals > 0) { flaky.refusals--; flaky.refusedAt = Date.now(); res.writeHead(460); return res.end('max connections'); }
-      res.writeHead(302, { location: `/hlsr/${m[1]}/tok${Date.now() % 1000}/index.m3u8` }); return res.end();
+      // MOCK_LATENCY (ms): how long the provider takes to hand over a channel's playlist (real ones: 0.5-3 s)
+      return setTimeout(() => { res.writeHead(302, { location: `/hlsr/${m[1]}/tok${Date.now() % 1000}/index.m3u8` }); res.end(); }, Number(process.env.MOCK_LATENCY) || 0);
     }
     if ((m = /^\/hlsr\/(\d+)\/(tok\d+)\/index\.m3u8$/.exec(u.pathname))) {
       const files = fs.readdirSync(hdir).filter((f) => f.endsWith('.ts')).sort();
@@ -370,6 +371,8 @@ http.createServer((req, res) => {
       if (process.env.MOCK_HLS_FLAKY && flaky.seg % 4 === 0) { res.writeHead(503); return res.end(); }   // every 4th request fails once
       // MOCK_HLS_CUT=<n>: every n-th segment breaks off half-way (a provider dropping the line)
       if (Number(process.env.MOCK_HLS_CUT) && flaky.seg % Number(process.env.MOCK_HLS_CUT) === 0) { const b = fs.readFileSync(path.join(hdir, f)); res.writeHead(200, { 'content-type': 'video/mp2t', 'content-length': b.length }); res.write(b.subarray(0, b.length >> 1)); return setTimeout(() => res.destroy(), 50); }
+      // MOCK_RATE (bytes a second): how fast segments download
+      if (Number(process.env.MOCK_RATE)) { const b = fs.readFileSync(path.join(hdir, f)), step = Math.ceil(Number(process.env.MOCK_RATE) / 20); let at = 0; res.writeHead(200, { 'content-type': 'video/mp2t', 'content-length': b.length }); const t = setInterval(() => { if (at >= b.length) { clearInterval(t); return res.end(); } res.write(b.subarray(at, at += step)); }, 50); return req.on('close', () => clearInterval(t)); }
       res.writeHead(200, { 'content-type': 'video/mp2t' }); return fs.createReadStream(path.join(hdir, f)).pipe(res);
     }
   }

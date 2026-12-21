@@ -18,7 +18,8 @@
 const providers = require('./providers');
 const health = require('./health');
 const diag = require('./diag');
-const { PROVIDER_UA } = require('./xtream');
+const lines = require('./lines');
+const livehistory = require('./livehistory');
 
 const IDLE_MS = 25000, MAX_URLS = 3000, SEG_IDLE_MS = 15000, PLAYLIST_MS = 10000;
 const REFUSED = new Set([401, 403, 429, 456, 458, 459, 460, 461, 462, 503, 509]);
@@ -38,6 +39,7 @@ function end(s, why) {
   s.ac.abort();
   clearInterval(s.rateTimer);
   s.release();
+  if (![...sessions.values()].some((x) => x.p === s.p)) lines.letGo(s.p);
   health.untrack(s.entry);
   diag.log('live.direct.end', { key: `live:${s.id}`, why, secs: Math.round((Date.now() - s.started) / 1000), segs: s.segs, mb: Math.round(s.bytes / 1e5) / 10, segFails: s.segFails, playlistFails: s.playlistFails });
 }
@@ -82,18 +84,19 @@ function ref(s, abs, kind) {
 
 /** The playlist with every address in it pointing here instead. */
 function rewrite(text, base, s) {
-  let variantNext = false;
+  let variantNext = false, dur = 0;
   return text.split(/\r?\n/).map((line) => {
     const t = line.trim();
     if (!t) return line;
     if (t.startsWith('#')) {
+      if (t.startsWith('#EXTINF:')) dur = parseFloat(t.slice(8)) || 0;
       variantNext = /^#EXT-X-(STREAM-INF|I-FRAME-STREAM-INF)/.test(t) && !/^#EXT-X-I-FRAME/.test(t);
       const kind = /^#EXT-X-(MEDIA|I-FRAME-STREAM-INF)/.test(t) ? 'playlist' : 'file';
       return t.replace(/URI="([^"]+)"/g, (m, u) => { try { return `URI="${ref(s, new URL(u, base).href, kind)}"`; } catch { return m; } });
     }
     const kind = variantNext ? 'playlist' : 'file';
     variantNext = false;
-    try { return ref(s, new URL(t, base).href, kind); } catch { return line; }
+    try { const r = ref(s, new URL(t, base).href, kind); if (dur && kind === 'file') { const it = s.urls.get(s.byUrl.get(new URL(t, base).href)); if (it) it.dur = dur; dur = 0; } return r; } catch { return line; }
   }).join('\n');
 }
 
@@ -104,7 +107,7 @@ const timeout = (ms, res, s) => { const ac = new AbortController(); const t = se
 async function fetchPlaylist(url, res, s) {
   const { signal, done } = timeout(PLAYLIST_MS, res, s);
   try {
-    const r = await fetch(url, { headers: { 'user-agent': PROVIDER_UA }, redirect: 'follow', signal });
+    const r = await lines.get(s.p, url, { signal });
     const text = r.ok ? await r.text() : '';
     if (!r.ok && r.body) r.body.cancel().catch(() => {});
     return { status: r.status, ok: r.ok, final: r.url || url, text };
@@ -125,7 +128,7 @@ function refuse(res, status, error, extra = {}) {
 async function channel(res, cfg, id, sid) {
   if (over.has(sid)) return refuse(res, 410, 'This stream has ended.');
   const s = session(sid, cfg, id);
-  const original = providers.liveUrl(cfg, id, 'm3u8');
+  const original = providers.liveUrl(cfg, id, 'm3u8'), t0 = Date.now();
   let got;
   try {
     // (refreshed from where the provider sent it last time: asking the channel's own address again on every refresh, every few
@@ -143,6 +146,7 @@ async function channel(res, cfg, id, sid) {
   if (!got.ok) {
     s.playlistFails++; s.failStreak++;
     lastAnswer.set(id, { status: got.status, at: Date.now() });
+    if (got.status === 404 || got.status === 410) require('./chanquality').failed(id, `answered ${got.status}`);   // (a dead copy: last in rank() for two hours)
     diag.log('live.direct.playlist', { key: `live:${id}`, ok: false, status: got.status, refused: REFUSED.has(got.status) });
     return refuse(res, got.status, `The provider answered ${got.status}.`);
   }
@@ -162,7 +166,8 @@ async function channel(res, cfg, id, sid) {
   }
   lastAnswer.set(id, { status: 200, at: Date.now() });
   s.failStreak = 0; s.okAt = Date.now();
-  if (!s.playlists++) diag.log('live.direct.playlist', { key: `live:${id}`, ok: true, master: isMaster(got.text), redirected: got.final !== original,
+  if (!s.playlists) livehistory.answered(s.p, Date.now() - t0);
+  if (!s.playlists++) diag.log('live.direct.playlist', { key: `live:${id}`, ok: true, ms: Date.now() - t0, master: isMaster(got.text), redirected: got.final !== original,
     target: Number((/#EXT-X-TARGETDURATION:(\d+)/.exec(got.text) || [])[1]) || null, segments: (got.text.match(/#EXTINF/g) || []).length });
   return sendPlaylist(res, rewrite(got.text, got.final, s));
 }
@@ -188,7 +193,7 @@ async function piece(res, sid, n) {
   s.ac.signal.addEventListener('abort', () => ac.abort(), { once: true, signal: ac.signal });
   const t0 = Date.now();
   let up;
-  try { up = await fetch(item.url, { headers: { 'user-agent': PROVIDER_UA }, redirect: 'follow', signal: ac.signal }); }
+  try { up = await lines.get(s.p, item.url, { signal: ac.signal }); }
   catch (e) {
     clearTimeout(idle);
     if (s.ac.signal.aborted) return refuse(res, 410, 'This stream has ended.');
@@ -208,6 +213,7 @@ async function piece(res, sid, n) {
   if (up.headers.get('content-length')) head['content-length'] = up.headers.get('content-length');
   res.writeHead(200, head);
   let bytes = 0, cut = false;
+  const ttfb = Date.now() - t0;   // (how long the provider took to begin)
   const reader = up.body.getReader();
   try {
     for (;;) {
@@ -228,6 +234,15 @@ async function piece(res, sid, n) {
   ac.abort();   // (done with it: nothing left listening to the tune)
   const ms = Date.now() - t0;
   if (bytes) { s.failStreak = 0; s.okAt = Date.now(); }
+  // watched this long since the last segment (a paused player asks for none), for how dependable the provider has been
+  if (s.segAt) livehistory.watched(s.p, Math.min(30000, Date.now() - s.segAt));
+  s.segAt = Date.now();
+  // the channel it moved from really was at fault, not the internet: this one, on the other provider, plays
+  if (blame && blame.p !== s.p && Date.now() - blame.at < 60000) { livehistory.incident(blame.p, blame.kind); diag.log('live.provider.incident', { provider: blame.p + 1, kind: blame.kind }); }
+  blame = null;
+  if (!s.segs) require('./chanquality').played(s.id);
+  if (!s.segs) diag.log('live.direct.segment', { key: `live:${s.id}`, ok: true, first: true, ttfbMs: ttfb, ms, mb: Math.round(bytes / 1e5) / 10 });
+  s.playedSecs = (s.playedSecs || 0) + (item.dur || 0);
   s.segs++; s.bytes += bytes; s.window.segs++; s.window.bytes += bytes; s.window.ms += ms;
   if (ms > 6000) s.slowSegs++;
 }
@@ -260,7 +275,8 @@ async function why(cfg, id) {
  * `other`: only a copy on the other provider will do (this one is refusing: its other copies would be refused the same).
  * -> { id } or { id: null, why }
  */
-function backup(cfg, { id, origin = id, alts = [], other = false }) {
+let blame = null;   // the provider just moved away from, until a copy on the other one plays: { p, kind, at }
+function backup(cfg, { id, origin = id, alts = [], other = false, why = '' }) {
   const livesession = require('./livesession');
   const chanquality = require('./chanquality');
   const now = Date.now(), from = providers.providerOf(id);
@@ -272,6 +288,7 @@ function backup(cfg, { id, origin = id, alts = [], other = false }) {
     const a = lastAnswer.get(x);
     return !(a && now - a.at < 180000 && (a.placeholder || a.error || (a.status && a.status !== 200)));
   });
+  if (why) blame = { p: from, kind: why === 'frozen' ? 'silent' : why === 'refused' ? 'refused' : 'fail', at: now };
   const pick = ok.find((x) => providers.providerOf(x) !== from) ?? (other ? undefined : ok[0]);
   diag.log('live.direct.backup', { from: `live:${id}`, to: pick != null ? `live:${pick}` : null, offered: alts.length, usable: ok.length, otherProvider: pick != null && providers.providerOf(pick) !== from });
   return pick != null ? { id: pick } : { id: null, why: alts.length ? 'none of the other copies is usable right now' : 'no other copy of this channel' };
@@ -279,7 +296,34 @@ function backup(cfg, { id, origin = id, alts = [], other = false }) {
 
 /** How the provider is answering this tune right now: failures in a row since the last good answer (the window's player retries
  *  these quietly; 2 or more while the picture has stopped: the provider is unreachable, not just late). */
-function state(sid) { const s = sessions.get(sid); return s ? { failStreak: s.failStreak, sinceOkMs: Date.now() - s.okAt } : { failStreak: 0, sinceOkMs: 0, gone: true }; }
+function state(sid) { const s = sessions.get(sid); return s ? { failStreak: s.failStreak, sinceOkMs: Date.now() - s.okAt, answered: s.playlists > 0, refused: REFUSED.has((lastAnswer.get(s.id) || {}).status) } : { failStreak: 0, sinceOkMs: 0, gone: true }; }
+
+/**
+ * Which copy to start with, best first: called as a channel is tuned, so it goes by tonight, not by when the page was opened. Each copy
+ * scores by what it was measured to send (or its name), less for a provider, or a channel, that has let the viewer down lately
+ * (lib/livehistory.js), and a copy that just failed, was refused or shows a "coming up" card goes last. Neither provider is "the
+ * main one": it's whichever is better for this channel.
+ */
+function rank(cfg, ids) {
+  const lineup = require('./lineup'), chanquality = require('./chanquality');
+  const now = Date.now();
+  const list = ids.filter((id) => providers.forId(cfg, id)).map((id, i) => {
+    const a = lastAnswer.get(id), bad = a && now - a.at < 180000 && (a.placeholder || a.error || (a.status && a.status !== 200));
+    const s = lineup.copyScore({ id, name: providers.nameOf(id) }) - (bad ? 200 : 0) - (chanquality.placeholderSince(id, 600000) ? 150 : 0);
+    return { id, i, s: Math.round(s * 10) / 10, q: chanquality.get(id) };
+  }).sort((a, b) => b.s - a.s || a.i - b.i);
+  return list.map(({ id, s, q }) => ({ id, score: s, provider: providers.providerOf(id), ...(q ? { height: q.height, fps: q.fps } : {}) }));
+}
+
+/** What a channel sends, as the window's player sees it while it plays (nothing else measures a one-connection account). */
+function seen(id, { height, fps }) {
+  const chanquality = require('./chanquality');
+  const s = [...sessions.values()].find((x) => x.id === id);
+  if (!s || !(height >= 100 && height <= 4400) || !(fps >= 10 && fps <= 130)) return;
+  const steps = [24, 25, 30, 50, 60], near = steps.reduce((a, b) => (Math.abs(b - fps) < Math.abs(a - fps) ? b : a));
+  const was = chanquality.get(id), secs = s.playedSecs || 0;
+  chanquality.record(id, { height, fps: near, interlaced: false, video: 'h264', kbps: secs >= 20 ? Math.round((s.bytes * 8) / secs / 1000) : (was && was.kbps) || 0 }, 'watched');
+}
 
 /** Providers a channel is being watched from in simple mode (a recording that starts keeps off them: server.js recordingPicker). */
 const activeProviders = () => new Set([...sessions.values()].map((s) => s.p));
@@ -291,4 +335,4 @@ async function reachable(cfg, id) { return { reachable: (await providers.activeC
 function stop(sid) { const s = sessions.get(sid); if (s) end(s, 'closed'); }
 function closeAll(why = 'full player') { for (const s of [...sessions.values()]) end(s, why); }
 
-module.exports = { channel, piece, why, backup, state, reachable, activeProviders, stop, closeAll, rewrite, _sessions: sessions, _lastAnswer: lastAnswer, PLACEHOLDER };
+module.exports = { channel, piece, why, backup, rank, seen, state, reachable, activeProviders, stop, closeAll, rewrite, _sessions: sessions, _lastAnswer: lastAnswer, PLACEHOLDER };

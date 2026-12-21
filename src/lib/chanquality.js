@@ -10,7 +10,7 @@ const { spawn } = require('child_process');
 const player = require('./player');
 const diag = require('./diag');
 
-const store = require('./jsonstore').createStore('channel-quality', { max: 4000, ttl: 3 * 86400000 });
+const store = require('./jsonstore').createStore('channel-quality', { max: 6000, ttl: 30 * 86400000 });   // (a month: with one-connection accounts only watching measures them again)
 
 /** Inspect a piece of MPEG-TS: codecs, size, frame rate, interlacing, and (when there's enough of it) the bitrate. */
 function analyze(buf) {

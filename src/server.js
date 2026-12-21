@@ -216,8 +216,9 @@ class HttpError extends Error { constructor(status, msg) { super(msg); this.stat
 // The standard lineup is worked out once per channel list (the provider's list is cached for ten minutes)
 const lineupMemo = new WeakMap();
 function lineupOf(categories, channels) {
+  // (the list object stays the same while the provider's list does; the ranking inside goes by tonight's quality and trouble)
   let v = lineupMemo.get(channels);
-  if (!v) { v = lineup.build(categories, channels); lineupMemo.set(channels, v); }
+  if (!v || Date.now() - v.at > 10 * 60000) { v = { ...lineup.build(categories, channels), at: Date.now() }; lineupMemo.set(channels, v); }
   return v;
 }
 const unavailableStore = require('./lib/jsonstore').createStore('unavailable-releases', { max: 3000, ttl: 24 * 3600 * 1000 });
@@ -924,6 +925,12 @@ function createServer(port) {
     },
     // Simple mode (lib/livedirect.js): the window's player stopped, and why it gave up on a channel
     async 'POST /api/live/direct/stop'(req) { livedirect.stop(String((await readBody(req)).sid || '')); return NO_CONTENT; },
+    // which copy of a network, or feed of a game, to start with right now, and what each sends (lib/livedirect.js rank())
+    async 'GET /api/live/rank'(req, q) {
+      const ids = String(q.get('ids') || '').split(',').map(Number).filter((x) => Number.isInteger(x) && x > 0).slice(0, 24);
+      return { copies: livedirect.rank(config.loadConfig(), ids) };
+    },
+    async 'POST /api/live/direct/seen'(req) { const b = await readBody(req); livedirect.seen(Number(b.id), { height: Number(b.height), fps: Number(b.fps) }); return NO_CONTENT; },
     async 'GET /api/live/direct/reachable'(req, q) {
       const cfg = config.loadConfig(), id = Number(q.get('id'));
       if (!Number.isInteger(id) || !providers.forId(cfg, id)) throw new HttpError(404, 'That channel’s provider isn’t set up any more.');
@@ -934,7 +941,7 @@ function createServer(port) {
     async 'POST /api/live/direct/backup'(req) {
       const b = await readBody(req), cfg = config.loadConfig();
       const ids = (v) => (Array.isArray(v) ? v : []).map(Number).filter((x) => Number.isInteger(x) && x > 0).slice(0, 20);
-      return livedirect.backup(cfg, { id: Number(b.id), origin: Number(b.origin) || Number(b.id), alts: ids(b.alts), other: b.other === true });
+      return livedirect.backup(cfg, { id: Number(b.id), origin: Number(b.origin) || Number(b.id), alts: ids(b.alts), other: b.other === true, why: typeof b.why === 'string' ? b.why.slice(0, 12) : '' });
     },
     async 'GET /api/live/direct/why'(req, q) {
       const cfg = config.loadConfig(), id = Number(q.get('id'));
@@ -1179,7 +1186,7 @@ function createServer(port) {
         // waiting at the very start (the cushion filling as a stream opens) when nothing else explains it
         if (e.type === 'stall' && f.atStart && (!f.verdict || f.verdict === 'unknown' || f.verdict === 'ok')) f.verdict = 'start';
         // a real stall on a live channel (not the start, not after a seek): that channel starts with a deeper cushion next time
-        if (e.type === 'stall' && f.kind === 'live' && f.ms >= 1500 && !f.atStart && !f.afterSeek && /^live:\d+$/.test(f.key || '')) livehistory.stall(livesession.playing(Number(f.key.slice(5))));
+        if (e.type === 'stall' && f.kind === 'live' && f.ms >= 1500 && !f.atStart && !f.afterSeek && /^live:\d+$/.test(f.key || '')) { const ch = livesession.playing(Number(f.key.slice(5))); livehistory.stall(ch); if (livedirect._sessions.size) livehistory.incident(providers.providerOf(ch), 'stalls'); }
         diag.log(e.type, { src: 'player', ...f });
       }
       return { ok: true };
