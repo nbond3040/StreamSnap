@@ -1517,6 +1517,7 @@ const Live = (() => {
       else if (k === 'Enter') { e.preventDefault(); tuneTo(gSel); }
       return;
     }
+    if (e.key === 'Escape' && menus.some((x) => !$(x).hidden)) { e.preventDefault(); menus.forEach((x) => { $(x).hidden = true; }); return; }   // (an open menu closes first, not the channel)
     wake();
     if (e.key.toLowerCase() === 'g') openGuide();
     else if (e.key === 'ArrowUp' || e.key === 'PageUp') { e.preventDefault(); zap(-1); }

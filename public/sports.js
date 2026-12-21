@@ -127,7 +127,12 @@ const SportsView = (() => {
     const side = h('section', { class: 'gd-panel' }), page = h('div', { class: 'gd' }, list, side);
     root.replaceChildren(page);
     const wide = () => page.clientWidth >= 960;   // (no room for both: a game opens over the list instead)
-    let picked = null, seen = '';
+    let picked = null, seen = '', first = null;
+    side.hidden = !wide();
+    const fit = new ResizeObserver(() => {   // the window got wider or narrower: the panel comes or goes with the room for it
+      if (!page.isConnected || my !== token) return fit.disconnect();
+      side.hidden = !first || !wide(); if (first && !side.hidden && !panel) open(picked || first);
+    });
     const open = (g, byHand) => {
       if (!wide()) { if (byHand) openGame(g); return; }
       if (panel && picked && picked.id === g.id) return;
@@ -154,15 +159,15 @@ const SportsView = (() => {
           !r.games.length && h('p', { class: 'gd-none' }, later ? `No games ${span}. The next ones are on ${dayName(r.next.from)}.` : `No games ${span}${tab === 0 ? ' or in the next week' : ''}.`),
           many && h('div', { class: 'seg gd-seg', role: 'group' }, [[false, `Top 25 and featured (${all.filter(notable).length})`], [true, `All games (${all.length})`]].map(([v, label]) => h('button', { type: 'button', class: showAll === v ? 'on' : '', 'aria-pressed': String(showAll === v), onclick: () => { showAll = v; paint(); } }, label))),
           ...(L.weekly && byDay.size > 1 ? [...byDay].flatMap(([k, gs]) => [h('h2', { class: 'gd-day' }, dayName(k)), ...cards(gs)]) : cards(show))].filter(Boolean));
-        side.hidden = !show.length;
+        side.hidden = !show.length || !wide();
         if (focused) { const c = list.querySelector(`[data-id="${CSS.escape(focused)}"]`); if (c) c.focus({ preventScroll: true }); }
       }
-      const first = [...show].sort((x, y) => ORDER[x.state] - ORDER[y.state] || (x.state === 'final' ? 0 : x.start - y.start))[0];
+      first = [...show].sort((x, y) => ORDER[x.state] - ORDER[y.state] || (x.state === 'final' ? 0 : x.start - y.start))[0];
       if (first && !picked) open(first);
       clearInterval(pageTimer);
       if (all.some(isOn)) pageTimer = setInterval(() => { if (my === token && page.isConnected) { if (!document.hidden) paint(); } else clearInterval(pageTimer); }, 30000);
     };
-    await paint();
+    await paint(); fit.observe(page);
   }
   async function teamsTab(my, root) {
     const box = h('section', { class: 'nba-teams' }, h('div', { class: 'nba-confs' }, [0, 1].map(() => h('div', { class: 'skel nba-skel-conf' }))));
@@ -235,7 +240,7 @@ const SportsView = (() => {
         const key = (i) => (['PTS', 'YDS', 'G', 'H', 'R'].includes(grp.labels[i]) ? 'pts' : '');
         const head = h('tr', {}, h('th', { class: 'pl' }, grp.name && !basketball ? grp.name.replace(t.name, '').trim() || grp.name : 'Player'), ...cols.map((i) => h('th', { class: key(i) }, grp.labels[i])));
         const prow = (a) => h('tr', { class: a.dnp && basketball ? 'dnp' : '' }, h('td', { class: 'pl' }, h('b', {}, a.short || a.name), a.pos && h('small', {}, ' ' + a.pos)),
-          ...(a.dnp && basketball ? [h('td', { colspan: cols.length, class: 'subtle' }, (a.reason || 'Did not play').replace(/^DNP-?/i, 'Did not play: ').replace(/: $/, ''))] : cols.map((i) => h('td', { class: key(i) }, a.stats[i] ?? ''))));
+          ...(a.dnp && basketball ? [h('td', { colspan: cols.length, class: 'subtle' }, (a.reason || 'Did not play').replace(/^DNP-?\s*(.*)$/i, (m, why) => 'Did not play' + (why ? ': ' + why.toLowerCase() : '')))] : cols.map((i) => h('td', { class: key(i) }, a.stats[i] ?? ''))));
         const starters = grp.athletes.filter((a) => a.starter), bench = grp.athletes.filter((a) => !a.starter);
         const sect = (label) => h('tr', { class: 'sect' }, h('td', { colspan: cols.length + 1 }, label));
         const rows = starters.length ? [sect('Starters'), ...starters.map(prow), bench.length > 0 && sect('Bench'), ...bench.map(prow)] : grp.athletes.filter((a) => basketball || !a.dnp).map(prow);

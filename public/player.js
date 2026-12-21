@@ -723,7 +723,10 @@ const Player = (() => {
     else if (k === 'a' && ctx.anime) switchAudio();
     else if (k === 'y') { toast('Re-syncing picture and sound…'); load(stream, cur(), !video.paused); }
     else if (k === 'e' && ctx.series) $('#pSide').hidden ? openSide() : closeSide();
-    else if (k === 'escape') { if (!document.fullscreenElement) close(); }
+    else if (k === 'escape') {   // what's open on top closes first, then the player
+      const menu = ['#pCCMenu', '#pQMenu'].find((x) => !$(x).hidden);
+      if (menu) $(menu).hidden = true; else if (!$('#pSide').hidden) closeSide(); else if (!document.fullscreenElement) close();
+    }
   });
   addEventListener('beforeunload', () => { if (!root.hidden) { markProgress(); nowPlaying(null); } });   // closed on purpose: Continue watching has it
 

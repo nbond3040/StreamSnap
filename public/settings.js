@@ -374,6 +374,7 @@ async function settings(sectionId, focusId) {
       const n = counts && counts[id];
       return h('a', { href: `#/settings/${id}`, class: 'tab' + (id === sec && !counts ? ' on' : '') + (counts && !n ? ' none' : ''), 'aria-current': id === sec && !counts ? 'page' : null }, name, n ? h('b', {}, String(n)) : null);
     }));
+    const on = nav.querySelector('.on'); if (on) requestAnimationFrame(() => { nav.scrollLeft = on.offsetLeft - nav.offsetLeft - (nav.clientWidth - on.offsetWidth) / 2; });   // (a narrow window: the section you're in stays in view)
   }
 
   function render() {
