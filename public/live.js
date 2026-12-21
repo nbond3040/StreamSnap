@@ -1,5 +1,6 @@
 'use strict';
-/* Live TV: a category list on the left, channels on the right (logo, name, what's on now), click to watch.
+/* Live TV on one screen: the programme picked on top (what it is, watch, record), the lists as a row of buttons, and the guide under
+   them, channels down the side and time across. Then the player.
    Uses h()/api()/toast()/setIcon() from app.js at call time. */
 const Live = (() => {
   const $ = (s) => document.querySelector(s);
@@ -37,8 +38,8 @@ const Live = (() => {
 
   const isSep = (name) => /^[#=*~_\-\s]{2,}.*[#=*~_\-\s]{2,}$/.test(name) && /[A-Za-z0-9]/.test(name);
   const cleanLabel = (name) => name.replace(/^[#=*~_\-\s]+|[#=*~_\-\s]+$/g, '').trim();
-  /** "US| ESPN HD" -> "ESPN HD" (the country is already shown by the category) */
-  const disp = (ch) => (cfg.liveTidyNames ? cleanLabel(ch.name.replace(/^\s*[A-Za-z0-9+]{1,5}\s*\|\s*/, '')) : cleanLabel(ch.name)) || ch.name;
+  /** "US| ESPN HD", "US: ESPN HD" -> "ESPN HD" (the country is already shown by the category) */
+  const disp = (ch) => (cfg.liveTidyNames ? cleanLabel(ch.name.replace(/^\s*(?:[A-Za-z0-9+]{1,5}\s*\||[A-Z]{2,3}:\s)\s*/, '')) : cleanLabel(ch.name)) || ch.name;
 
   function prepare() {
     every = recall('ss.liveEvery', false);
@@ -52,7 +53,7 @@ const Live = (() => {
       if (r.group !== group) { group = r.group; lineupRows.push({ id: -lineupRows.length - 1, name: `## ${group} ##` }); }
       copies.forEach((c) => copyIds.add(c.id));
       // the network's own logo (lib/netlogos.js) where there is a correct one, else the first copy's from the provider
-      lineupRows.push({ id: copies[0].id, num: ++num, name: r.name, logo: r.logo || (copies.find((c) => c.logo) || {}).logo || '', netLogo: !!r.logo, cat: copies[0].cat, copies });
+      lineupRows.push({ id: copies[0].id, num: ++num, name: r.name, logo: r.logo || (copies.find((c) => c.logo) || {}).logo || '', netLogo: !!r.logo, group: r.group, cat: copies[0].cat, copies });
       if (copies.length > 1) epgAlts.set(copies[0].id, copies.map((c) => c.id));
     }
     const counts = new Map();
@@ -82,6 +83,7 @@ const Live = (() => {
     }
     if (q) return data.channels.filter((c) => shown.has(c.cat) && !isSep(c.name) && (c.name.toLowerCase().includes(q) || String(c.num) === q));
     if (s.type === 'lineup') return lineupRows;
+    if (s.type === 'group') return lineupRows.filter((r) => r.group === s.id);
     if (s.type === 'fav') return favRows();
     if (s.type === 'cat') return data.channels.filter((c) => c.cat === s.id);
     if (s.type === 'region') return data.channels.filter((c) => shown.has(c.cat) && catById.get(c.cat).region === s.id);
@@ -93,21 +95,13 @@ const Live = (() => {
     return data.channels.filter((c) => fav.has(c.id)).map((c) => rowOf(c) || c).filter((c) => !seen.has(c.id) && seen.add(c.id));
   }
   const isFav = (ch) => !!ch && (ch.copies || [ch]).some((c) => fav.has(c.id));
-  function title() {
-    const s = state.sel;
-    if (state.q.trim()) return `Results for “${state.q.trim()}”`;
-    if (s.type === 'fav') return 'Favorites';
-    if (s.type === 'lineup') return 'Lineup';
-    if (s.type === 'region') return s.id;
-    if (s.type === 'cat') { const c = catById.get(s.id); return c ? `${c.region === 'Other' ? '' : c.region + ' · '}${c.label}` : 'Channels'; }
-    return every ? 'All channels' : 'All TV channels';
-  }
-  function choose(sel) { if (mode === 'events') { mode = 'list'; store('ss.liveView', mode); } state.sel = sel; state.q = ''; store('ss.liveSel', sel); draw(); }
+  const chipOf = (sel) => (['region', 'cat', 'all'].includes(sel.type) ? 'all' : sel.type === 'group' ? `group:${sel.id}` : sel.type);
+  function choose(sel) { picked = null; state.sel = sel; state.q = ''; store('ss.liveSel', sel); draw(); }
 
   // ---------- the page ----------
   async function view() {
     const root = $('#view');
-    root.replaceChildren(h('div', { class: 'empty', style: 'margin-top:40px' }, 'Loading channels…'));
+    root.replaceChildren(h('div', { class: 'tv' }, h('div', { class: 'skel tv-skel-pre' }), h('div', { class: 'skel tv-skel-grid' })));
     try { [data, cfg] = await Promise.all([api('/live/browse'), api('/config')]); }
     catch (e) { return root.replaceChildren(h('div', { class: 'live-empty' }, h('h2', {}, 'Couldn’t load Live TV'), h('p', { class: 'subtle' }, e.message), h('div', { class: 'row2', style: 'justify-content:center' }, h('button', { class: 'btn', onclick: view }, 'Try again'), h('a', { class: 'btn ghost', href: '#/settings/live' }, 'Settings')))); }
     if (!data.configured) {
@@ -115,273 +109,221 @@ const Live = (() => {
         h('p', { class: 'subtle' }, 'Add your Xtream server, username and password in Settings to watch live channels.'), h('a', { class: 'btn', href: '#/settings/live/providers' }, 'Open Settings')));
     }
     document.documentElement.dataset.livesize = cfg.liveTextSize || 'large';
-    if (!recall('ss.topBarSeen', false)) {   // once: the top bar is the new default, leaving the whole width to the list and guide
-      store('ss.topBarSeen', true);
-      if (cfg.liveLayout === 'grouped') { cfg.liveLayout = 'dropdowns'; api('/config', { liveLayout: 'dropdowns' }).catch(() => {}); }
-    }
     fav = new Set(data.favorites);
     prepare();
-    let saved = recall('ss.liveSel', null);
-    if (!recall('ss.lineupSeen', false)) { store('ss.lineupSeen', true); saved = { type: 'lineup' }; store('ss.liveSel', saved); }   // first visit since the lineup came
-    const valid = saved && (saved.type === 'all' || saved.type === 'fav' || saved.type === 'home' || saved.type === 'lineup' || (saved.type === 'cat' && catById.has(saved.id) && !hidden.has(saved.id)) || (saved.type === 'region' && regions().some((r) => r.name === saved.id)));
-    state.sel = valid ? saved : { type: 'lineup' };
-    state.q = ''; state.catQ = '';
+    const saved = recall('ss.liveSel', null);
+    state.sel = saved && usable(saved) ? saved : { type: lineupCount() ? 'lineup' : 'all' };
+    state.q = '';
     draw();
   }
+  const groups = () => [...new Set(lineupRows.map((r) => r.group).filter(Boolean))];
+  const hasEvents = () => Object.values(data.kinds || {}).includes('events');
+  const usable = (s) => s.type === 'all' || s.type === 'fav' || (s.type === 'lineup' && lineupCount() > 0) || (s.type === 'games' && hasEvents()) || (s.type === 'group' && groups().includes(s.id))
+    || (s.type === 'cat' && shownCats().some((c) => c.id === s.id)) || (s.type === 'region' && regions().some((r) => r.name === s.id));
 
-  let listBox, rowsObs;
+  let preBox, toolBox, listBox, rowsObs;
+  const GROUP_NAME = { 'Movies & premium': 'Movies' };
   function draw() {
-    const root = $('#view'), layout = cfg.liveLayout;
-    if (layout !== 'drilldown' && state.sel.type === 'home') state.sel = { type: 'lineup' };
-    if ((state.sel.type === 'cat' && !shownCats().some((c) => c.id === state.sel.id)) || (state.sel.type === 'region' && !regions().some((r) => r.name === state.sel.id))) state.sel = { type: 'lineup' };   // it left the list
-    listBox = h('div', { class: 'live-list' });
-    const search = h('input', { type: 'search', placeholder: mode === 'events' ? 'Search events' : 'Search channels', value: state.q, autocomplete: 'off' });
-    let t; search.oninput = () => { state.q = search.value; clearTimeout(t); t = setTimeout(() => { drawBreadcrumb(); fillList(); }, 160); };
-    const manage = h('div', { class: 'lv-tools' }, h('button', { class: 'btn ghost sm', onclick: manageCategories }, 'Manage categories'), everySwitch());
-    const crumb = h('div', { class: 'crumb' });
-    function drawBreadcrumb() { if (layout === 'drilldown') drawCrumb(crumb); }
-
-    if (layout === 'dropdowns') root.replaceChildren(h('div', { class: 'live live-col' }, toolbar(search, manage), listBox));
-    else if (layout === 'drilldown') root.replaceChildren(h('div', { class: 'live live-col' }, h('div', { class: 'live-bar' }, crumb, search, manage), listBox));
-    else root.replaceChildren(h('div', { class: 'live' }, rail(search, manage), listBox));
-    drawBreadcrumb(); fillList();
+    if (!usable(state.sel)) state.sel = { type: lineupCount() ? 'lineup' : 'all' };   // it left the list
+    preBox = h('section', { class: 'tv-pre', 'aria-label': 'Selected programme' });
+    toolBox = h('div', { class: 'tv-tools' });
+    listBox = h('section', { class: 'tv-guide', 'aria-label': 'Guide' });
+    const chips = [lineupCount() && ['lineup', 'Lineup', { type: 'lineup' }], hasEvents() && ['games', 'Games tonight', { type: 'games' }], ['fav', 'Favorites', { type: 'fav' }],
+      ...groups().map((g) => [`group:${g}`, GROUP_NAME[g] || g, { type: 'group', id: g }]), ['all', 'All channels', { type: 'all' }]].filter(Boolean);
+    const bar = h('div', { class: 'tabs bare tv-chips', role: 'group', 'aria-label': 'Lists' }, chips.map(([k, label, sel]) => h('button', { type: 'button', class: 'tab', 'data-chip': k, onclick: () => choose(sel) }, label)));
+    const mark = () => bar.querySelectorAll('.tab').forEach((b) => { const on = !state.q.trim() && b.dataset.chip === chipOf(state.sel); b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
+    const input = h('input', { type: 'search', placeholder: state.sel.type === 'games' ? 'Find a game' : 'Find a channel', 'aria-label': state.sel.type === 'games' ? 'Find a game' : 'Find a channel', value: state.q, autocomplete: 'off' });
+    let t; input.oninput = () => { state.q = input.value; clearTimeout(t); t = setTimeout(() => { mark(); fillList(); }, 160); };
+    input.onkeydown = (e) => { if (e.key === 'ArrowDown' || e.key === 'Enter') { e.preventDefault(); clearTimeout(t); if (state.q !== lastQ) { mark(); fillList(); } gridKey && gridKey('first'); } };
+    const ic = h('span'); setIcon(ic, 'search');
+    mark();
+    $('#view').replaceChildren(h('div', { class: 'tv' }, preBox, h('div', { class: 'tv-bar' }, bar, h('label', { class: 'tv-find' }, ic, input)), toolBox, listBox));
+    const on = bar.querySelector('.on'); if (on) on.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    drawTools(); fillList();
   }
 
-  // --- layout 1: grouped sidebar (regions you can expand) ---
-  const open = new Set(recall('ss.liveOpen', []));
-  function rail(search, manage) {
-    const el = h('div', { class: 'live-rail' });
-    const catSearch = h('input', { type: 'search', placeholder: 'Find a category', value: state.catQ, autocomplete: 'off', oninput: () => { state.catQ = catSearch.value; paint(); catSearch.focus(); } });
-    const item = (label, count, on, click, cls = '') => h('button', { class: `cat ${cls}` + (on ? ' on' : ''), onclick: click }, h('span', {}, label), h('small', {}, n(count)));
-    function paint() {
-      const q = state.catQ.trim().toLowerCase(), s = state.sel;
-      const total = shownCats().reduce((a, c) => a + c.count, 0);
-      const groups = regions().map((r) => {
-        const hit = q ? r.cats.filter((c) => (r.name + ' ' + c.label).toLowerCase().includes(q)) : r.cats;
-        return { r, hit };
-      }).filter((g) => g.hit.length);
-      el.replaceChildren(h('div', { class: 'live-search' }, search), h('div', { class: 'live-search' }, catSearch),
-        h('div', { class: 'cats' },
-          item('Lineup', lineupCount(), s.type === 'lineup' && !state.q, () => choose({ type: 'lineup' })),
-          item('★ Favorites', fav.size, s.type === 'fav' && !state.q, () => choose({ type: 'fav' })),
-          item(every ? 'All channels' : 'All TV channels', total, s.type === 'all' && !state.q, () => choose({ type: 'all' })),
-          ...groups.flatMap(({ r, hit }) => {
-            const isOpen = open.has(r.name) || !!q || (s.type === 'cat' && catById.get(s.id)?.region === r.name) || (s.type === 'region' && s.id === r.name);
-            const head = h('button', { class: 'region' + (isOpen ? ' open' : ''), onclick: () => { open.has(r.name) ? open.delete(r.name) : open.add(r.name); store('ss.liveOpen', [...open]); paint(); } },
-              h('span', { class: 'chev' }), h('span', {}, r.name), h('small', {}, n(r.count)));
-            return [head, ...(isOpen ? [item(`All ${r.name}`, r.count, s.type === 'region' && s.id === r.name && !state.q, () => choose({ type: 'region', id: r.name }), 'sub all'),
-              ...hit.map((c) => item(c.label, c.count, s.type === 'cat' && s.id === c.id && !state.q, () => choose({ type: 'cat', id: c.id }), 'sub'))] : [])];
-          }),
-          !groups.length && h('div', { class: 'subtle', style: 'padding:10px 12px' }, 'No matching categories')),
-        manage);
-    }
-    paint();
-    return el;
-  }
-
-  // --- layout 2: dropdowns above the list ---
-  // the pinned bar is see-through until the list scrolls under it
-  const stuck = () => { const bar = document.querySelector('.lv-top'); if (bar) bar.classList.toggle('stuck', window.scrollY > 8); };
-  window.addEventListener('scroll', stuck, { passive: true });
-  function toolbar(search, manage) {
-    const rs = regions(), s = state.sel;
-    const regionOf = s.type === 'region' ? s.id : s.type === 'cat' ? catById.get(s.id)?.region : null;
-    const total = shownCats().reduce((a, c) => a + c.count, 0);
-    const regSel = h('select', { onchange: () => { const v = regSel.value; choose(v === 'fav' ? { type: 'fav' } : v === 'all' ? { type: 'all' } : v === 'lineup' ? { type: 'lineup' } : { type: 'region', id: v }); } },
-      h('option', { value: 'lineup' }, `Lineup (${n(lineupCount())})`), h('option', { value: 'fav' }, `★ Favorites (${n(fav.size)})`), h('option', { value: 'all' }, `${every ? 'All channels' : 'All TV channels'} (${n(total)})`),
-      ...rs.map((r) => h('option', { value: r.name }, `${r.name} (${n(r.count)})`)));
-    regSel.value = s.type === 'fav' ? 'fav' : s.type === 'all' ? 'all' : s.type === 'lineup' ? 'lineup' : regionOf || 'all';
-    const catSel = regionOf ? h('select', { onchange: () => choose(catSel.value === '*' ? { type: 'region', id: regionOf } : { type: 'cat', id: catSel.value }) },
-      h('option', { value: '*' }, `All ${regionOf}`), ...(rs.find((r) => r.name === regionOf)?.cats || []).map((c) => h('option', { value: c.id }, `${c.label} (${n(c.count)})`))) : null;
-    if (catSel) catSel.value = s.type === 'cat' ? s.id : '*';
-    const bar = h('div', { class: 'live-bar lv-top' }, mode !== 'events' && regSel, mode !== 'events' && catSel, search, manage, modeSwitch());
-    requestAnimationFrame(() => { const top = $('#top'); bar.style.top = (top ? top.offsetHeight : 0) + 'px'; stuck(); });   // stays under the app's header
-    return bar;
-  }
-
-  // --- layout 3: drill down through big tiles ---
-  function drawCrumb(el) {
-    const s = state.sel, parts = [h('button', { onclick: () => choose({ type: 'home' }) }, 'Live TV')];
-    if (s.type === 'fav') parts.push(h('span', {}, 'Favorites'));
-    else if (s.type === 'lineup') parts.push(h('span', {}, 'Lineup'));
-    else if (s.type === 'all') parts.push(h('span', {}, 'All channels'));
-    else if (s.type === 'region') parts.push(s.list ? h('span', {}, s.id) : h('span', {}, s.id));
-    else if (s.type === 'cat') { const c = catById.get(s.id); if (c && c.region !== 'Other') parts.push(h('button', { onclick: () => choose({ type: 'region', id: c.region }) }, c.region)); parts.push(h('span', {}, c ? c.label : '')); }
-    el.replaceChildren(...parts.flatMap((p, i) => (i ? [h('i', { class: 'sepc' }, '›'), p] : [p])));
-  }
-  function tiles() {
-    const s = state.sel, tile = (label, count, click, cls = '') => h('button', { class: 'tile ' + cls, onclick: click }, h('b', {}, label), h('small', {}, `${n(count)} channels`));
-    if (s.type === 'home') {
-      const total = shownCats().reduce((a, c) => a + c.count, 0);
-      return h('div', { class: 'tiles' }, tile('Lineup', lineupCount(), () => choose({ type: 'lineup' }), 'accent'), tile('★ Favorites', fav.size, () => choose({ type: 'fav' })), tile(every ? 'All channels' : 'All TV channels', total, () => choose({ type: 'all' })), ...regions().map((r) => tile(r.name, r.count, () => choose({ type: 'region', id: r.name }))));
-    }
-    const r = regions().find((x) => x.name === s.id);
-    return h('div', { class: 'tiles' }, tile(`All ${s.id}`, r ? r.count : 0, () => choose({ type: 'region', id: s.id, list: true }), 'accent'), ...(r ? r.cats : []).map((c) => tile(c.label, c.count, () => choose({ type: 'cat', id: c.id }))));
-  }
-
-  // --- the channel list (shared) ---
-  let mode = recall('ss.liveView', 'list');   // 'list' (channel by channel), 'guide' (a timeline grid) or 'events' (games and shows on now)
-  const inBar = () => cfg.liveLayout === 'dropdowns';   // the top bar carries the List / Guide / Events switch itself
-  const headSwitch = () => (inBar() ? null : modeSwitch());
-  const modeSwitch = () => h('div', { class: 'seg lv-mode' }, [['list', 'List'], ['guide', 'Guide'], ['events', 'Events']].map(([v, label]) =>
-    h('button', { class: mode === v ? 'on' : '', onclick: () => { if (mode !== v) { const was = mode; mode = v; store('ss.liveView', v); if ((was === 'events') !== (v === 'events')) { state.q = ''; draw(); } else if (inBar()) draw(); else fillList(); } } }, label)));
-  /** "Show every channel": local stations, 24/7 loops, event slots and other countries back in the list (and every event source). */
-  function everySwitch() {
-    const box = h('input', { type: 'checkbox', checked: every, onchange: () => { every = box.checked; store('ss.liveEvery', every); evCache = null; draw(); } });
-    return h('label', { class: 'lv-every', title: 'Also list local stations, 24/7 channels, event slots and other countries' }, box, h('span', {}, 'Show every channel'));
-  }
-  function fillList() {
-    rowsObs && rowsObs.disconnect();
-    if (mode === 'events') return eventsView();
+  /** The second row, only where a list has choices of its own: All channels (country, category, what's hidden) and Games tonight. */
+  function drawTools() {
     const s = state.sel;
-    if (cfg.liveLayout === 'drilldown' && !state.q.trim() && (s.type === 'home' || (s.type === 'region' && !s.list))) { listBox.replaceChildren(tiles()); return; }
-    const rows = pool();
-    if (mode === 'guide') return guideGrid(rows);
-    const body = h('div', { class: 'rows' });
-    listBox.replaceChildren(h('div', { class: 'live-head' }, h('h2', {}, title()), h('span', { class: 'count' }, n(rows.filter((c) => !isSep(c.name)).length)), headSwitch()),
-      h('div', { class: 'live-cols' }, h('span', { class: 'c-ch' }, 'Channel'), h('span', { class: 'c-now' }, 'On now'), h('span', { class: 'c-next' }, 'Up next')), body);
-    if (!rows.length) { body.append(h('div', { class: 'empty' }, state.q.trim() ? 'No channels match your search.' : s.type === 'fav' ? 'No favorites yet. Tap ☆ on a channel to add it.' : 'No channels here.')); return; }
-    const playable = rows.filter((c) => !isSep(c.name));
-    let shown = 0; const pending = new Set(); let timer;
-    rowsObs = new IntersectionObserver((entries) => {
-      for (const e of entries) {
-        if (!e.isIntersecting) continue;
-        if (e.target.classList.contains('sentinel')) { more(); continue; }
-        pending.add(Number(e.target.dataset.id)); rowsObs.unobserve(e.target);
-      }
-      clearTimeout(timer);
-      timer = setTimeout(async () => { const ids = [...pending]; pending.clear(); if (!ids.length) return; await fetchEpg(ids); ids.forEach(paint); }, 150);
-    }, { rootMargin: '300px' });
-    const sentinel = h('div', { class: 'sentinel' });
-    function more() {
-      sentinel.remove();
-      for (const ch of rows.slice(shown, shown + PAGE)) {
-        if (isSep(ch.name)) { body.append(h('div', { class: 'chsep' }, cleanLabel(ch.name))); continue; }
-        const r = row(ch, playable); body.append(r); rowsObs.observe(r);
-      }
-      shown += PAGE;
-      if (shown < rows.length) { body.append(sentinel); rowsObs.observe(sentinel); }
-    }
-    more();
+    if (chipOf(s) === 'all') {
+      const rs = regions(), regionOf = s.type === 'region' ? s.id : s.type === 'cat' ? (catById.get(s.id) || {}).region : null;
+      const total = shownCats().reduce((a, c) => a + c.count, 0);
+      const regSel = h('select', { 'aria-label': 'Country or group', onchange: () => choose(regSel.value === '*' ? { type: 'all' } : { type: 'region', id: regSel.value }) },
+        h('option', { value: '*' }, `${every ? 'Everything' : 'All TV channels'} (${n(total)})`), ...rs.map((r) => h('option', { value: r.name }, `${r.name} (${n(r.count)})`)));
+      regSel.value = regionOf || '*';
+      const catSel = regionOf ? h('select', { 'aria-label': 'Category', onchange: () => choose(catSel.value === '*' ? { type: 'region', id: regionOf } : { type: 'cat', id: catSel.value }) },
+        h('option', { value: '*' }, `All ${regionOf}`), ...((rs.find((r) => r.name === regionOf) || {}).cats || []).map((c) => h('option', { value: c.id }, `${c.label} (${n(c.count)})`))) : null;
+      if (catSel) catSel.value = s.type === 'cat' ? s.id : '*';
+      const box = h('input', { type: 'checkbox', checked: every, onchange: () => { every = box.checked; store('ss.liveEvery', every); evCache = null; draw(); } });
+      toolBox.replaceChildren(...[regSel, catSel, h('label', { class: 'tv-every', title: 'Also list local stations, 24/7 channels, event slots and other countries' }, box, h('span', {}, 'Show every channel')),
+        h('button', { class: 'btn ghost sm', onclick: () => manageCategories() }, 'Manage categories')].filter(Boolean));
+    } else if (s.type !== 'games') toolBox.replaceChildren();
   }
 
-  // --- events: games and shows the provider puts on its event slots, one card per event however many slots carry it ---
-  let evCache = null, evTimer = null;   // { at, all, body }
-  const evScope = () => recall('ss.evScope', 'major'), evSport = () => recall('ss.evSport', '');
-  async function eventsView() {
-    clearInterval(evTimer);
-    const head = h('div', { class: 'live-head' }, h('h2', {}, 'Events'), h('span', { class: 'count' }), headSwitch());
-    const box = h('div', { class: 'ev' });
-    listBox.replaceChildren(head, box);
-    if (!evCache || evCache.all !== every || Date.now() - evCache.at > 60000) {
-      box.replaceChildren(h('div', { class: 'empty' }, 'Finding today’s events…'));
-      try { evCache = { at: Date.now(), all: every, body: await api('/live/events' + (every ? '?all=1' : '')) }; }
-      catch (e) { if (mode === 'events' && box.isConnected) box.replaceChildren(h('div', { class: 'empty' }, `Couldn’t load events: ${e.message}`)); return; }
-      if (mode !== 'events' || !box.isConnected) return;
+  // ---------- the programme picked: what it is, watch it, record it ----------
+  let picked = null;   // { ch, p } or { ev }
+  /** Two colours on a slant, with big figures: a game's teams and score, or a channel's number and name. */
+  function picture({ num, name, game }) {
+    if (game) {
+      const played = game.state !== 'scheduled' && !game.postponed;
+      const side = (t, cls) => h('span', { class: `pic-side ${cls}` }, t.logo && !played ? h('img', { src: t.logo, alt: '' }) : h('b', {}, played ? String(t.score ?? 0) : t.abbr || ''), h('span', {}, t.short || t.nick || t.abbr));
+      return h('div', { class: 'tv-pic game', style: `--a:${game.away.color || '#3a3f55'};--b:${game.home.color || '#2b3046'}` }, side(game.away, 'away'), side(game.home, 'home'),
+        SportsView.isOn(game) && h('span', { class: 'livetag' }, game.detail || 'Live'));
     }
-    paintEvents(head, box);
-    evTimer = setInterval(() => { if (!box.isConnected || mode !== 'events') return clearInterval(evTimer); if (Date.now() - evCache.at > 5 * 60000) eventsView(); else paintEvents(head, box); }, 60000);
+    const long = String(num).length;
+    return h('div', { class: 'tv-pic' }, h('b', { class: 'pic-num', style: long > 3 ? `font-size:${long > 4 ? 84 : 108}px` : '' }, String(num)), h('span', { class: 'pic-name' }, name));
   }
-  function paintEvents(head, box) {
-    const all = evCache.body.events || [], now = Date.now(), q = state.q.trim().toLowerCase();
-    const scope = evScope(), sport = evSport();
+  const both = (copies) => (((data && data.providers) || []).length > 1 ? (provCount(copies) > 1 ? 'On both providers' : `Only on ${provLabel(copies[0].p || 0)}`) : '');
+  const icon = (name) => { const s = h('span', { style: 'display:contents' }); setIcon(s, name); return s; };
+  function paintPre() {
+    if (!preBox) return;
+    if (!picked) { preBox.replaceChildren(); return; }
+    const now = Date.now(), { ch, p, ev } = picked;
+    let num, name, when, head, about, game = null, act, copies, buttons;
+    if (ev) {
+      const live = ev.timeKnown && ev.start <= now, feeds = ev.feeds.map((id) => chById.get(id)).filter(Boolean);
+      game = SportsView.gameFor(ev.title, ev.start || now, ev.end || now + 3 * 3600000);
+      num = ev.sportLabel; name = ''; head = ev.title; copies = both(feeds);
+      when = [ev.sportLabel, !ev.timeKnown ? 'time not listed' : live ? `started ${clock(ev.start)}` : `${day2(ev.start, now) || 'today '}at ${clock(ev.start)}`].join(', ');
+      about = [`${feeds.length} feed${feeds.length === 1 ? '' : 's'}, best picture first.`, game && gameLine(game)].filter(Boolean).join(' ');
+      act = live || !ev.timeKnown ? 'Watch live' : 'Open the channel';
+      buttons = [h('button', { class: 'btn big', onclick: () => watchEv(ev) }, icon('play'), act),
+        ev.timeKnown && ev.end > now && feeds.length > 0 && h('button', { class: 'btn big ghost', onclick: () => record(feeds[0], { start: Math.max(ev.start, now), end: ev.end, padded: true, alts: feeds.slice(1).map((c) => c.id) }, ev.title.slice(0, 120)) }, 'Record')];
+    } else {
+      const on = !p || (p.start <= now && p.end > now), on2 = isFav(ch), row = ch;
+      num = ch.num; name = disp(ch); copies = both(ch.copies || [ch]);
+      if (p) game = SportsView.gameFor(`${p.title} ${p.desc || ''}`, p.start, p.end);
+      when = `${num} ${name}, ${!p ? 'on now' : on ? `on until ${clock(p.end)}` : `${day2(p.start, now)}${clock(p.start)} to ${clock(p.end)}`}`;
+      head = p ? p.title : name;
+      about = p ? [game && gameLine(game), p.desc].filter(Boolean).join(' ') : epg.get(ch.id) ? 'The provider sends no programme details for this channel.' : '';
+      act = on ? 'Watch live' : `Watch ${name}`;
+      buttons = [h('button', { class: 'btn big', onclick: () => play(row, playable) }, icon('play'), act),
+        h('button', { class: 'btn big ghost', title: p ? '' : 'Records the next hour', onclick: () => (p ? record(row, { start: p.start, end: p.end, padded: true }, `${name} - ${p.title}`.slice(0, 120)) : record(row, { minutes: 60 })) }, p ? 'Record' : 'Record an hour'),
+        h('button', { class: 'btn big ghost', onclick: () => toggleFav(row.id) }, on2 ? 'Remove from favorites' : 'Add to favorites')];
+    }
+    preBox.replaceChildren(picture({ num, name, game }), h('div', { class: 'tv-txt' },
+      h('div', { class: 'tv-about' }, h('span', { class: 'tv-when' }, when), h('h1', { title: head }, head), about && h('p', {}, about)),
+      h('div', { class: 'tv-acts' }, ...buttons.filter(Boolean), copies && h('span', { class: 'tv-copies' }, copies))));
+  }
+  const gameLine = (g) => {
+    const a = g.away, b = g.home, na = a.short || a.nick, nb = b.short || b.nick;
+    if (g.state === 'scheduled' || g.postponed) return '';
+    const lead = (a.score ?? 0) === (b.score ?? 0) ? `Level at ${a.score ?? 0}` : (a.score ?? 0) > (b.score ?? 0) ? `${na} lead ${a.score} to ${b.score}` : `${nb} lead ${b.score} to ${a.score}`;
+    return g.state === 'final' ? `Final: ${na} ${a.score}, ${nb} ${b.score}.` : `${lead}${g.detail ? `, ${g.detail}` : ''}.`;
+  };
+  function pick(x, quiet) {
+    if (picked && picked.ch === x.ch && picked.p === x.p && picked.ev === x.ev && !quiet) return;
+    picked = x; paintPre();
+    listBox.querySelectorAll('.gg-row.picked, .gg-prog.picked').forEach((e) => e.classList.remove('picked'));
+    const key = x.ev ? x.ev.key : x.ch.id, r = listBox.querySelector(`.gg-row[data-id="${CSS.escape(String(key))}"]`);
+    if (!r) return;
+    r.classList.add('picked');
+    const b = [...r.querySelectorAll('.gg-prog')].find((e) => (x.ev ? true : x.p && e._p && e._p.start === x.p.start)); if (b) b.classList.add('picked');
+  }
+
+  // ---------- games and shows the provider puts on its event slots, one row per event however many slots carry it ----------
+  let evCache = null;   // { at, all, body }
+  const evScope = () => recall('ss.evScope', 'major'), evSport = () => recall('ss.evSport', '');
+  const watchEv = (e) => { Diag.log('events.watch', { sport: e.sport, feeds: e.feeds.length, major: !!e.major }); playFeeds(e.title, e.feeds); };
+  async function eventsList() {
+    if (!evCache || evCache.all !== every || Date.now() - evCache.at > 60000) {
+      if (!evCache) listBox.replaceChildren(h('div', { class: 'empty' }, 'Finding today’s games…'));
+      evCache = { at: Date.now(), all: every, body: await api('/live/events' + (every ? '?all=1' : '')) };
+    }
+    const all = (evCache.body.events || []).map((e) => ({ ...e, key: e.id })), now = Date.now(), q = state.q.trim().toLowerCase(), scope = evScope(), sport = evSport();
     const inScope = all.filter((e) => (scope === 'all' || e.major) && e.end > now);
     const sports = [...new Map(inScope.map((e) => [e.sport, e.sportLabel])).entries()].sort((a, b) => inScope.filter((e) => e.sport === b[0]).length - inScope.filter((e) => e.sport === a[0]).length);
-    const list = inScope.filter((e) => (!sport || e.sport === sport) && (!q || `${e.title} ${e.sportLabel}`.toLowerCase().includes(q)));
-    head.querySelector('.count').textContent = n(list.length);
-    const chip = (label, on, click) => h('button', { class: 'chip' + (on ? ' on' : ''), onclick: click }, label);
-    const bar = h('div', { class: 'ev-bar' },
-      h('div', { class: 'seg' }, ...[['major', 'Major'], ['all', 'Everything']].map(([v, label]) => h('button', { class: scope === v ? 'on' : '', onclick: () => { store('ss.evScope', v); paintEvents(head, box); } }, label))),
-      h('div', { class: 'chips' }, chip('All sports', !sport, () => { store('ss.evSport', ''); paintEvents(head, box); }),
-        ...sports.map(([k, label]) => chip(label, sport === k, () => { store('ss.evSport', k); paintEvents(head, box); }))));
-    // sections by when: on now (and slots that give no time), within the hour, later today, tomorrow and on
-    const day = (ms) => new Date(ms).toDateString(), today = day(now), tomorrow = day(now + 86400000);
-    const groups = [['Live now', []], ['Starting soon', []], ['Later today', []], ['Tomorrow', []], ['Later', []]];
-    for (const e of list) {
-      const g = !e.timeKnown || e.start <= now ? 0 : e.start - now < 3600000 ? 1 : day(e.start) === today ? 2 : day(e.start) === tomorrow ? 3 : 4;
-      groups[g][1].push(e);
+    if (state.sel.type === 'games') {
+      const sel = h('select', { 'aria-label': 'Sport', onchange: () => { store('ss.evSport', sel.value); fillList(); } }, h('option', { value: '' }, 'All sports'), ...sports.map(([k, label]) => h('option', { value: k }, label)));
+      sel.value = sports.some(([k]) => k === sport) ? sport : '';
+      const checked = evCache.body.checked || [];
+      toolBox.replaceChildren(h('div', { class: 'seg', role: 'group' }, [['major', 'Major'], ['all', 'Everything']].map(([v, label]) => h('button', { type: 'button', class: scope === v ? 'on' : '', 'aria-pressed': String(scope === v), onclick: () => { store('ss.evScope', v); fillList(); } }, label))), sel,
+        h('span', { class: 'subtle' }, checked.length ? `Times checked against the ${checked.map((k) => k.toUpperCase()).join(', ')} schedule${checked.length > 1 ? 's' : ''}` : 'Times as the provider lists them'));
     }
-    const body = groups.filter(([, items]) => items.length).flatMap(([label, items]) => [h('div', { class: 'chsep' }, label), h('div', { class: 'ev-grid' }, ...items.map((e) => card(e, now)))]);
-    if (!body.length) body.push(h('div', { class: 'empty' }, q ? 'No events match your search.' : scope === 'major' && all.length ? 'No major events right now. Try Everything.' : 'No events right now.'));
-    const checked = evCache.body.checked || [];
-    const note = h('p', { class: 'subtle ev-note' }, checked.length ? `Game times checked against ${checked.map((k) => k.toUpperCase()).join(', ')} schedules.` : 'Times as the provider lists them (the league schedules couldn’t be reached).');
-    box.replaceChildren(bar, ...body, note);
-  }
-  function card(e, now) {
-    const live = e.timeKnown && e.start <= now;
-    const when = !e.timeKnown ? 'Time not listed' : live ? `Started ${clock(e.start)}` : day2(e.start, now) + clock(e.start);
-    const feeds = e.feeds.map((id) => chById.get(id)).filter(Boolean);
-    const watch = () => { Diag.log('events.watch', { sport: e.sport, feeds: feeds.length, major: !!e.major }); playFeeds(e.title, e.feeds); };
-    return h('div', { class: 'ev-card' + (live ? ' on-now' : ''), tabindex: 0, title: e.cats.join(' · '), onclick: watch, onkeydown: (k) => { if (k.key === 'Enter') watch(); } },
-      h('div', { class: 'ev-top' }, h('span', { class: 'ev-sport' }, e.sportLabel), live && h('span', { class: 'ev-live' }, 'LIVE')),
-      h('b', { class: 'ev-title' }, e.title),
-      h('div', { class: 'ev-meta' }, h('span', {}, when), h('span', {}, `${feeds.length} feed${feeds.length === 1 ? '' : 's'}${provCount(feeds) > 1 ? ' · both providers' : ''}`)));
+    const mine = sports.some(([k]) => k === sport) ? sport : '';
+    // on now first (and slots that give no time), then by start
+    return { all, list: inScope.filter((e) => (!mine || e.sport === mine) && (!q || `${e.title} ${e.sportLabel}`.toLowerCase().includes(q))).sort((a, b) => (b.timeKnown && b.start <= now) - (a.timeKnown && a.start <= now) || a.start - b.start) };
   }
   const provCount = (list) => new Set(list.map((c) => (typeof c === 'object' ? c : chById.get(c) || {}).p || 0)).size;
   /** An event's slots, best first, under the event's own name: a dead one falls through to the next. */
   function playFeeds(title, ids) {
     const feeds = ids.map((id) => chById.get(id)).filter(Boolean);
     if (!feeds.length) return toast('That event’s channels are gone. Try again in a minute.');
-    const list = feeds.map((c, i) => ({ ...c, name: feeds.length > 1 ? `${title} · feed ${i + 1}` : title }));
+    const list = feeds.map((c, i) => ({ ...c, name: feeds.length > 1 ? `${title}, feed ${i + 1}` : title }));
     gameList = list.length > 1 ? list : null; gameTried = new Set();
     play(list[0], list);
   }
   const day2 = (ms, now) => { const d = new Date(ms); return d.toDateString() === new Date(now).toDateString() ? '' : d.toLocaleDateString([], { weekday: 'short' }) + ' '; };
 
-  // --- the guide grid: channels down the side, time across the top, each programme a block as long as it runs ---
+  // ---------- the guide: channels down the side, time across the top, each programme a block as long as it runs ----------
   const SLOT = 30 * 60000, HOURS = 6;
-  let fitGuide = null;
-  window.addEventListener('resize', () => fitGuide && fitGuide());
-  function guideGrid(rows) {
-    const playable = rows.filter((c) => !isSep(c.name));
-    const ppm = 5.2 * (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--ls')) || 1);   // pixels per minute
-    const t0 = Math.floor(Date.now() / SLOT) * SLOT, t1 = t0 + HOURS * 3600000, width = Math.round((t1 - t0) / 60000 * ppm);
-    const x = (t) => Math.round((Math.min(Math.max(t, t0), t1) - t0) / 60000 * ppm);
-    const day = (t) => { const d = new Date(t), today = new Date(); return d.toDateString() === today.toDateString() ? '' : 'Tomorrow '; };
-    const times = h('div', { class: 'lg2-times', style: `width:${width}px` });
-    for (let t = t0; t < t1; t += SLOT) times.append(h('span', { style: `left:${x(t)}px;width:${Math.round(SLOT / 60000 * ppm)}px` }, (new Date(t).getHours() === 0 && new Date(t).getMinutes() === 0 ? day(t) : '') + clock(t)));
-    const nowLine = h('i', { class: 'lg2-now' }), nowTag = h('b', { class: 'lg2-nowtag' });
-    const body = h('div', { class: 'lg2-body' }, nowLine);
-    const scroller = h('div', { class: 'lg2' }, h('div', { class: 'lg2-head' }, h('div', { class: 'lg2-corner' }, h('span', {}, 'Today')), h('div', { class: 'lg2-tl', style: `width:${width}px` }, times, nowTag)), body);
-    const jump = (dx) => scroller.scrollBy({ left: dx, behavior: 'smooth' });
-    const page = () => Math.max(200, scroller.clientWidth - scroller.querySelector('.lg2-corner').offsetWidth - 40);
-    listBox.replaceChildren(h('div', { class: 'live-head' }, h('h2', {}, title()), h('span', { class: 'count' }, n(playable.length)),
-      h('div', { class: 'lg2-nav' }, h('button', { class: 'btn ghost sm', title: 'Earlier', onclick: () => jump(-page()) }, '‹'), h('button', { class: 'btn ghost sm', onclick: () => scroller.scrollTo({ left: 0, behavior: 'smooth' }) }, 'Now'), h('button', { class: 'btn ghost sm', title: 'Later', onclick: () => jump(page()) }, '›')),
-      headSwitch()), scroller);
-    if (!playable.length) { body.append(h('div', { class: 'empty' }, state.q.trim() ? 'No channels match your search.' : state.sel.type === 'fav' ? 'No favorites yet. Tap ☆ on a channel to add it.' : 'No channels here.')); return; }
+  let playable = [], gridKey = null, gridTick = null, lastQ = '', fillN = 0;
+  addEventListener('resize', () => { clearTimeout(addEventListener.t); addEventListener.t = setTimeout(() => { if (listBox && listBox.isConnected && $('#livePlayer').hidden) fillList(true); }, 250); });
 
-    function placeNow() {
-      if (!scroller.isConnected) return clearInterval(tick);
-      const at = x(Date.now()); nowLine.style.left = nowTag.style.left = `${at}px`; nowTag.textContent = clock(Date.now());
-      nowTag.style.transform = at < nowTag.offsetWidth / 2 ? 'translateX(0)' : '';   // near the start: don't let half of it hide behind the channel column
-      body.querySelectorAll('.lg2-row').forEach((r) => paintTrack(r));
+  async function fillList(keep = false) {
+    rowsObs && rowsObs.disconnect(); clearInterval(gridTick);
+    lastQ = state.q; const mine = ++fillN, was = keep && listBox.firstElementChild ? { x: listBox.firstElementChild.scrollLeft, y: listBox.firstElementChild.scrollTop } : null;
+    SportsView.tonight().then(() => { if (mine === fillN && picked) paintPre(); }).catch(() => {});
+    if (state.sel.type !== 'games') { grid(pool().filter((c) => !isSep(c.name)), null, was); return; }
+    let r; try { r = await eventsList(); } catch (e) { if (mine === fillN) listBox.replaceChildren(h('div', { class: 'empty' }, `Couldn’t load the games: ${e.message}`)); return; }
+    if (mine === fillN && listBox.isConnected) grid(r.list, r, was);
+  }
+
+  /** @param evs  the events (Games tonight): rows are games rather than channels */
+  function grid(rows, evs, was) {
+    playable = evs ? [] : rows;
+    const w = Math.max(400, listBox.clientWidth - (evs ? 336 : 216)), slots = Math.max(2, Math.floor(w / 200)), ppm = w / slots / 30;   // whole half hours fill the width
+    const t0 = Math.floor(Date.now() / SLOT) * SLOT;   // (this half hour: providers list nothing before what's on, and a gap there tells nothing)
+    const span = evs ? Math.min(30, Math.max(HOURS, Math.ceil((Math.max(0, ...rows.map((e) => e.start)) - t0) / 3600000) + 3)) : HOURS;
+    const t1 = t0 + span * 3600000, width = Math.round((t1 - t0) / 60000 * ppm);
+    const x = (t) => Math.round((Math.min(Math.max(t, t0), t1) - t0) / 60000 * ppm);
+    const times = h('div', { class: 'gg-times', style: `width:${width}px` });
+    for (let t = t0; t < t1; t += SLOT) { const d = new Date(t); times.append(h('span', { style: `left:${x(t)}px` }, (d.getHours() === 0 && d.getMinutes() === 0 ? day2(t, Date.now()) : '') + clock(t))); }
+    const line = h('i', { class: 'gg-line' }), tag = h('b', { class: 'gg-tag' });
+    const body = h('div', { class: 'gg-body' }, line);
+    const step = (d) => scroller.scrollBy({ left: d * Math.round(SLOT / 60000 * ppm) * Math.max(1, slots - 1), behavior: 'smooth' });
+    const nb = (name, label, fn) => h('button', { type: 'button', class: 'gg-nb', title: label, 'aria-label': label, onclick: fn }, icon(name));
+    const corner = h('div', { class: 'gg-corner' }, nb('chevLeft', 'Earlier', () => step(-1)), h('button', { type: 'button', class: 'gg-nb txt', onclick: () => scroller.scrollTo({ left: 0, behavior: 'smooth' }) }, 'Now'), nb('chevRight', 'Later', () => step(1)));
+    const scroller = h('div', { class: 'gg' + (evs ? ' games' : '') }, h('div', { class: 'gg-head' }, corner, h('div', { class: 'gg-tl', style: `width:${width}px` }, times, tag)), body);
+    if (!rows.length) {
+      picked = null; paintPre(); gridKey = null;
+      const none = state.q.trim() ? `Nothing here matches “${state.q.trim()}”.` : state.sel.type === 'fav' ? 'No favorites yet. Pick a channel in the Lineup and press Add to favorites.'
+        : evs ? (evScope() === 'major' && evs.all.length ? 'No major games left today. Try Everything.' : 'No games right now.') : 'No channels here.';
+      listBox.replaceChildren(h('div', { class: 'empty' }, none));
+      return;
     }
-    const tick = setInterval(placeNow, 60000);
-    function paintTrack(r) {
-      const id = Number(r.dataset.id), list = (epg.get(id) || {}).list, track = r.querySelector('.lg2-track'), now = Date.now();
-      if (!list) return;
+    listBox.replaceChildren(scroller);
+
+    const keyOf = (r) => (evs ? r.key : r.id);
+    function block(r, p, l, w2) {
+      const now = Date.now(), on = p.start <= now && p.end > now;
+      const open = () => (evs ? watchEv(r) : play(r, playable));
+      const b = h('button', { type: 'button', class: 'gg-prog', style: `left:${l}px;width:${w2}px`, title: `${p.title}\n${clock(p.start)} to ${clock(p.end)}`,
+        // what's on now plays at once; something later is shown above, to read about or record
+        onclick: () => { const live = p.start <= Date.now() && p.end > Date.now(); if (live) open(); else pick(evs ? { ev: r } : { ch: r, p }); },
+        onfocus: () => pick(evs ? { ev: r } : { ch: r, p }) }, h('span', {}, p.title));
+      b._p = p; b.classList.toggle('on', on); b.classList.toggle('past', p.end <= now);
+      return b;
+    }
+    function paintTrack(el, r) {
+      const track = el.lastElementChild;
+      if (evs) { track.replaceChildren(block(r, { title: `${r.sportLabel}, ${r.feeds.length} feed${r.feeds.length === 1 ? '' : 's'}`, start: r.timeKnown ? r.start : t0, end: r.end }, x(r.start), Math.max(60, x(r.end) - x(r.start) - 4))); return; }
+      const list = (epg.get(r.id) || {}).list; if (!list) return;
       const progs = list.filter((p) => p.end > t0 && p.start < t1);
-      if (!progs.length) { track.replaceChildren(h('div', { class: 'lg2-none' }, 'No programme info')); return; }
-      track.replaceChildren(...progs.map((p) => {
-        const on = p.start <= now && p.end > now, l = x(p.start), w = Math.max(2, x(p.end) - l - 3);
-        const el = h('button', { class: 'lg2-prog' + (on ? ' on' : '') + (p.end <= now ? ' past' : '') + (p.start < t0 ? ' cont' : ''), style: `left:${l}px;width:${w}px`,
-          title: `${p.title}\n${clock(p.start)} – ${clock(p.end)}${p.desc ? '\n\n' + p.desc : ''}`, onclick: () => play(playable.find((c) => c.id === id), playable) },
-          h('b', {}, p.title), h('small', {}, `${clock(p.start)} – ${clock(p.end)}`), on && h('i', { style: `width:${Math.min(100, (now - p.start) / (p.end - p.start) * 100)}%` }));
-        return el;
-      }));
+      track.replaceChildren(...(progs.length ? progs.map((p) => { const l = x(p.start); return block(r, p, l, Math.max(4, x(p.end) - l - 4)); })
+        : [h('button', { type: 'button', class: 'gg-prog none', style: 'left:0;right:4px', onclick: () => play(r, playable), onfocus: () => pick({ ch: r }) }, h('span', {}, 'No programme details'))]));
+      if (picked && picked.ch === r) pick({ ch: r, p: picked.p ? progs.find((p) => p.start === picked.p.start) || nowOf(list) : nowOf(list) }, true);
     }
-    function gridRow(ch) {
-      const name = disp(ch);
-      const logo = h('span', { class: ch.netLogo ? 'logo net' : 'logo' }, ch.logo ? h('img', { src: ch.logo, alt: '', loading: 'lazy', onerror: (e) => e.target.replaceWith(initials(name)) }) : initials(name));
-      const star = h('button', { class: 'star' + (isFav(ch) ? ' on' : ''), title: 'Favorite', onclick: (e) => { e.stopPropagation(); toggleFav(ch.id); } });
-      setIcon(star, isFav(ch) ? 'starFill' : 'star');
-      return h('div', { class: 'lg2-row', 'data-id': ch.id },
-        h('div', { class: 'lg2-ch', 'data-id': ch.id, tabindex: 0, title: `Watch ${ch.name}`, onclick: () => play(ch, playable), onkeydown: (e) => { if (e.key === 'Enter') play(ch, playable); } },
-          h('span', { class: 'num' }, ch.num), logo, h('b', { class: 'name' }, name), star),
-        h('div', { class: 'lg2-track', style: `width:${width}px` }, h('div', { class: 'lg2-load' })));
+    function gridRow(r) {
+      const name = evs ? r.title : disp(r), num = evs ? (!r.timeKnown || r.start <= Date.now() ? 'Live' : clock(r.start).replace(/\s?[AP]M$/i, '')) : String(r.num);
+      const go = () => (evs ? watchEv(r) : play(r, playable));
+      return h('div', { class: 'gg-row', 'data-id': keyOf(r) },
+        h('div', { class: 'ch' + (num === 'Live' ? ' live' : ''), role: 'button', tabindex: 0, 'data-id': keyOf(r), title: evs ? r.title : `Watch ${r.name}`, onclick: go, onfocus: () => pick(evs ? { ev: r } : { ch: r, p: nowOf((epg.get(r.id) || {}).list) }), onkeydown: (e) => { if (e.key === 'Enter') go(); } },
+          h('span', { class: 'num' + (num.length > 3 && !evs ? ' long' : '') }, num), h('b', { class: 'name' }, name), !evs && isFav(r) && h('i', { class: 'favmark', title: 'Favorite' }, icon('starFill'))),
+        h('div', { class: 'gg-track', style: `width:${width}px` }, evs ? null : h('div', { class: 'gg-load' })));
     }
-    // rows (and their listings) are made as they scroll into view, like the list
-    let shown = 0; const pending = new Set(); let timer;
+    // rows (and their listings) are made as they scroll into view
+    let shown = 0; const pending = new Set(); let timer; const byKey = new Map();
     rowsObs = new IntersectionObserver((entries) => {
       for (const e of entries) {
         if (!e.isIntersecting) continue;
@@ -389,56 +331,73 @@ const Live = (() => {
         pending.add(Number(e.target.dataset.id)); rowsObs.unobserve(e.target);
       }
       clearTimeout(timer);
-      timer = setTimeout(async () => {
-        const ids = [...pending]; pending.clear(); if (!ids.length) return;
-        await fetchEpg(ids, 12);
-        ids.forEach((id) => { const r = body.querySelector(`.lg2-row[data-id="${id}"]`); if (r) paintTrack(r); });
-      }, 150);
+      timer = setTimeout(async () => { const ids = [...pending]; pending.clear(); if (!ids.length) return; await fetchEpg(ids, 12); ids.forEach((id) => { const o = byKey.get(id); if (o && o.el.isConnected) paintTrack(o.el, o.r); }); }, 120);
     }, { root: scroller, rootMargin: '300px 0px' });
     const sentinel = h('div', { class: 'sentinel' });
     function more() {
       sentinel.remove();
-      for (const ch of playable.slice(shown, shown + PAGE)) { const r = gridRow(ch); body.append(r); if (epg.get(ch.id)?.limit >= 12) paintTrack(r); else rowsObs.observe(r); }
+      for (const r of rows.slice(shown, shown + PAGE)) {
+        const el = gridRow(r); byKey.set(keyOf(r), { el, r }); body.append(el);
+        if (evs || (epg.get(r.id) || {}).limit >= 12) paintTrack(el, r);
+        if (!evs) rowsObs.observe(el);   // (asked again when what's kept is older than 3 minutes)
+      }
       shown += PAGE;
-      if (shown < playable.length) { body.append(sentinel); rowsObs.observe(sentinel); }
+      if (shown < rows.length) { body.append(sentinel); rowsObs.observe(sentinel); }
     }
-    more(); placeNow();
-    scroller.style.setProperty('--stick', scroller.querySelector('.lg2-corner').offsetWidth + 'px');   // in pixels: an em inside a smaller label would be smaller
-    fitGuide = () => { if (!scroller.isConnected) return; scroller.style.maxHeight = `calc(100vh - ${Math.round(scroller.getBoundingClientRect().top + window.scrollY)}px - 16px)`; };
-    fitGuide();   // the grid fills the rest of the window below the bar and header
-  }
+    more();
 
-  function row(ch, playable) {
-    const name = disp(ch);
-    const logo = h('span', { class: ch.netLogo ? 'logo net' : 'logo' }, ch.logo ? h('img', { src: ch.logo, alt: '', loading: 'lazy', onerror: (e) => e.target.replaceWith(initials(name)) }) : initials(name));
-    const star = h('button', { class: 'star' + (isFav(ch) ? ' on' : ''), title: 'Favorite', onclick: (e) => { e.stopPropagation(); toggleFav(ch.id); } });
-    setIcon(star, isFav(ch) ? 'starFill' : 'star');
-    const el = h('div', { class: 'ch', tabindex: 0, 'data-id': ch.id, title: ch.name, onclick: () => play(ch, playable), onkeydown: (e) => { if (e.key === 'Enter') play(ch, playable); } },
-      h('span', { class: 'num' }, ch.num), logo, h('b', { class: 'name' }, name),
-      h('span', { class: 'gnow' }, h('span', { class: 't' }), h('span', { class: 'tm' }), h('i', { class: 'bar' }, h('u'))),
-      h('span', { class: 'gnext' }, h('span', { class: 't' }), h('span', { class: 'tm' })), star);
-    paintRow(el, ch.id);
-    return el;
+    // the pointer resting on a programme shows it above (passing over others on the way to a button up there doesn't)
+    let rest; const over = (e) => { const b = e.target.closest('.gg-prog, .ch'); clearTimeout(rest); if (!b) return; rest = setTimeout(() => { const o = byKey.get(evs ? b.closest('.gg-row').dataset.id : Number(b.closest('.gg-row').dataset.id)); if (o && b.isConnected && b.matches(':hover')) pick(evs ? { ev: o.r } : { ch: o.r, p: b._p || nowOf((epg.get(o.r.id) || {}).list) }); }, 320); };
+    body.addEventListener('mouseover', over); body.addEventListener('mouseleave', () => clearTimeout(rest));
+
+    // arrows: up and down keep to the time you're at, left and right go through the channel's programmes
+    let at = Date.now();
+    gridKey = (dir) => {
+      const cur = document.activeElement && document.activeElement.closest('.gg-row'), i = cur ? [...byKey.values()].findIndex((o) => o.el === cur) : -1;
+      const j = i < 0 || dir === 'first' ? Math.max(0, dir === 'first' ? 0 : rows.findIndex((r) => picked && (evs ? r.key === (picked.ev || {}).key : r === picked.ch))) : dir === 'up' ? Math.max(0, i - 1) : dir === 'down' ? Math.min(rows.length - 1, i + 1) : i;
+      if (j >= shown - 2 && shown < rows.length) more();
+      const o = byKey.get(keyOf(rows[j])), blocks = [...o.el.querySelectorAll('.gg-prog')];
+      let b;
+      if (i >= 0 && (dir === 'left' || dir === 'right')) {
+        const k = blocks.indexOf(document.activeElement); b = blocks[k + (dir === 'right' ? 1 : -1)] || (k > 0 || dir === 'right' ? blocks[k] : null); if (b && b._p) at = Math.max(Date.now(), b._p.start + 1);
+      } else b = blocks.find((e) => e._p && e._p.start <= at && e._p.end > at) || blocks.find((e) => !e.classList.contains('past'));
+      const el = b || o.el.firstElementChild;
+      el.focus({ preventScroll: true }); el.scrollIntoView({ block: 'nearest', inline: b && b.offsetWidth < scroller.clientWidth / 2 ? 'nearest' : 'start' });
+    };
+
+    function placeNow() {
+      if (!scroller.isConnected) return clearInterval(gridTick);
+      const now = Date.now(), l = x(now); line.style.left = tag.style.left = `${l}px`; tag.textContent = clock(now).replace(/\s?[AP]M$/i, '');
+      const t1x = l + tag.offsetWidth; times.querySelectorAll('span').forEach((s) => { s.style.visibility = s.offsetLeft < t1x + 4 && s.offsetLeft + s.offsetWidth > l - 4 ? 'hidden' : ''; });   // (no half hour under the clock)
+      body.querySelectorAll('.gg-prog').forEach((b) => { if (!b._p) return; b.classList.toggle('on', b._p.start <= now && b._p.end > now); b.classList.toggle('past', b._p.end <= now); });
+      // the line has moved on: start the guide at this half hour again (not while someone is looking further along, or watching)
+      if (now - t0 > SLOT + 10 * 60000 && scroller.scrollLeft < 8 && $('#livePlayer').hidden && !document.hidden) fillList(true);
+    }
+    gridTick = setInterval(placeNow, 30000); placeNow();
+    if (was) { scroller.scrollTop = was.y; scroller.scrollLeft = was.x; }
+    // what's shown above to begin with: what was picked if it's in this list, else the channel watched last, else the first
+    const last = recall('ss.live.last', null);
+    const first = evs ? rows.find((r) => picked && picked.ev && r.key === picked.ev.key) || rows[0] : rows.find((r) => picked && picked.ch && r.id === picked.ch.id) || (!state.q.trim() && rows.find((r) => r.id === last)) || rows[0];
+    pick(evs ? { ev: first } : { ch: first, p: picked && picked.ch && picked.ch.id === first.id && picked.p ? picked.p : nowOf((epg.get(first.id) || {}).list) }, true);
   }
-  function paintRow(el, id) {
-    const list = (epg.get(id) || {}).list, p = nowOf(list), nx = nextOf(list);
-    const left = p ? Math.max(1, Math.round((p.end - Date.now()) / 60000)) : 0;
-    el.querySelector('.gnow .t').textContent = p ? p.title : '';
-    el.querySelector('.gnow .tm').textContent = p ? `${clock(p.start)} – ${clock(p.end)} · ${left >= 60 ? `${Math.floor(left / 60)}h ${left % 60}m` : `${left} min`} left` : (list ? 'No programme info' : '');
-    el.querySelector('.gnow .bar u').style.width = p ? `${Math.min(100, ((Date.now() - p.start) / (p.end - p.start)) * 100)}%` : '0';
-    el.querySelector('.gnow .bar').style.visibility = p ? 'visible' : 'hidden';
-    el.querySelector('.gnext .t').textContent = nx ? nx.title : '';
-    el.querySelector('.gnext .tm').textContent = nx ? clock(nx.start) : '';
-  }
-  const paint = (id) => { const el = listBox && listBox.querySelector(`.ch[data-id="${id}"]`); if (el) paintRow(el, id); };
+  // the guide's keys, while the page itself is in front
+  addEventListener('keydown', (e) => {
+    if (document.body.dataset.page !== 'live' || !gridKey || !$('#livePlayer').hidden || !$('#player').hidden || document.querySelector('.modal, .gm-back, .dd-menu:not([hidden])') || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.target.matches && e.target.matches('input, textarea, select')) return;
+    const dir = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' }[e.key];
+    if (dir) { e.preventDefault(); gridKey(dir); }
+    else if (e.key === '/') { const i = document.querySelector('.tv-find input'); if (i) { e.preventDefault(); i.focus(); i.select(); } }
+  });
 
   async function toggleFav(id) {
     const row = lineupRows.find((r) => r.id === id && r.copies), mine = row ? row.copies.filter((c) => fav.has(c.id)).map((c) => c.id) : [];
     try { for (const x of mine.length ? mine : [id]) fav = new Set((await api('/live/favorite', { id: x })).favorites); } catch (e) { return toast(e.message); }
     const on = isFav(row || { id });
-    if (state.sel.type === 'fav' && !state.q.trim()) draw();
-    else document.querySelectorAll(`.ch[data-id="${id}"] .star, .lg2-ch[data-id="${id}"] .star`).forEach((b) => { b.classList.toggle('on', on); setIcon(b, on ? 'starFill' : 'star'); });
-    if (cfg.liveLayout === 'grouped') { const f = [...document.querySelectorAll('.live-rail .cat')].find((b) => /Favorites/.test(b.textContent)); if (f) f.querySelector('small').textContent = n(fav.size); }
+    if (!listBox || !listBox.isConnected) return;
+    if (state.sel.type === 'fav' && !state.q.trim() && $('#livePlayer').hidden) return fillList(true);
+    const cell = listBox.querySelector(`.ch[data-id="${id}"]`);
+    if (cell) { const m = cell.querySelector('.favmark'); if (m) m.remove(); if (on) cell.append(h('i', { class: 'favmark', title: 'Favorite' }, icon('starFill'))); }
+    if (picked && picked.ch) paintPre();
   }
 
   // --- hide the categories you never watch (there can be hundreds) ---
@@ -583,8 +542,7 @@ const Live = (() => {
       item('Ultra', on && vsrMode() === 'ultra', () => setVsr(true, 'ultra'), 'Stays closer to the original picture'),
       h('div', { class: 'subtle note' }, 'Channels under 1080p are enlarged to 1080p by NVIDIA’s AI model on your graphics card. 1080p channels play as they are.'));
   }
-  $('#lpVsr').onclick = (e) => { e.stopPropagation(); const m = $('#lpVsrMenu'); if (m.hidden) buildVsrMenu(); m.hidden = !m.hidden; };
-  document.addEventListener('click', () => { $('#lpVsrMenu').hidden = true; });
+  $('#lpVsr').onclick = (e) => openMenu('#lpVsrMenu', buildVsrMenu)(e);
   // ---- two providers: the server keeps the same channel (or game) ready on the other one, and switches to it (lib/livesession.js) ----
   let sid = '', sess = null, switchedAt = 0;
   /** What could stand in for the channel playing: a game's other feeds or the game card's other channels (best first), else the
@@ -595,19 +553,60 @@ const Live = (() => {
   }
   const provLabel = (i) => ((data && data.providers) || []).find((p) => p.idx === i)?.label || '';
   const providerIdx = (id) => (Number(id) >= 1e9 ? 1 : 0);   // (provider 2's channel ids start at 1 000 000 000: lib/providers.js)
-  function showSource(info) {
-    const el = $('#lpSrc'), two = ((data && data.providers) || []).length > 1;
-    const standby = info.standby || (sess && sess.standby && sess.standby.state === 'ready' ? sess.standby.label : '');
-    el.hidden = !(two || standby);
-    const coming = !standby && sess && sess.standby ? sess.standby.label : '';
-    const rec = !standby && !coming && sess && (sess.recording || []).length ? sess.recording.join(' and ') : '';
-    // (the server compares the backup's sound with what's playing: a different broadcast means switching jumps a little in the game)
-    const differs = !!standby && sess && sess.standby && sess.standby.same === false;
-    if (simple()) { el.hidden = false; el.textContent = `${info.provider || provLabel(info.providerIdx || 0)} · converted: ${pathWhy}`; el.classList.remove('ready'); $('#lpSwap').hidden = true; return; }
-    el.textContent = `${info.provider || provLabel(info.providerIdx || 0)}${standby ? ` · backup ready on ${standby}${differs ? ' (a different broadcast)' : ''}` : coming ? ` · connecting a backup on ${coming}…` : rec ? ` · no backup: ${rec} is recording` : two ? ' · no backup' : ''}`;
-    el.classList.toggle('ready', !!standby);
-    $('#lpSwap').hidden = !standby;
+  const twoProviders = () => ((data && data.providers) || []).length > 1;
+  let format = null, conv = null;   // { height, fps } of what's playing directly, once known; what the server says about a converted one
+  let phase = '';                  // what the picture is doing: '' playing, 'spin' starting, 'wait' stopped for a moment, 'err' nothing
+  /** The block beside the programme: how it plays and from whom (words first, a dot for a glance). Everything else about the stream is in its menu. */
+  function health() {
+    if (!current) return;
+    const el = $('#lpSrc'), p = provLabel(conv && !direct ? conv.providerIdx || 0 : providerIdx(current.id)) || 'Your provider';
+    const h0 = (direct && format && format.height) || video.videoHeight, fps = direct ? format && format.fps : conv && conv.fps ? Math.round(conv.capped ? 30 : conv.fps) : 0;
+    const pic = h0 ? `${h0}p${fps ? ` at ${fps}` : ''}` : '';
+    let kind = 'good', head, sub = pic ? `${p}, ${pic}` : p;
+    if (phase === 'err') { kind = 'bad'; head = 'No picture'; sub = `${p}, not playing`; }
+    else if (phase === 'out') { kind = 'bad'; head = 'No picture'; sub = `${p}, not answering`; }
+    else if (phase === 'wait') { kind = 'warn'; head = 'Buffering'; }
+    else if (phase === 'spin') { kind = 'warn'; head = 'Starting'; sub = p; }
+    else if (direct) head = 'Playing directly';
+    else {
+      head = vsrActive() ? 'AI upscaling' : 'Converted';
+      const st = conv && (conv.standby || (sess && sess.standby && sess.standby.state === 'ready' ? sess.standby.label : ''));
+      if (!simple() && twoProviders()) head = st ? 'Backup ready' : sess && sess.standby ? 'Finding a backup' : sess && (sess.recording || []).length ? 'Recording, no backup' : 'No backup';
+    }
+    el.className = `lp-health ${kind}`;
+    const head0 = el.querySelector('b'), sub0 = el.querySelector('span');
+    if (head0 && head0.textContent === head && sub0.textContent === sub) return;
+    el.replaceChildren(h('b', {}, h('i'), head), h('span', {}, sub));
   }
+  const showSource = (info) => { conv = info; health(); };
+  /** The other provider's copy of what's playing, to move to by hand (simple mode): the first in the server's order. */
+  const otherCopy = () => (simple() && current ? copiesOf(fo.origin || current).find((c) => providerIdx(c.id) !== providerIdx(current.id)) : null);
+  const standbyReady = () => (!simple() && conv && conv.standby) || (sess && sess.standby && sess.standby.state === 'ready' ? sess.standby.label : '');
+  async function moveByHand() {
+    if (standbyReady()) return switchSource('manual');
+    if (!simple() || !otherCopy()) return toast(twoProviders() ? 'The other provider has no copy of this channel ready.' : 'There’s no other copy of this channel.');
+    const mine = current, list = await ranked(copiesOf(fo.origin || current).filter((c) => providerIdx(c.id) !== providerIdx(mine.id)));
+    if (current !== mine || $('#livePlayer').hidden) return;
+    if (!fo.origin) fo.origin = mine;
+    Diag.log('live.moved', { from: `live:${mine.id}`, to: `live:${list[0].id}`, by: 'viewer' });
+    fo.tried.delete(list[0].id);
+    tune(true, list[0]);
+  }
+  function buildSrcMenu() {
+    const menu = $('#lpSrcMenu'); if (!current) return;
+    const item = (label, key, fn) => h('button', { onclick: (e) => { e.stopPropagation(); menu.hidden = true; fn(); } }, h('span', {}, label), key && h('kbd', {}, key));
+    const to = standbyReady() || (otherCopy() ? provLabel(providerIdx(otherCopy().id)) : '');
+    const differs = !!standbyReady() && sess && sess.standby && sess.standby.same === false;   // (the server compares the two sounds)
+    const why = direct ? 'As the provider sends it, straight to this window.' : simple() ? `Converted on this computer: ${pathWhy}.` : 'Converted on this computer, with a copy of the channel kept ready where there is one (Full mode).';
+    menu.replaceChildren(h('div', { class: 'note' }, why),
+      item('Refresh the stream', 'R', refresh),
+      to && item(`Switch to ${to}${differs ? ' (a different broadcast)' : ''}`, 'B', moveByHand),
+      item('Live TV settings', '', () => { close(); location.hash = '#/settings/live'; }));
+  }
+  const menus = ['#lpSrcMenu', '#lpRecMenu', '#lpVsrMenu'];
+  const openMenu = (sel, build) => (e) => { e.stopPropagation(); const m = $(sel), was = m.hidden; menus.forEach((x) => { $(x).hidden = true; }); if (was) { build(); m.hidden = false; } };
+  document.addEventListener('click', () => menus.forEach((x) => { $(x).hidden = true; }));
+  $('#lpSrc').onclick = openMenu('#lpSrcMenu', buildSrcMenu);
   async function pollSession() {
     if (!sid || direct || $('#livePlayer').hidden) return;
     const mine = sid;
@@ -636,10 +635,10 @@ const Live = (() => {
       Diag.log('live.switch.asked', { reason, to: st.provider });
     } catch (e) { if (reason === 'manual') toast(e.message); }
   }
-  $('#lpSwap').onclick = () => switchSource('manual');
   let srcInfo = { fps: 0, capped: false };   // what the server said about the channel playing (frame rate, and whether it was halved)
   let generation = 0, retryTimer;
   function stopFeed() {
+    keepStill();
     generation++;
     clearTimeout(retryTimer); clearTimeout(delayTimer); clearTimeout(waitTimer);
     delayNow = 0;
@@ -649,7 +648,7 @@ const Live = (() => {
       try { d.hls.destroy(); } catch { /* gone */ }
       api('/live/direct/stop', { sid: d.sid }).catch(() => {});
     }
-    sid = null; sess = null;
+    sid = null; sess = null; conv = null;
     if (feed) { feed.stop(); feed = null; }
   }
   // what simple mode plays itself: HLS (unless set to the continuous stream), at the channel's own size and frame rate, without the
@@ -690,9 +689,7 @@ const Live = (() => {
     });
     direct = { hls, sid, mine, media: 0, failed: false };
     const d = direct;
-    $('#lpSrc').hidden = false; $('#lpSwap').hidden = true;
-    $('#lpSrc').textContent = `${provLabel(providerIdx(mine.id)) || 'Provider'} · simple mode${fo.origin && fo.origin.id !== mine.id ? ' · backup copy' : ''}`;
-    $('#lpSrc').classList.remove('ready');
+    health();
     // Start at the beginning of a piece, two or three back from live. (By itself hls.js aims for a moment in the middle of one, and most
     // of that piece has to arrive before the picture can.)
     hls.on(Hls.Events.MANIFEST_PARSED, (e, m) => {
@@ -831,8 +828,6 @@ const Live = (() => {
       api('/live/direct/seen', { id: mine.id, height: video.videoHeight, fps: got / span }).catch(() => {});
     }, 8000);
   }
-  let format = null;   // { height, fps } of what's playing, once known
-  const health = () => {};
   /** The copies of a channel as they stand right now, best first (by what each sends, and by how each provider has been doing lately:
    *  lib/livedirect.js rank()), each with its known format. The order they came in if the server doesn't say within 0.6 s. */
   async function ranked(copies) {
@@ -877,8 +872,12 @@ const Live = (() => {
     const what = { frozen: 'froze', stopped: 'stopped sending', refused: 'refused the stream', failed: 'didn’t play' }[why] || 'stopped';
     const fromP = provLabel(providerIdx(mine.id)), toP = provLabel(providerIdx(next.id));
     Diag.log('live.failover', { from: `live:${mine.id}`, to: `live:${next.id}`, why, playedS, otherProvider: providerIdx(mine.id) !== providerIdx(next.id) });
-    if (playedS || why === 'frozen') toast(fromP && toP && fromP !== toP ? `${fromP} ${what}: now on ${toP}` : disp(mine) === disp(next) ? `${disp(mine)} ${what}: now on another copy of it` : `${disp(mine)} ${what}: now on ${disp(next)}`);
     tune(true, next);
+    // (said only when a picture was lost: a copy that never started is nobody's business)
+    if (playedS || why === 'frozen') {
+      const cross = fromP && toP && fromP !== toP, same = disp(mine) === disp(next);
+      moved(`${cross ? fromP : disp(mine)} ${what}.`, `Now on ${cross ? toP : same ? 'another copy of it' : disp(next)}.`, `Go back${cross ? ` to ${fromP}` : ''}`, () => { fo.tried.delete(mine.id); Diag.log('live.moved', { from: `live:${next.id}`, to: `live:${mine.id}`, by: 'viewer' }); tune(true, mine); });
+    }
     return true;
   }
   /** Simple mode can't play this channel here: the conversion plays it instead (alone: no backup copy in simple mode). */
@@ -926,7 +925,8 @@ const Live = (() => {
     const waited = Math.round((Date.now() - since) / 1000);
     if (elsewhere && waited >= 8) { moveToBackup(mine, 'refused', 0, true).then((ok) => { if (!ok && current === mine && !$('#livePlayer').hidden) waitForConnection(mine, r, since); }); return; }
     if (Date.now() - since > 90000) { Diag.log('live.direct.wait', { key: `live:${mine.id}`, freed: false, waitedS: waited }); return giveUp(r.reason); }
-    status('spin', `Waiting for a free connection… Your provider counts ${r.max ? `${r.active} of ${r.max}` : 'all'} in use: another device, StreamSnap on your phone, or the last stream, which the provider keeps counting for up to a minute.${waited ? ` (${waited} s)` : ''}`);
+    status('card', `${provName(mine)} counts ${r.max ? `${r.active} of its ${r.max} connection${r.max === 1 ? '' : 's'}` : 'all its connections'} as in use: another device, StreamSnap on your phone, or the last channel, which it keeps counting for up to a minute. ${disp(station)} starts as soon as one is free.`,
+      { id: `conn:${mine.id}`, title: 'Waiting for a free connection', since });
     const myGen = generation;
     waitTimer = setTimeout(async () => {
       if (generation !== myGen || current !== mine || $('#livePlayer').hidden) return;
@@ -946,9 +946,8 @@ const Live = (() => {
     const secs = Math.round((Date.now() - outage.since) / 1000);
     if (secs > 15 * 60) { Diag.log('live.outage.end', { key: `live:${to.id}`, secs, back: false }); outage = null; return status('err', msg, retry); }
     clearTimeout(startTimer);
-    status('spin', `Can’t reach your provider. ${disp(to)} starts again by itself as soon as it answers.${secs >= 5 ? ` (${secs >= 60 ? `${Math.floor(secs / 60)} min ${secs % 60} s` : `${secs} s`})` : ''}`);
-    const gen = generation;
-    waitTimer = setTimeout(async () => {
+    const gen = generation, whose = new Set([to, ...copiesOf(to)].map((c) => providerIdx(c.id)));
+    const check = async () => {
       const on = () => generation === gen && current === mine && !$('#livePlayer').hidden;
       if (!on()) return;
       const r = await api(`/live/direct/reachable?id=${to.id}`).catch(() => null);
@@ -958,7 +957,11 @@ const Live = (() => {
       Diag.log('live.outage.back', { key: `live:${to.id}`, secs, attempt: outage.n });
       autoTunes.length = 0; autoRetries = 0; retryFor = null; gameTried = new Set();
       tune(false, to);
-    }, Math.min(30000, 3000 * (outage.n + 1)));
+    };
+    status('card', `${disp(station)} starts again by itself as soon as ${whose.size > 1 ? 'one' : 'it'} does. StreamSnap checks every few seconds, and that takes no connection.`,
+      { id: 'outage', kind: 'out', title: navigator.onLine === false ? 'This computer is offline' : whose.size > 1 ? 'Neither provider is answering' : `${provName(to)} isn’t answering`, since: outage.since,
+        go: ['Try now', () => { clearTimeout(waitTimer); check(); }] });
+    waitTimer = setTimeout(check, Math.min(30000, 3000 * (outage.n + 1)));
   }
   /** Start the current channel: through the buffered feed, or (if this browser can't) by handing the video element the URL. */
   function startFeed() {
@@ -975,7 +978,7 @@ const Live = (() => {
     srcInfo = { fps: 0, capped: false };
     sid = Math.random().toString(36).slice(2, 12) + Date.now().toString(36); sess = null;   // a new tune: a new session at the server
     const alts = simple() ? [] : altsOf(current);   // (simple mode: no copy kept ready, nothing to switch to)
-    $('#lpSrc').hidden = true; $('#lpSwap').hidden = true;
+    health();
     feed = LiveFeed(video, {
       cushion: cushion(),
       url: (x = {}) => streamUrl() + `&mse=1&sid=${sid}` + (alts.length ? `&alts=${alts.join(',')}` : '') + (x.ahead ? `&ahead=${x.ahead.toFixed(1)}` : ''),
@@ -990,7 +993,8 @@ const Live = (() => {
         if (vsrNow === 'no' && small.delete(mine.id)) saveSmall();   // (1080 lines after all: played directly next time)
         if (i.switched) {
           const why = { silent: 'stopped sending', ended: 'dropped the channel', failed: 'dropped the channel', stalls: 'kept stalling', better: 'has a better picture', placeholder: 'was only showing a placeholder', slow: 'was falling behind', rescue: 'stopped on both providers' }[i.switched];
-          toast(i.switched === 'manual' ? `Now on ${i.provider}` : i.switched === 'recording' ? `Moved to ${i.provider}: the other provider’s connection is needed for a recording` : i.switched === 'better' ? `Moved to ${i.provider}: it has a better picture` : `Switched to ${i.provider}: the other stream ${why || 'stopped'}`);
+          if (i.switched === 'manual') toast(`Now on ${i.provider}`);
+          else moved(i.switched === 'recording' ? 'The other provider’s connection is recording.' : i.switched === 'better' ? 'The other provider has a better picture.' : `The other stream ${why || 'stopped'}.`, `Now on ${i.provider}.`);
         }
       },
       // ran dry: if the other provider is ready, move to it rather than wait for this one (once in a while, not back and forth)
@@ -1020,22 +1024,59 @@ const Live = (() => {
     if (!(window.APPINFO || {}).players?.ffmpeg) return toast('Live TV needs ffmpeg installed (sudo dnf install ffmpeg, or apt install ffmpeg).');
     playlist = list.length ? list : [ch];
     idx = Math.max(0, playlist.findIndex((c) => c.id === ch.id));
-    gFilter = state.q.trim() || state.sel.type === 'home' ? { type: every ? 'all' : 'lineup' } : { ...state.sel }; // the guide starts from the list you came from
+    gFilter = state.q.trim() || state.sel.type === 'games' ? { type: every || !lineupCount() ? 'all' : 'lineup' } : { ...state.sel }; // the guide starts from the list you came from
     if (lpPip) { lpPip = false; document.exitPictureInPicture().catch(() => {}); }
+    store('ss.live.last', ch.id);   // (the guide opens on it next time)
     $('#livePlayer').hidden = false; document.body.style.overflow = 'hidden';
     tune();
   }
 
-  function status(kind, msg, retry) {
+  // ---------- what's in the middle of the picture ----------
+  // The last picture of the channel stays while its stream is started again or another copy takes over: a second of a still picture
+  // reads as a hitch, a second of black as a fault.
+  let stillOf = null, shownOf = null;   // the station in that picture; the one in the video
+  function keepStill() {
+    if (!shownOf || !video.videoWidth || video.readyState < 2) return;
+    try {
+      const c = $('#lpStill'), k = Math.min(1, 1280 / video.videoWidth);
+      c.width = Math.round(video.videoWidth * k); c.height = Math.round(video.videoHeight * k);
+      c.getContext('2d').drawImage(video, 0, 0, c.width, c.height); stillOf = shownOf;
+    } catch { stillOf = null; }
+  }
+  const provName = (ch) => (twoProviders() ? provLabel(providerIdx(ch.id)) : '') || 'Your provider';
+  const mmss = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+  let cardId = '', cardTick = null;
+  /** kind: null (playing), 'tune' (a channel starting: what it is), 'spin' (a word under a spinner), 'card' (something to wait for, with
+   *  what's being done about it) or 'err'. `x`: for a card { id, title, kind, since, go: [label, fn] }, for an error what Try again does. */
+  function status(kind, msg, x) {
     const el = $('#lpStatus'), root = $('#livePlayer');
-    if (!kind) { el.hidden = true; return; }
-    el.hidden = false; el.className = kind === 'err' ? 'err2' : '';
+    phase = !kind ? '' : kind === 'err' ? 'err' : kind === 'card' ? (x.kind || 'wait') : kind === 'wait' ? 'wait' : 'spin';
+    root.classList.toggle('still', !!kind && stillOf === station); root.classList.toggle('dim', kind === 'card' || kind === 'err');
+    health();
+    if (kind !== 'card' || cardId !== x.id) { clearInterval(cardTick); cardId = ''; }
+    if (!kind) { el.hidden = true; el.replaceChildren(); return; }
+    if (kind === 'card' && cardId === x.id && !el.hidden) { el.querySelector('p').textContent = msg; el.querySelector('h2').textContent = x.title; el._go = x.go && x.go[1]; return; }   // (the same wait: its buttons stay under the pointer)
+    el.hidden = false; el.className = kind === 'err' || kind === 'card' ? 'err2' : kind;
     root.classList.remove('idle'); // never hide the controls while something is wrong or loading
-    el.replaceChildren(h('div', {}, kind === 'spin' && h('div', { class: 'spinner' }), h('div', { class: 'lp-msg' }, msg),
-      kind === 'err' && h('div', { class: 'btns' },
-        retry && h('button', { class: 'btn', onclick: () => retry() }, 'Try again'),
-        playlist.length > 1 && h('button', { class: 'btn ghost', onclick: () => zap(1, 'error screen') }, 'Next channel ↓'),
-        h('button', { class: 'btn ghost', onclick: close }, 'Back to channels'))));
+    const other = h('button', { class: 'btn big ghost', onclick: () => openGuide() }, 'Other channels');
+    if (kind === 'card') {
+      cardId = x.id; el._go = x.go && x.go[1];
+      const timer = h('span', { class: 'timer', 'aria-hidden': 'true' }); const tick = () => { timer.textContent = mmss(Date.now() - x.since); }; tick(); cardTick = setInterval(tick, 1000);
+      el.replaceChildren(h('div', { class: 'lp-card' }, h('h2', {}, x.title), h('p', {}, msg), h('div', { class: 'btns' }, x.go && h('button', { class: 'btn big', onclick: () => el._go && el._go() }, x.go[0]), other, timer)));
+    } else if (kind === 'err') {
+      const over = msg === ENDED;
+      el.replaceChildren(h('div', { class: 'lp-card' }, h('h2', {}, over ? msg : `${disp(station || current)} isn’t playing`), !over && h('p', {}, msg), h('div', { class: 'btns' },
+        x && h('button', { class: 'btn big', onclick: () => x() }, 'Try again'), playlist.length > 1 && h('button', { class: 'btn big ghost', onclick: () => zap(1, 'error screen') }, 'Next channel'), other)));
+    } else if (kind === 'tune' && stillOf !== station) {
+      const now = nowOf((epg.get(station.id) || {}).list), game = now && SportsView.gameFor(`${now.title} ${now.desc || ''}`, now.start, now.end);
+      el.replaceChildren(h('div', { class: 'lp-tune' }, picture({ num: rowOf(station) || !gameList ? station.num : '', name: disp(station), game }), h('b', {}, now ? now.title : ''), h('i', { class: 'lp-load' })));
+    } else el.replaceChildren(h('div', { class: 'lp-spin' }, h('div', { class: 'spinner' }), h('div', { class: 'lp-msg' }, kind === 'tune' ? 'Starting…' : msg)));
+  }
+  /** At the top, for ten seconds: the stream moved, from what to what, and the way back. */
+  function moved(was, now, backLabel, back) {
+    const el = $('#lpMoved'); clearTimeout(moved.t);
+    el.replaceChildren(h('span', {}, h('b', {}, was), ` ${now}`), back && h('button', { class: 'btn ghost', onclick: () => { el.hidden = true; back(); } }, backLabel));
+    el.hidden = false; moved.t = setTimeout(() => { el.hidden = true; }, 10000);
   }
 
   /** @param keep  true when restarting the same channel automatically, so the health counters carry over */
@@ -1073,19 +1114,18 @@ const Live = (() => {
     if (!retryFor || !next || retryFor !== next.id) { autoRetries = 0; retryFor = next && next.id; }
     current = next;
     if (!current) return;
+    keepStill();
     station = (pick && pick.copies ? pick : rowOf(current)) || current;
-    $('#lpWarn').hidden = true; watch.reset(!keep);
-    $('#lpName').textContent = `${station.num} · ${disp(station)}`;
-    $('#lpNow').textContent = '';
-    setFavIcon();
-    status('spin', `Tuning to ${disp(station)}…`);
+    $('#lpWarn').hidden = true; watch.reset(!keep); if (!keep) $('#lpMoved').hidden = true;
+    setFavIcon(); info();
+    status('tune');
     Diag.log('tune', { key: `live:${current.id}`, name: String(disp(current)).slice(0, 80), q: liveMaxH, refresh: !!ch });
     warnIfRecording();
-    format = null; health();
+    format = null;
     const mine = current;
     const at = station;
-    fetchEpg([station.id]).then(() => { if (station === at) info(); });
-    info(); wake(true);
+    fetchEpg([station.id]).then(() => { if (station !== at) return; info(); const b = $('#lpStatus.tune .lp-tune > b'); if (b) b.textContent = nowTitle(); });
+    wake();
     if (!pick) return begin();
     // going through the channels quickly: each one shows at once, and only the one stopped at is opened
     const now = performance.now(), quick = now - surfed < 900; surfed = now;
@@ -1115,16 +1155,12 @@ const Live = (() => {
     }).catch(() => {});
   }
   function info() {
-    const list = (epg.get(station.id) || {}).list, now = nowOf(list), next = nextOf(list);
-    $('#lpNow').textContent = now ? now.title : '';
-    $('#lpInfo').replaceChildren(...[
-      h('div', { class: 'lp-ch' }, `${current.num} · ${disp(current)}`),
-      now ? h('div', {}, h('div', { class: 'lp-title' }, now.title), h('div', { class: 'lp-time' }, `${clock(now.start)} – ${clock(now.end)}`),
-        h('i', { class: 'bar' }, h('u', { style: `width:${Math.min(100, ((Date.now() - now.start) / (now.end - now.start)) * 100)}%` })),
-        now.desc && h('div', { class: 'lp-desc' }, now.desc)) : h('div', { class: 'lp-time' }, 'No programme information'),
-      next && h('div', { class: 'lp-next' }, `Next · ${clock(next.start)}  ${next.title}`),
-      h('div', { class: 'lp-hint' }, 'Channel guide ▸')].filter(Boolean));
+    const list = (epg.get(station.id) || {}).list, now = nowOf(list), next = nextOf(list), name = disp(station), game = gameList && !rowOf(station);   // (a game's own feed: its slot number says nothing)
+    $('#lpName').replaceChildren(...[!game && h('b', { class: String(station.num).length > 3 ? 'long' : '' }, String(station.num)), h('span', {}, name)].filter(Boolean));
+    $('#lpInfo').replaceChildren(h('span', { class: 'lp-what' }, h('b', {}, now ? now.title : game ? 'Live' : 'No programme details'), next && h('span', {}, `then ${next.title} at ${clock(next.start)}`)),
+      now ? h('span', { class: 'lp-when' }, h('span', {}, clock(now.start)), h('i', { class: 'bar' }, h('u', { style: `width:${Math.min(100, ((Date.now() - now.start) / (now.end - now.start)) * 100)}%` })), h('span', {}, clock(now.end))) : h('span', { class: 'lp-when none' }, 'Open the guide'));
   }
+  const nowTitle = () => (nowOf((epg.get(station && station.id) || {}).list || []) || {}).title || '';
 
   // ---------- channel guide overlay (click the channel info, or press G) ----------
   const guideEl = $('#lpGuide');
@@ -1138,13 +1174,13 @@ const Live = (() => {
     const rs = regions(), f = gFilter;
     const regionOf = f.type === 'region' ? f.id : f.type === 'cat' ? (catById.get(f.id) || {}).region : null;
     const total = shownCats().reduce((a, c) => a + c.count, 0);
-    const regSel = h('select', { onchange: () => { const v = regSel.value; setGuideList(v === 'fav' || v === 'all' || v === 'lineup' ? { type: v } : { type: 'region', id: v }); } },
-      h('option', { value: 'lineup' }, `Lineup (${n(lineupCount())})`), h('option', { value: 'fav' }, `★ Favorites (${n(fav.size)})`), h('option', { value: 'all' }, `${every ? 'All channels' : 'All TV channels'} (${n(total)})`), ...rs.map((r) => h('option', { value: r.name }, `${r.name} (${n(r.count)})`)));
-    regSel.value = f.type === 'fav' || f.type === 'lineup' || f.type === 'all' ? f.type : regionOf || 'all';
+    const regSel = h('select', { onchange: () => { const v = regSel.value; setGuideList(v === 'fav' || v === 'all' || v === 'lineup' ? { type: v } : v.startsWith('group:') ? { type: 'group', id: v.slice(6) } : { type: 'region', id: v }); } },
+      h('option', { value: 'lineup' }, `Lineup (${n(lineupCount())})`), h('option', { value: 'fav' }, `Favorites (${n(favRows().length)})`), ...groups().map((g) => h('option', { value: `group:${g}` }, GROUP_NAME[g] || g)), h('option', { value: 'all' }, `${every ? 'All channels' : 'All TV channels'} (${n(total)})`), ...rs.map((r) => h('option', { value: r.name }, `${r.name} (${n(r.count)})`)));
+    regSel.value = f.type === 'fav' || f.type === 'lineup' || f.type === 'all' ? f.type : f.type === 'group' ? `group:${f.id}` : regionOf || 'all';
     const catSel = regionOf ? h('select', { onchange: () => setGuideList(catSel.value === '*' ? { type: 'region', id: regionOf } : { type: 'cat', id: catSel.value }) },
       h('option', { value: '*' }, `All ${regionOf}`), ...((rs.find((r) => r.name === regionOf) || {}).cats || []).map((c) => h('option', { value: c.id }, `${c.label} (${n(c.count)})`))) : null;
     if (catSel) catSel.value = f.type === 'cat' ? f.id : '*';
-    let t; const search = h('input', { type: 'search', placeholder: 'Search channels', value: gQ, autocomplete: 'off', oninput: () => { clearTimeout(t); t = setTimeout(() => { gQ = search.value; applyGuideList(); }, 160); } });
+    let t; const search = h('input', { type: 'search', placeholder: 'Find a channel', 'aria-label': 'Find a channel', value: gQ, autocomplete: 'off', oninput: () => { clearTimeout(t); t = setTimeout(() => { gQ = search.value; applyGuideList(); }, 160); } });
     const manage = h('button', { class: 'btn ghost sm', onclick: () => manageCategories(() => {
       if (gFilter.type === 'cat' && hidden.has(gFilter.id)) gFilter = { type: 'all' };
       if (gFilter.type === 'region' && !rs.some((r) => r.name === gFilter.id)) gFilter = { type: 'all' };
@@ -1156,7 +1192,7 @@ const Live = (() => {
   /** Swap the guide's channel list (and what ↑/↓ steps through) for the chosen category or search. */
   function applyGuideList() {
     playlist = pool(gFilter, gQ).filter((c) => !isSep(c.name));
-    idx = current ? playlist.findIndex((c) => c.id === current.id) : -1;
+    idx = station ? playlist.findIndex((c) => c.id === station.id) : -1;
     gSel = idx >= 0 ? idx : 0; gStart = Math.max(0, gSel - 8);
     drawGuide();
     if (playlist.length) selectGuide(gSel, true);
@@ -1170,22 +1206,21 @@ const Live = (() => {
     gSel = idx; gStart = Math.max(0, idx - 8);
     drawGuide(); selectGuide(gSel, true);
   }
-  function closeGuide() { guideEl.hidden = true; gObs && gObs.disconnect(); wake(false); }
+  function closeGuide() { guideEl.hidden = true; gObs && gObs.disconnect(); wake(); }
 
   function guideRow(i) {
     const ch = playlist[i], name = disp(ch);
-    const logo = h('span', { class: ch.netLogo ? 'logo net' : 'logo' }, ch.logo ? h('img', { src: ch.logo, alt: '', loading: 'lazy', onerror: (e) => e.target.replaceWith(initials(name)) }) : initials(name));
-    const el = h('div', { class: 'lg-row' + (i === idx ? ' live-now' : ''), 'data-i': i, onclick: () => tuneTo(i), onmouseenter: () => selectGuide(i) },
-      h('span', { class: 'num' }, ch.num), logo, h('span', { class: 'who' }, h('b', {}, name), h('span', { class: 'now' }), h('i', { class: 'bar' }, h('u'))), h('span', { class: 'nx' }));
+    const el = h('div', { class: 'lg-row' + (i === idx ? ' live-now' : ''), 'data-i': i, onclick: () => tuneTo(i), onmousemove: () => { if (gSel !== i) selectGuide(i); } },
+      h('span', { class: 'num' + (String(ch.num).length > 3 ? ' long' : '') }, ch.num), h('b', { class: 'who' }, name), h('span', { class: 'what' }, h('span', { class: 'now' }), h('i', { class: 'bar' }, h('u'))), h('span', { class: 'nx' }));
     paintGuideRow(el, ch.id);
     return el;
   }
   function paintGuideRow(el, id) {
     const list = (epg.get(id) || {}).list, p = nowOf(list), nx = nextOf(list);
-    el.querySelector('.now').textContent = p ? `${p.title} · until ${clock(p.end)}` : '';
+    el.querySelector('.now').textContent = p ? p.title : '';
     el.querySelector('.bar u').style.width = p ? `${Math.min(100, ((Date.now() - p.start) / (p.end - p.start)) * 100)}%` : '0';
     el.querySelector('.bar').style.visibility = p ? 'visible' : 'hidden';
-    el.querySelector('.nx').textContent = nx ? `Next ${clock(nx.start)} · ${nx.title}` : '';
+    el.querySelector('.nx').textContent = nx ? `${clock(nx.start)}  ${nx.title}` : '';
   }
   function drawGuide() {
     gObs && gObs.disconnect();
@@ -1224,7 +1259,7 @@ const Live = (() => {
   async function showSchedule(ch) {
     if (!ch) return;
     const box = $('#lgSched'), name = disp(ch);
-    box.replaceChildren(h('div', { class: 'sc-title' }, h('b', {}, `${ch.num} · ${name}`), ch.id === (current || {}).id && h('span', { class: 'sc-badge' }, 'Watching')), h('div', { class: 'subtle' }, 'Loading schedule…'));
+    box.replaceChildren(h('div', { class: 'sc-title' }, h('b', {}, String(ch.num)), h('span', {}, name)), h('div', { class: 'subtle' }, 'Loading the listings…'));
     let list = (sched.get(ch.id) || {}).list;
     if (!list || Date.now() - sched.get(ch.id).at > 3 * 60 * 1000) {
       try { list = (await api(`/live/epg?ids=${(epgAlts.get(ch.id) || [ch.id]).join('~')}&limit=12`))[ch.id] || []; sched.set(ch.id, { at: Date.now(), list }); } catch { list = []; }
@@ -1233,13 +1268,14 @@ const Live = (() => {
     const now = Date.now();
     const items = list.filter((p) => p.end > now);
     box.replaceChildren(
-      h('div', { class: 'sc-title' }, h('b', {}, `${ch.num} · ${name}`), ch.id === (current || {}).id && h('span', { class: 'sc-badge' }, 'Watching')),
+      h('div', { class: 'sc-title' }, h('b', {}, String(ch.num)), h('span', {}, name)),
+      h('button', { class: 'btn', onclick: () => tuneTo(gSel) }, watching(ch) ? 'Keep watching' : 'Watch this channel'),
       ...(items.length ? items.map((p, i) => h('div', { class: 'sc-item' + (p.start <= now ? ' now' : '') },
-        h('div', { class: 'sc-time' }, p.start <= now ? `Now · until ${clock(p.end)}` : `${clock(p.start)} – ${clock(p.end)}`),
-        h('div', { class: 'sc-name' }, p.title, h('button', { class: 'sc-rec', title: 'Record this programme', 'aria-label': 'Record this programme', onclick: () => record(ch, { start: p.start, end: p.end, padded: true }, `${name} - ${p.title}`.slice(0, 120)) }, (() => { const sp = h('span'); setIcon(sp, 'record'); return sp; })())), i < 3 && p.desc && h('div', { class: 'sc-desc' }, p.desc)))
-        : [h('div', { class: 'subtle', style: 'margin-top:1em' }, 'No programme information for this channel.')]),
-      h('button', { class: 'btn', style: 'margin-top:1.2em', onclick: () => tuneTo(gSel) }, ch.id === (current || {}).id ? 'Keep watching' : 'Watch this channel'));
+        h('div', { class: 'sc-time' }, p.start <= now ? `On now, until ${clock(p.end)}` : `${clock(p.start)} to ${clock(p.end)}`),
+        h('div', { class: 'sc-name' }, p.title, h('button', { class: 'sc-rec', title: 'Record this programme', 'aria-label': 'Record this programme', onclick: () => record(ch, { start: p.start, end: p.end, padded: true }, `${name} - ${p.title}`.slice(0, 120)) }, (() => { const sp = h('span'); setIcon(sp, 'rec'); return sp; })())), i < 3 && p.desc && h('div', { class: 'sc-desc' }, p.desc)))
+        : [h('div', { class: 'subtle', style: 'margin-top:1em' }, 'The provider sends no programme details for this channel.')]));
   }
+  const watching = (ch) => !!station && ch.id === station.id;
   function tuneTo(i) { if (i === idx) { closeGuide(); return; } idx = i; closeGuide(); tune(); }
 
   // ---------- DVR ----------
@@ -1259,17 +1295,13 @@ const Live = (() => {
       item('Recordings…', () => { location.hash = '#/downloads'; close(); }),
       h('div', { class: 'subtle', style: 'padding:6px 12px;font-size:12px;max-width:260px' }, 'Recording uses its own connection to your provider; some plans allow only one at a time.'));
   }
-  $('#lpRec').onclick = (e) => { e.stopPropagation(); const m = $('#lpRecMenu'); if (m.hidden) buildRecMenu(); m.hidden = !m.hidden; };
-  document.addEventListener('click', () => { $('#lpRecMenu').hidden = true; });
+  $('#lpRec').onclick = openMenu('#lpRecMenu', buildRecMenu);
 
   // Refresh: drop the connection and start the channel again. A fresh start re-aligns picture and sound.
   function refresh() { if (!current) return; toast('Refreshing stream…'); tune(false, current); }
-  $('#lpRefresh').onclick = refresh;
-
   $('#lgClose').onclick = closeGuide;
   $('#lpInfo').addEventListener('click', openGuide);
-  $('#lpName').parentElement.addEventListener('click', openGuide);
-  $('#lpInfo').style.cursor = 'pointer'; $('#lpName').parentElement.style.cursor = 'pointer';
+  $('#lpName').addEventListener('click', openGuide);
 
   const setFavIcon = () => { const b = $('#lpFav'), on = isFav(station); b.classList.toggle('on', on); setIcon(b.firstElementChild, on ? 'starFill' : 'star'); };
   // (how: what asked for the next channel, for the report: a channel change by hand looks the same as the app's own otherwise)
@@ -1407,23 +1439,24 @@ const Live = (() => {
       tune(true, current);
     } else if (r.verdict === 'local') bufferNote(r.text);
   });
-  const playingAgain = () => { if (current) directWaits.delete(current.id); if (outage) { Diag.log('live.outage.end', { secs: Math.round((Date.now() - outage.since) / 1000), back: true }); outage = null; } autoRetries = 0; clearTimeout(startTimer); BufferInfo.stop(); localStrikes = 0; resume.stop(); status(null); };
+  const playingAgain = () => { if (current) directWaits.delete(current.id); if (outage) { Diag.log('live.outage.end', { secs: Math.round((Date.now() - outage.since) / 1000), back: true }); outage = null; } autoRetries = 0; clearTimeout(startTimer); BufferInfo.stop(); localStrikes = 0; resume.stop(); stillOf = null; shownOf = station; status(null); };
   const resume = ResumeWatch(video, playingAgain);   // (when 'playing' never comes: watch.js)
   video.addEventListener('playing', playingAgain);
-  video.addEventListener('waiting', () => { status('spin', 'Buffering…'); watchdog(25000); watchBuffering(); resume.start(); });
+  // (a channel still starting keeps its card: it hasn't stopped, it hasn't begun)
+  video.addEventListener('waiting', () => { if (!phase) status('wait', 'Buffering…'); watchdog(25000); watchBuffering(); resume.start(); });
   video.addEventListener('error', async () => {
     if (!video.getAttribute('src') || !current || direct) return;   // (simple mode: its player reports its own errors)
     const id = current.id, tuneId = generation;
     const r = await api('/live/why?id=' + id).catch(() => null);
     if (generation === tuneId && current && current.id === id) giveUp((r && r.reason) || 'Couldn’t play this channel.');
   });
-  video.addEventListener('click', () => wake(true));
+  video.addEventListener('click', () => wake());
   video.addEventListener('dblclick', () => fullscreen());
 
-  function wake(showInfo) {
+  function wake() {
     const root = $('#livePlayer');
-    root.classList.remove('idle'); root.classList.toggle('show-info', !!showInfo);
-    clearTimeout(idle); idle = setTimeout(() => { if ($('#lpStatus').hidden && guideEl.hidden) root.classList.add('idle'); }, 4000);
+    root.classList.remove('idle');
+    clearTimeout(idle); idle = setTimeout(() => { if ($('#lpStatus').hidden && guideEl.hidden && menus.every((m) => $(m).hidden)) root.classList.add('idle'); }, 4000);
   }
   const fullscreen = () => (document.fullscreenElement ? document.exitFullscreen() : $('#livePlayer').requestFullscreen().catch(() => {}));
 
@@ -1442,14 +1475,14 @@ const Live = (() => {
     if (!lpPip) return;
     lpPip = false;
     $('#livePlayer').hidden = false;
-    if (video.paused) close(); else { document.body.style.overflow = 'hidden'; wake(true); }
+    if (video.paused) close(); else { document.body.style.overflow = 'hidden'; wake(); }
   });
   $('#lpPip').onclick = pip;
 
   function close() {
     if (lpPip) { lpPip = false; document.exitPictureInPicture().catch(() => {}); $('#livePlayer').hidden = false; }
     if ($('#livePlayer').hidden) return;
-    clearTimeout(startTimer); stopFeed(); video.pause(); video.removeAttribute('src'); video.load(); guideEl.hidden = true; warn.hidden = true;
+    clearTimeout(startTimer); stopFeed(); video.pause(); video.removeAttribute('src'); video.load(); guideEl.hidden = true; warn.hidden = true; $('#lpMoved').hidden = true; stillOf = null; clearInterval(cardTick); cardId = '';
     $('#livePlayer').hidden = true; document.body.style.overflow = '';
     if (document.fullscreenElement) document.exitFullscreen();
   }
@@ -1467,11 +1500,12 @@ const Live = (() => {
   $('#lpVol').addEventListener('wheel', (e) => { e.preventDefault(); setVol(video.volume + (e.deltaY < 0 ? 0.05 : -0.05)); }, { passive: false });
   video.addEventListener('volumechange', () => {
     setIcon($('#lpMute span'), video.muted || !video.volume ? 'mute' : video.volume < 0.5 ? 'volumeLow' : 'volume');
-    $('#lpVol').value = video.muted ? 0 : video.volume;
+    $('#lpVol').value = video.muted ? 0 : video.volume; $('#lpVol').style.setProperty('--v', `${(video.muted ? 0 : video.volume) * 100}%`);
+    $('.lp-vol').classList.add('show'); clearTimeout(setVol.t); setVol.t = setTimeout(() => $('.lp-vol').classList.remove('show'), 2500);   // (on a narrow window the slider shows while it's used)
     try { localStorage.setItem('ss.live.volume', String(video.volume)); } catch { /* fine */ }
   });
   $('#lpFav').onclick = () => current && toggleFav(station.id).then(setFavIcon);
-  $('#livePlayer').addEventListener('mousemove', () => wake(false));
+  $('#livePlayer').addEventListener('mousemove', () => wake());
   setInterval(() => { if (!$('#livePlayer').hidden && current) info(); }, 30000); // progress bar and "now" roll over
   addEventListener('keydown', (e) => {
     if ($('#livePlayer').hidden || document.querySelector('.modal')) return;
@@ -1487,7 +1521,7 @@ const Live = (() => {
       else if (k === 'Enter') { e.preventDefault(); tuneTo(gSel); }
       return;
     }
-    wake(true);
+    wake();
     if (e.key.toLowerCase() === 'g') openGuide();
     else if (e.key === 'ArrowUp' || e.key === 'PageUp') { e.preventDefault(); zap(-1); }
     else if (e.key === 'ArrowDown' || e.key === 'PageDown') { e.preventDefault(); zap(1); }
@@ -1495,7 +1529,7 @@ const Live = (() => {
     else if (e.key.toLowerCase() === 'm') $('#lpMute').click();
     else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); setVol((video.muted ? 0 : video.volume) + (e.key === 'ArrowRight' ? 0.05 : -0.05)); }   // the controls show while keys are pressed, slider included
     else if (e.key.toLowerCase() === 'r') refresh();
-    else if (e.key.toLowerCase() === 'b' && !$('#lpSwap').hidden) switchSource('manual');
+    else if (e.key.toLowerCase() === 'b') moveByHand();
     else if (e.key === '[' || e.key === ']' || e.key === '\\') nudgeAudio(e.key === '\\' ? null : e.key === ']' ? 50 : -50);
     else if (e.key.toLowerCase() === 'p') pip();
     else if (e.key.toLowerCase() === 'u' && vsrAvailable()) setVsr(!vsrWanted());
@@ -1526,7 +1560,7 @@ const Live = (() => {
   // what the phone remote (remotectl.js) sees and can do while a channel plays
   const remote = {
     active: () => (!$('#livePlayer').hidden || lpPip) && !!current,
-    status: () => ({ kind: 'live', title: current ? disp(current) : '', sub: $('#lpNow').textContent || '', poster: (current && current.logo) || '',
+    status: () => ({ kind: 'live', title: station ? disp(station) : '', sub: nowTitle(), poster: (current && current.logo) || '',
       paused: video.paused, volume: Math.round(video.volume * 100) / 100, muted: video.muted, fullscreen: !!document.fullscreenElement }),
     ctl(action, v) {
       if (action === 'toggle') video.paused ? video.play().catch(() => {}) : video.pause();
@@ -1535,7 +1569,7 @@ const Live = (() => {
       else if (action === 'mute') $('#lpMute').click();
       else if (action === 'fullscreen') fullscreen();
       else if (action === 'stop') close();
-      wake(true);
+      wake();
     },
   };
 

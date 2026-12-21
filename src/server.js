@@ -31,7 +31,7 @@ const { selectStreams } = require('./lib/select');
 const { LANGS, tagMatches, isUnknownTag, detectLanguages } = require('./lib/language');
 
 const PUBLIC = path.join(__dirname, '..', 'public');
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
 
 const streamsByRef = new Map(); // ref -> parsed stream (so the browser never handles URLs/keys)
 const offline = require('./lib/offline');

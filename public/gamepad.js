@@ -38,7 +38,7 @@
   /** An open popup that should capture navigation: everything else is out of reach until it's closed. */
   function trap() {
     const open = ['.osk', '.gm-back .gm-card', '.team-panel:not([hidden])', '.dd-menu:not([hidden])', '#pQMenu:not([hidden])', '#pCCMenu:not([hidden])',
-      '#lpRecMenu:not([hidden])', '#pSide:not([hidden])'];
+      '#lpRecMenu:not([hidden])', '#lpSrcMenu:not([hidden])', '#lpVsrMenu:not([hidden])', '#livePlayer:not(:has(#lpGuide:not([hidden]))) #lpStatus.err2:not([hidden]) .btns', '#pSide:not([hidden])'];
     for (const s of open) { const el = $(s); if (el && el.getClientRects().length) return el; }
     return null;
   }
@@ -66,8 +66,8 @@
     let at = list.indexOf(document.activeElement);
     if (at < 0 && document.activeElement && document.activeElement !== document.body) at = list.findIndex((el) => el.contains(document.activeElement));
     if (at < 0) {                                           // nothing focused yet: start with the first control on screen
-      const top = root ? 0 : ($('#top') ? $('#top').getBoundingClientRect().bottom : 0);
-      const first = list.find((el) => { const r = el.getBoundingClientRect(); return r.top >= top - 1 && r.bottom <= innerHeight + 1 && r.left >= -1 && r.left < innerWidth; }) || list[0];
+      const inPage = root ? list : list.filter((el) => !el.closest('#top'));   // (the page itself first, not the rail beside it)
+      const first = inPage.find((el) => { const r = el.getBoundingClientRect(); return r.top >= -1 && r.bottom <= innerHeight + 1 && r.left >= -1 && r.left < innerWidth; }) || list[0];
       return focusEl(first);
     }
     const to = PadNav.pick(list.map((el) => el.getBoundingClientRect()), at, dir);
@@ -102,6 +102,8 @@
     if (shown('#pQMenu')) return click('#pQ');
     if (shown('#pCCMenu')) return click('#pCC');
     if (shown('#lpRecMenu')) return click('#lpRec');
+    if (shown('#lpSrcMenu')) return click('#lpSrc');
+    if (shown('#lpVsrMenu')) return click('#lpVsr');
     if (shown('#pSide')) return click('#pSideClose');
     if (mode() === 'live' || mode() === 'player') {
       if (document.fullscreenElement) return document.exitFullscreen().catch(() => {});

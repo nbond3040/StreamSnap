@@ -336,7 +336,7 @@ const Player = (() => {
   $('#pVol').oninput = (e) => { video.volume = +e.target.value; video.muted = false; };
   video.addEventListener('volumechange', () => {
     setIcon($('#pMute span'), video.muted || !video.volume ? 'mute' : video.volume < 0.5 ? 'volumeLow' : 'volume');
-    $('#pVol').value = video.muted ? 0 : video.volume;
+    $('#pVol').value = video.muted ? 0 : video.volume; $('#pVol').style.setProperty('--v', `${(video.muted ? 0 : video.volume) * 100}%`);
   });
   function fullscreen() { document.fullscreenElement ? document.exitFullscreen() : root.requestFullscreen().catch(() => {}); }
   $('#pFull').onclick = fullscreen;

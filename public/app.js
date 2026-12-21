@@ -38,13 +38,13 @@ const libraryIds = new Set(); // titles in the user's library, so cover art can 
 
 // Colour palettes (swatch previews mirror the :root[data-color] rules in style.css). Any colour works in dark or light.
 const COLORS = {
-  violet: { name: 'Violet', h: 240, sat: 18, ah: 252 },
-  blue: { name: 'Blue', h: 222, sat: 24, ah: 216 },
-  ocean: { name: 'Ocean', h: 196, sat: 26, ah: 194 },
-  green: { name: 'Green', h: 150, sat: 20, ah: 148 },
-  orange: { name: 'Orange', h: 24, sat: 22, ah: 24 },
-  rose: { name: 'Rose', h: 336, sat: 22, ah: 338 },
-  graphite: { name: 'Graphite', h: 240, sat: 4, ah: 222 },
+  violet: { name: 'Violet', h: 235, sat: 50, ah: 262, asat: 62 },
+  blue: { name: 'Blue', h: 220, sat: 52, ah: 212, asat: 72 },
+  ocean: { name: 'Ocean', h: 200, sat: 52, ah: 188, asat: 70 },
+  green: { name: 'Green', h: 162, sat: 36, ah: 150, asat: 52 },
+  orange: { name: 'Orange', h: 18, sat: 26, ah: 20, asat: 64 },
+  rose: { name: 'Rose', h: 328, sat: 32, ah: 338, asat: 56 },
+  graphite: { name: 'Graphite', h: 235, sat: 7, ah: 235, asat: 14 },
 };
 let appearance = { color: 'violet', mode: 'dark', black: false, hue: 200, tint: true };
 const lightQuery = matchMedia('(prefers-color-scheme: light)');
@@ -56,7 +56,7 @@ function applyAppearance(next) {
   // a custom colour (Settings > General): its hue for the accent and, tinted or not, the surfaces
   if (appearance.color === 'custom') {
     const hue = ((Math.round(Number(appearance.hue)) % 360) + 360) % 360 || 0;
-    st.setProperty('--h', hue); st.setProperty('--ah', hue); st.setProperty('--sat', appearance.tint === false ? '4%' : '20%');
+    st.setProperty('--h', hue); st.setProperty('--ah', hue); st.setProperty('--sat', appearance.tint === false ? '7%' : '48%');
   } else ['--h', '--ah', '--sat'].forEach((v) => st.removeProperty(v));
   d.black = appearance.black ? '1' : '0';
   d.mode = appearance.mode === 'system' ? (lightQuery.matches ? 'light' : 'dark') : appearance.mode === 'light' ? 'light' : 'dark';
@@ -812,6 +812,13 @@ async function offlineView() {
   timer = setInterval(() => { if (!location.hash.startsWith('#/downloads') || !body.isConnected) return clearInterval(timer); if (document.getElementById('player').hidden) refresh(); }, 2000);
 }
 
+// ---------- the page's header (index.html #bar): its name and its own controls, beside the search ----------
+const PAGE_TITLES = { home: 'Home', discover: 'Discover', library: 'Library', downloads: 'Downloads', live: '', settings: 'Settings' };
+function setPage(title, ...tools) {
+  $('#pageTitle').textContent = title;
+  $('#pageTools').replaceChildren(...tools.flat().filter(Boolean));
+}
+
 // ---------- router ----------
 // In-app history: lets the Back button return to the previous page and restore where you had scrolled to.
 const nav = { stack: [], scroll: new Map() };
@@ -826,6 +833,8 @@ async function route() {
   if (here === hash) restore = window.scrollY;                                   // re-render of the same page (e.g. player closed)
   else if (nav.stack[nav.stack.length - 2] === hash) { nav.stack.pop(); restore = nav.scroll.get(hash) || 0; } // going back
   else nav.stack.push(hash);
+  setPage(PAGE_TITLES[page || 'home'] || '');
+  document.body.classList.toggle('bar-slim', ['live', 'sports', 'nba', 'settings', 'detail'].includes(page));   // (the search as one button there)
   const navKey = page === 'sports' ? `sports-${a || 'nba'}` : page === 'nba' ? 'sports-nba' : page || 'home';
   document.querySelectorAll('#top [data-nav]').forEach((n) => n.classList.toggle('on', n.dataset.nav === navKey));
   document.body.dataset.page = page || 'home';

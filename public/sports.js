@@ -322,17 +322,48 @@ const SportsView = (() => {
     return sub === 'team' && id ? teamPage(id) : leagueHome();
   }
 
-  // ---------- the home bar: one tab per chosen league, before Live TV ----------
+  // ---------- today's games of the leagues on the rail (Home's live game, and the teams on a game's programme in the guide) ----------
+  let gamesC = { at: 0, list: [], p: null };
+  const isOn = (g) => g.state === 'live' && !g.postponed;
+  /** Every chosen league's games today, in order of start; kept for `maxAge`. */
+  function tonight(maxAge = 60000) {
+    if (gamesC.p) return gamesC.p;
+    if (Date.now() - gamesC.at < maxAge) return Promise.resolve(gamesC.list);
+    const d0 = startOfDay(), d1 = new Date(d0); d1.setDate(d0.getDate() + 1);
+    gamesC.p = Promise.allSettled(chosen.map(async (l) => {
+      const [r, ts] = await Promise.all([api(`/sports/today?${q(l)}&from=${+d0}&to=${+d1}`), teams(l).catch(() => [])]);
+      const byId = new Map(ts.map((t) => [t.id, t]));
+      const side = (t) => { const k = byId.get(t.id) || {}; return { ...t, color: t.color || k.color, logo: t.logo || k.logo, short: k.short || t.nick || t.name }; };
+      return r.games.map((g) => ({ ...g, league: l.key, lg: l, away: side(g.away), home: side(g.home) }));
+    })).then((rs) => { gamesC = { at: Date.now(), list: rs.flatMap((r) => (r.status === 'fulfilled' ? r.value : [])).sort((x, y) => x.start - y.start), p: null }; return gamesC.list; });
+    return gamesC.p;
+  }
+  const plain = (x) => ` ${String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()} `;
+  /** The game a programme shows, when its text names both teams and the times fit (from what tonight() last fetched). */
+  function gameFor(text, start, end) {
+    const t = plain(text);
+    const names = (x) => [x.nick, x.short, x.name, x.nick && x.name ? x.name.replace(x.nick, '') : ''].map(plain).filter((n) => n.trim().length > 2);
+    return gamesC.list.find((g) => g.start > start - 90 * 60000 && g.start < end && [g.away, g.home].every((x) => names(x).some((n) => t.includes(n)))) || null;
+  }
+
+  // ---------- the rail: one item per chosen league, after Live TV ----------
+  const ICON = { basketball: 'basketball', football: 'football', hockey: 'hockey', baseball: 'baseball' };
   async function renderNav(tabs) {
     const nav = document.querySelector('#top nav');
     if (!nav) return;
     const all = (await leagueList().catch(() => ({ leagues: [FALLBACK] }))).leagues;
     nav.querySelectorAll('[data-sport], .sp-menubtn').forEach((n) => n.remove());
-    const before = nav.querySelector('[data-nav="live"]');
+    const before = nav.querySelector('[data-nav="live"]').nextElementSibling;
     chosen = (tabs || ['nba']).map((key) => all.find((x) => x.key === key)).filter(Boolean);
-    for (const l of chosen) nav.insertBefore(h('a', { href: `#/sports/${l.key}`, 'data-nav': `sports-${l.key}`, 'data-sport': l.key, title: l.name }, l.label), before);
-    // too many to fit even close together: one "Sports" tab with a menu instead (fitNav)
-    if (chosen.length > 1) nav.insertBefore(h('button', { type: 'button', class: 'sp-menubtn', 'aria-haspopup': 'menu', onclick: (e) => openMenu(e.currentTarget) }), before);
+    for (const l of chosen) {
+      const ic = h('span'); setIcon(ic, ICON[l.sport] || 'trophy');
+      nav.insertBefore(h('a', { href: `#/sports/${l.key}`, 'data-nav': `sports-${l.key}`, 'data-sport': l.key, title: l.name }, ic, l.label), before);
+    }
+    // too many to fit even close together: one "Sports" item with a menu instead (fitNav)
+    if (chosen.length > 1) {
+      const ic = h('span'); setIcon(ic, 'trophy');
+      nav.insertBefore(h('button', { type: 'button', class: 'sp-menubtn', 'aria-haspopup': 'menu', onclick: (e) => openMenu(e.currentTarget) }, ic, h('b', { class: 'sp-now' }, 'Sports')), before);
+    }
     markNav();
     fitNav();
   }
@@ -341,7 +372,7 @@ const SportsView = (() => {
   function markNav() {
     const cur = curSport(), btn = document.querySelector('#top .sp-menubtn');
     document.querySelectorAll('#top [data-sport]').forEach((n) => n.classList.toggle('on', n.dataset.sport === cur));
-    if (btn) { const l = chosen.find((x) => x.key === cur); btn.textContent = `${l ? l.label : 'Sports'} ▾`; btn.classList.toggle('on', !!l); }
+    if (btn) { const l = chosen.find((x) => x.key === cur); btn.querySelector('.sp-now').textContent = l ? l.label : 'Sports'; btn.classList.toggle('on', !!l); }
   }
   addEventListener('hashchange', () => { markNav(); closeMenu(); });
   let menu = null;
@@ -351,33 +382,31 @@ const SportsView = (() => {
   function openMenu(btn) {
     if (menu) return closeMenu();
     const r = btn.getBoundingClientRect(), cur = curSport();
-    menu = h('div', { class: 'sp-menu', role: 'menu', style: `left:${Math.round(r.left)}px;top:${Math.round(r.bottom + 6)}px` },
+    menu = h('div', { class: 'sp-menu', role: 'menu', style: `left:${Math.round(r.right + 12)}px;top:${Math.round(r.top)}px` },
       chosen.map((l) => h('a', { role: 'menuitem', href: `#/sports/${l.key}`, class: l.key === cur ? 'on' : '', onclick: closeMenu }, h('b', {}, l.label), l.name !== l.label && h('span', {}, l.name))));
     document.body.append(menu);
     document.addEventListener('pointerdown', outside, true);
     document.addEventListener('keydown', menuKey, true);
     const first = menu.querySelector('a'); if (first) first.focus();
   }
-  // With several sports the tabs can outgrow the bar: the search box narrows first, then the bar's end fades (it scrolls)
+  // With several sports the items can outgrow the rail: they close up first, then the sports share one item with a menu
   let navObs = null;
   function fitNav() {
     const top = document.querySelector('#top'), nav = top && top.querySelector('nav');
     if (!nav) return;
-    // (measured with the tabs' and the search box's 0.15 s size changes switched off, so what's measured is where they end up)
-    const fade = () => top.classList.toggle('overflow', nav.scrollLeft + nav.clientWidth < nav.scrollWidth - 1);   // (not once scrolled to the end)
+    const over = () => nav.scrollHeight > nav.clientHeight + 1;
     const check = () => {
-      top.classList.add('nav-measure');
-      top.classList.remove('crowded', 'overflow', 'sports-menu');
-      if (nav.scrollWidth > nav.clientWidth + 1) top.classList.add('crowded');
-      if (nav.scrollWidth > nav.clientWidth + 1 && chosen.length > 1) top.classList.add('sports-menu');
-      fade();
+      top.classList.add('nav-measure');   // (sizes without their transitions, so what's measured is where they end up)
+      top.classList.remove('crowded', 'sports-menu');
+      if (over()) top.classList.add('crowded');
+      if (over() && chosen.length > 1) top.classList.add('sports-menu');
       requestAnimationFrame(() => top.classList.remove('nav-measure'));
     };
     check();
-    if (!navObs && window.ResizeObserver) { navObs = new ResizeObserver(() => requestAnimationFrame(check)); navObs.observe(top); nav.addEventListener('scroll', fade, { passive: true }); }
+    if (!navObs && window.ResizeObserver) { navObs = new ResizeObserver(() => requestAnimationFrame(check)); navObs.observe(top); }
   }
 
-  return { view: open, openGame, openBox, renderNav, leagues: leagueList, teams };
+  return { view: open, openGame, openBox, renderNav, leagues: leagueList, teams, tonight, gameFor, isOn, timeOf };
 })();
 // (the NBA tab's name, for anything that still calls it)
 const NBAView = { view: (sub, id) => SportsView.view('nba', sub, id), openGame: (g) => SportsView.openGame({ league: 'nba', ...g }), openBox: (g) => SportsView.openBox({ league: 'nba', ...g }) };

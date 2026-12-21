@@ -129,7 +129,7 @@ async function start() {
     width: 1360, height: 860, minWidth: 900, minHeight: 600, title: 'StreamSnap', icon: ICON,
     // On native Wayland a window created hidden is never drawn, so 'ready-to-show' never comes and it never appeared: shown at once
     // there (the dark background covers the moment before the page paints)
-    backgroundColor: '#0b0b10', autoHideMenuBar: true, show: SMOKE || process.argv.includes('--ozone-platform=wayland'),
+    backgroundColor: '#0f1230', autoHideMenuBar: true, show: SMOKE || process.argv.includes('--ozone-platform=wayland'),
     webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
   // shown when ready; and in any case once the page has loaded, or after 2 s (a window that never shows looks like an app that

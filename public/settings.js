@@ -101,7 +101,7 @@ async function settings(sectionId, focusId) {
         h('div', { class: 'set-row' }, h('div', { class: 'set-lab' }, h('div', { class: 'set-name' }, 'Tint the background too'), h('div', { class: 'set-hint' }, 'Off: neutral dark grey, only the accent coloured.')), tint));
     }
     function draw() {
-      const presets = Object.entries(COLORS).map(([id, c]) => chip(id, c.name, `linear-gradient(135deg, hsl(${c.h} ${Math.max(c.sat, 8)}% 28%) 50%, hsl(${c.ah} 100% 68%) 50%)`));
+      const presets = Object.entries(COLORS).map(([id, c]) => chip(id, c.name, `linear-gradient(105deg, hsl(${c.ah} ${c.asat}% 40%) 50%, hsl(${c.h} ${c.sat}% 24%) 50%)`));
       box.replaceChildren(h('div', { class: 'set-chips' }, ...presets, chip('custom', 'Custom', 'conic-gradient(hsl(0 90% 62%),hsl(60 90% 55%),hsl(120 80% 50%),hsl(180 85% 50%),hsl(240 90% 66%),hsl(300 85% 62%),hsl(360 90% 62%))')),
         ...(appearance.color === 'custom' ? [custom()] : []));   // (a null here was printed as the word "null")
     }
