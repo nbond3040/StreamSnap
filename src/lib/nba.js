@@ -11,6 +11,9 @@ const GAME_MS = 3 * 3600 * 1000;   // an NBA game takes about 2.5 h; the guide w
 const fetchRange = (...a) => NBA().fetchRange(...a);
 
 // ---------- matching channels to a game ----------
+// (a channel's words, kept with it: each of a night's games went through all 56 000 names and split them again)
+const split = new WeakMap();
+const wordsOfChannel = (ch) => { let w = split.get(ch); if (!w || w.name !== ch.name) { w = { name: ch.name, words: words(ch.name) }; split.set(ch, w); } return w.words; };
 const words = (s) => String(s).toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').split(/[^a-z0-9]+/).filter(Boolean);
 
 /** Quality implied by the channel's name, as [points, label]. */
@@ -205,7 +208,7 @@ function matchChannels(game, channels, limit = 12, { catName = () => '', league,
   for (const k of ['home', 'away']) for (const n of listedRegional(k)) first(n.w);
   const runs = college && schools ? schools.map((x) => words(collegeName(x))).filter((x) => x.length) : null;
   for (const ch of channels) {
-    const w = words(college ? collegeName(ch.name) : ch.name);
+    const w = college ? words(collegeName(ch.name)) : wordsOfChannel(ch);
     if (!w.some((x) => keys.has(x))) continue;
     if (w.length === 0 || /\b(vod|movie|series|replay|highlights)\b/i.test(ch.name) || /^\s*#|#{3,}/.test(ch.name) || slotOf(l, ch.name)) continue;   // (slots: see slotChannels)
     const cat = catName(ch.cat), ctx = contextOf(l, ch.name, cat);

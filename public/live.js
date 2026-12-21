@@ -477,7 +477,12 @@ const Live = (() => {
   // on (lib/livedirect.js), the way the phone app plays it: no conversion, no backup copy, no switching. A channel it can't play
   // (a format this window can't decode, a provider with no HLS) goes through the conversion instead, for the rest of this run.
   let direct = null;                 // the hls.js player, while simple mode plays
-  const directOff = new Set();       // channels that need the conversion
+  const directOff = new Map();       // channel id -> { until, why }: channels that need the conversion, for a while
+  // Channels under 1080 lines (id -> when seen): with the AI on, those are what it enlarges, so they go through the conversion. The AI
+  // being on used to send every channel there, 1080p ones too, which it leaves as they are: "simple mode" never once was (Dec 21).
+  const small = (() => { try { return new Map(JSON.parse(localStorage.getItem('ss.live.small')) || []); } catch { return new Map(); } })();
+  const saveSmall = () => { while (small.size > 300) small.delete(small.keys().next().value); try { localStorage.setItem('ss.live.small', JSON.stringify([...small])); } catch { /* fine */ } };
+  const isSmall = (id) => Date.now() - (small.get(id) || 0) < 12 * 3600000;   // (an event slot carries something else tomorrow)
   const directWaits = new Map();     // channel id -> { n, since }: waits for a free connection this tune (at most 3, 2 minutes)
   // Cold failover (simple mode): nothing is kept ready on the other provider, but when the stream playing really dies (the provider
   // stops sending or drops the channel, or the picture stays frozen with nothing left for 20 s) the next copy is tuned: the same
@@ -488,8 +493,9 @@ const Live = (() => {
   // tried: copy id -> when it failed (a copy is passed over for 5 minutes, then it may be the one to go back to); moves: when each
   // automatic move happened (at most 4 in 10 minutes: past that, every copy is failing and the viewer is told)
   const TRIED_MS = 5 * 60000;
-  const freshFo = () => ({ origin: null, tried: new Map(), softAt: 0, moves: [] });
-  let fo = freshFo();
+  const freshFo = () => ({ origin: null, tried: new Map(), softAt: 0, moves: [], ended: false, endedAt: 0 });
+  // An outage (the internet, or the provider): waited out rather than given up on. since: when it began; n: how often it was tried again
+  let fo = freshFo(), outage = null;
 
   // Settings > Live delay: seconds kept ready ahead of what's shown; the server starts a segmented (HLS) channel a little further back
   const cushion = () => ({ low: 4, balanced: 8, stable: 20 })[cfg.liveDelay] || 8;
@@ -585,7 +591,7 @@ const Live = (() => {
     const rec = !standby && !coming && sess && (sess.recording || []).length ? sess.recording.join(' and ') : '';
     // (the server compares the backup's sound with what's playing: a different broadcast means switching jumps a little in the game)
     const differs = !!standby && sess && sess.standby && sess.standby.same === false;
-    if (simple()) { el.hidden = false; el.textContent = `${info.provider || provLabel(info.providerIdx || 0)} · simple mode, converted`; el.classList.remove('ready'); $('#lpSwap').hidden = true; return; }
+    if (simple()) { el.hidden = false; el.textContent = `${info.provider || provLabel(info.providerIdx || 0)} · converted: ${pathWhy}`; el.classList.remove('ready'); $('#lpSwap').hidden = true; return; }
     el.textContent = `${info.provider || provLabel(info.providerIdx || 0)}${standby ? ` · backup ready on ${standby}${differs ? ' (a different broadcast)' : ''}` : coming ? ` · connecting a backup on ${coming}…` : rec ? ` · no backup: ${rec} is recording` : two ? ' · no backup' : ''}`;
     el.classList.toggle('ready', !!standby);
     $('#lpSwap').hidden = !standby;
@@ -627,7 +633,7 @@ const Live = (() => {
     delayNow = 0;
     if (direct) {
       const d = direct; direct = null;
-      clearTimeout(d.frozen); video.removeEventListener('playing', d.onPlaying); video.removeEventListener('waiting', d.onWaiting);
+      clearTimeout(d.frozen); video.removeEventListener('playing', d.onPlaying); video.removeEventListener('waiting', d.onWaiting); video.removeEventListener('ended', d.onEnded);
       try { d.hls.destroy(); } catch { /* gone */ }
       api('/live/direct/stop', { sid: d.sid }).catch(() => {});
     }
@@ -637,22 +643,35 @@ const Live = (() => {
   // what simple mode plays itself: HLS (unless set to the continuous stream), at the channel's own size and frame rate, without the
   // AI enlarging (those need the conversion)
   const simple = () => cfg.livePlayback !== 'full';
-  const canDirect = () => simple() && !directOff.has(current.id) && typeof Hls !== 'undefined' && Hls.isSupported() && cfg.liveFormat !== 'ts'
-    && liveMaxH >= 1080 && cfg.liveFps !== '30' && !vsrWanted();
-  let waitTimer = null;
+  /** Why simple mode can't play this channel itself ('' when it can): said beside the channel, and logged. */
+  function notDirect() {
+    if (!simple()) return 'full playback';
+    const off = directOff.get(current.id);
+    if (off && off.until > Date.now()) return off.why;
+    if (typeof Hls === 'undefined' || !Hls.isSupported()) return 'no HLS player here';
+    if (cfg.liveFormat === 'ts') return 'continuous .ts format';
+    if (liveMaxH < 1080) return `lowered to ${liveMaxH}p`;
+    if (cfg.liveFps === '30') return '30 fps setting';
+    if (vsrWanted() && isSmall(current.id)) return 'AI upscaling';
+    return '';
+  }
+  let waitTimer = null, pathWhy = '';
   /** Play the channel with the window's HLS player (simple mode). */
   function startDirect() {
     const mine = current, gen = generation, key = `live:${mine.id}`, t0 = performance.now();
     sid = Math.random().toString(36).slice(2, 12) + Date.now().toString(36); sess = null;
+    // A download that broke off part-way (no status at all) is asked for again like a server error is: hls.js only does that by itself
+    // while the computer says it's offline, and gave the whole channel up over one cut segment.
+    const shouldRetry = (policy, count, isTimeout, res, retry) => retry || (!!policy && count < policy.maxNumRetry && (!res || !res.code));
     const hls = new Hls({
       // how far behind live it plays: two or three of the provider's segments (Settings > Live delay), and up to a minute ready ahead
       liveSyncDurationCount: cfg.liveDelay === 'low' ? 2 : 3, maxBufferLength: cfg.liveDelay === 'stable' ? 60 : 30, maxMaxBufferLength: 120,
       backBufferLength: 30, enableWorker: true, lowLatencyMode: false, startFragPrefetch: true,
       // a refusal (4xx) isn't retried (it waits for a free connection below); a provider slow to answer is, with growing pauses
       playlistLoadPolicy: { default: { maxTimeToFirstByteMs: 10000, maxLoadTimeMs: 20000, timeoutRetry: { maxNumRetry: 4, retryDelayMs: 0, maxRetryDelayMs: 0 },
-        errorRetry: { maxNumRetry: 6, retryDelayMs: 1000, maxRetryDelayMs: 8000 } } },
+        errorRetry: { maxNumRetry: 6, retryDelayMs: 1000, maxRetryDelayMs: 8000, shouldRetry } } },
       fragLoadPolicy: { default: { maxTimeToFirstByteMs: 10000, maxLoadTimeMs: 60000, timeoutRetry: { maxNumRetry: 4, retryDelayMs: 0, maxRetryDelayMs: 0 },
-        errorRetry: { maxNumRetry: 8, retryDelayMs: 1000, maxRetryDelayMs: 8000 } } },
+        errorRetry: { maxNumRetry: 8, retryDelayMs: 1000, maxRetryDelayMs: 8000, shouldRetry } } },
     });
     direct = { hls, sid, mine, media: 0, failed: false };
     const d = direct;
@@ -676,13 +695,16 @@ const Live = (() => {
       Diag.log('live.direct.error', { key, type: x.type, details: x.details, fatal: !!x.fatal, code: x.response && x.response.code ? x.response.code : undefined });
       if (!x.fatal) return;
       const codec = /Codec|codec/.test(x.details || '') || x.details === 'manifestIncompatibleCodecsError';
+      // (two in a minute, not two ever: three hiccups over a whole game sent the channel to the conversion for good)
+      if (Date.now() - (d.mediaAt || 0) > 60000) d.media = 0;
+      d.mediaAt = Date.now();
       if (x.type === Hls.ErrorTypes.MEDIA_ERROR && !codec && d.media < 2) {
         // (the usual cure for a decoding hiccup: once as it is, then with the sound's format swapped)
         if (d.media++ === 1) hls.swapAudioCodec();
         hls.recoverMediaError();
         return;
       }
-      if (codec || x.type === Hls.ErrorTypes.MEDIA_ERROR) return toConversion(`can’t decode it here (${x.details})`);
+      if (codec || x.type === Hls.ErrorTypes.MEDIA_ERROR) return toConversion('this window can’t decode it', codec ? 6 * 3600000 : 30 * 60000, x.details);
       directFailed(x);
     });
     hls.loadSource(`/api/live/direct/ch/${mine.id}.m3u8?sid=${sid}`);
@@ -708,33 +730,58 @@ const Live = (() => {
         arm();
       }, 3000);
     };
-    d.onPlaying = () => { if (!d.played) d.playedAt = Date.now(); d.played = true; d.waitingSince = 0; clearTimeout(d.frozen); };
+    d.onPlaying = () => {
+      const first = !d.played;
+      if (first) d.playedAt = Date.now();
+      d.played = true; d.waitingSince = 0; clearTimeout(d.frozen); fo.ended = false;
+      // the AI is on and this channel has fewer than 1080 lines: that's what it's for, so on to the conversion (remembered, so next
+      // time it starts there)
+      // (not a size the card has shown it can't keep up with: the conversion would then play it as it is too)
+      const h = video.videoHeight;
+      if (first && vsrWanted() && h >= 1000) { vsrNow = 'no'; paintVsr(); }
+      if (first && vsrWanted() && vsrAvailable() && h > 0 && h < 1000 && !Object.keys(vsrSkip).some((k) => k.startsWith(`${h}p`) || k.startsWith(`${h}i`))) { small.set(mine.id, Date.now()); saveSmall(); tune(true, mine); }
+    };
+    // The provider finished the playlist: the broadcast is over, or the provider closed this feed. The last picture used to stay up for
+    // good, with nothing said. Asked for once more (some finish one by mistake and carry on), then the next copy, then it says so.
+    d.onEnded = () => {
+      if (direct !== d || generation !== gen) return;
+      const playedS = d.playedAt ? Math.round((Date.now() - d.playedAt) / 1000) : 0, again = Date.now() - fo.endedAt > 60000;
+      Diag.log('live.direct.ended', { key, playedS, again });
+      fo.ended = true;
+      if (again) { fo.endedAt = Date.now(); return tune(true, mine); }
+      status('spin', 'Reconnecting…');
+      moveToBackup(mine, 'stopped', playedS).then((ok) => { if (!ok && current === mine) { stopFeed(); status('err', ENDED, () => tune(false, mine)); } });
+    };
     d.onWaiting = () => { if (!d.waitingSince) { d.waitingSince = Date.now(); arm(); } };
     video.addEventListener('playing', d.onPlaying);
     video.addEventListener('waiting', d.onWaiting);
+    video.addEventListener('ended', d.onEnded);
   }
+  const ENDED = 'This broadcast has ended.';
   /** The other copies of what the viewer chose (best first), as channels: a game's feeds, or the network's copies in the Lineup. */
   function copiesOf(ch) {
     const list = gameList && gameList.some((c) => c.id === ch.id) ? gameList : ((lineupRows || []).find((r) => r.copies && r.copies.some((c) => c.id === ch.id)) || {}).copies || [];
     return list.filter((c) => c.id !== ch.id);
   }
   /** Move to the next copy after the one playing died. true: moving (the caller says nothing more). */
-  async function moveToBackup(mine, why, playedS = 0) {
+  async function moveToBackup(mine, why, playedS = 0, other = false) {
     if (!simple() || !mine || current !== mine || $('#livePlayer').hidden || fo.moving) return false;
     // (one rescue at a time: the frozen check and the player's own error can both see the same dead stream)
     fo.moving = true;
-    try { return await moveNow(mine, why, playedS); } finally { fo.moving = false; }
+    try { return await moveNow(mine, why, playedS, other); } finally { fo.moving = false; }
   }
-  async function moveNow(mine, why, playedS) {
+  /** @param other  only a copy on the other provider will do (this one is refusing) */
+  async function moveNow(mine, why, playedS, other) {
     const now = Date.now();
     if (!fo.origin) fo.origin = mine;
     fo.tried.set(mine.id, now);
     if (gameList) gameTried.add(mine.id);   // (and a game's own fall-through doesn't come back to it either)
     fo.moves = fo.moves.filter((t) => now - t < 10 * 60000);
     const passed = (id) => now - (fo.tried.get(id) || 0) < TRIED_MS;
-    const others = [fo.origin, ...copiesOf(fo.origin), ...copiesOf(mine)].filter((c, i, a) => c.id !== mine.id && !passed(c.id) && a.findIndex((x) => x.id === c.id) === i);
-    if (!others.length || fo.moves.length >= 4) { Diag.log('live.failover', { from: `live:${mine.id}`, why, to: null, reason: others.length ? 'moved 4 times in 10 minutes' : 'no other copy to try' }); return false; }
-    const r = await api('/live/direct/backup', { id: mine.id, origin: fo.origin.id, alts: others.map((c) => c.id) }).catch(() => null);
+    const others = [fo.origin, ...copiesOf(fo.origin), ...copiesOf(mine)].filter((c, i, a) => c.id !== mine.id && !passed(c.id) && a.findIndex((x) => x.id === c.id) === i
+      && (!other || providerIdx(c.id) !== providerIdx(mine.id)));
+    if (!others.length || fo.moves.length >= 4) { if (fo.none !== mine.id) { fo.none = mine.id; Diag.log('live.failover', { from: `live:${mine.id}`, why, to: null, reason: others.length ? 'moved 4 times in 10 minutes' : 'no other copy to try' }); } return false; }
+    const r = await api('/live/direct/backup', { id: mine.id, origin: fo.origin.id, alts: others.map((c) => c.id), other }).catch(() => null);
     if (current !== mine || $('#livePlayer').hidden || !r || r.id == null) return false;
     const next = others.find((c) => c.id === r.id);
     if (!next) return false;
@@ -748,10 +795,10 @@ const Live = (() => {
     return true;
   }
   /** Simple mode can't play this channel here: the conversion plays it instead (alone: no backup copy in simple mode). */
-  function toConversion(why) {
+  function toConversion(why, ms = 15 * 60000, detail = '') {
     if (!current) return;
-    directOff.add(current.id);
-    Diag.log('live.direct.fallback', { key: `live:${current.id}`, why: String(why).slice(0, 120) });
+    directOff.set(current.id, { until: Date.now() + ms, why });
+    Diag.log('live.direct.fallback', { key: `live:${current.id}`, why: String(why).slice(0, 120), detail: String(detail).slice(0, 80) || undefined, min: Math.round(ms / 60000) });
     tune(true, current);
   }
   /** The provider wouldn't give the stream (or stopped): why, from the server; a full account waits for a free connection, as the
@@ -763,7 +810,7 @@ const Live = (() => {
     // no HLS for this channel (a 404 for its playlist, or something else sent instead): its continuous stream, through the conversion
     if (code === 415 || code === 404) {
       if (direct && direct.played) { const d = direct; stopFeed(); if (await moveToBackup(mine, 'stopped', Math.round((Date.now() - d.playedAt) / 1000))) return; return giveUp('The provider dropped this channel.'); }
-      return toConversion(code === 404 ? 'no HLS playlist (404)' : 'not an HLS playlist');
+      return toConversion('no HLS from the provider', 15 * 60000, String(code));
     }
     const played = !!(direct && direct.played), playedS = played ? Math.round((Date.now() - direct.playedAt) / 1000) : 0;
     stopFeed(); const myGen = generation;
@@ -774,15 +821,21 @@ const Live = (() => {
       // (a provider that refuses with connections to spare, or never frees one: three waits, then it says so)
       const w = directWaits.get(mine.id) || { n: 0, since: Date.now() };
       directWaits.set(mine.id, w);
-      if (w.n++ < 3 && Date.now() - w.since < 120000) return waitForConnection(mine, r, Date.now());
+      // Another device took the connection while this played, or it was refused again after a wait: the other provider's copy has a
+      // connection of its own. (The first refusal is mostly this app's own last channel, which clears in seconds.)
+      if ((played || w.n) && await moveToBackup(mine, 'refused', playedS, true)) return;
+      if (current !== mine) return;
+      if (w.n++ < 3 && Date.now() - w.since < 120000) return waitForConnection(mine, r, Date.now(), copiesOf(fo.origin || mine).some((c) => providerIdx(c.id) !== providerIdx(mine.id)));
     }
     // it had been playing: the provider dropped it after its own retries, so straight to the next copy (retrying this one first
     // took 10-20 s more with the same answer); one that never started is tried again first (giveUp), then the next copy
     if (played && r && r.kind !== 'refused' && await moveToBackup(mine, r.kind === 'placeholder' ? 'failed' : 'stopped', playedS)) return;
     giveUp((r && r.reason) || 'The provider stopped sending this channel.');
   }
-  function waitForConnection(mine, r, since) {
+  /** @param elsewhere  the other provider has a copy: after 8 s it plays that instead of waiting on */
+  function waitForConnection(mine, r, since, elsewhere = false) {
     const waited = Math.round((Date.now() - since) / 1000);
+    if (elsewhere && waited >= 8) { moveToBackup(mine, 'refused', 0, true).then((ok) => { if (!ok && current === mine && !$('#livePlayer').hidden) waitForConnection(mine, r, since); }); return; }
     if (Date.now() - since > 90000) { Diag.log('live.direct.wait', { key: `live:${mine.id}`, freed: false, waitedS: waited }); return giveUp(r.reason); }
     status('spin', `Waiting for a free connection… Your provider counts ${r.max ? `${r.active} of ${r.max}` : 'all'} in use: another device, StreamSnap on your phone, or the last stream, which the provider keeps counting for up to a minute.${waited ? ` (${waited} s)` : ''}`);
     const myGen = generation;
@@ -791,9 +844,32 @@ const Live = (() => {
       const n = await api(`/live/direct/why?id=${mine.id}`).catch(() => null);
       if (generation !== myGen || current !== mine) return;
       if (n && n.max > 0 && n.active != null && n.active < n.max) { Diag.log('live.direct.wait', { key: `live:${mine.id}`, freed: true, waitedS: Math.round((Date.now() - since) / 1000) }); return tune(true, mine); }
-      waitForConnection(mine, n && n.kind === 'refused' ? n : r, since);
+      waitForConnection(mine, n && n.kind === 'refused' ? n : r, since, elsewhere);
     }, 3000);
     watchdog(120000);
+  }
+  /** Neither the provider nor any copy could be reached: the internet, or the provider, is down. It used to end on an error after 45 s
+   *  and stay there, though the line was back seconds later. Now it asks every few seconds whether the provider answers (a call that
+   *  takes no connection) and starts the channel the viewer chose again when it does, for up to 15 minutes. */
+  function waitForNetwork(msg, retry) {
+    const to = fo.origin || current, mine = current;
+    if (!outage) { outage = { since: Date.now(), n: 0 }; Diag.log('live.outage', { key: `live:${to.id}` }); }
+    const secs = Math.round((Date.now() - outage.since) / 1000);
+    if (secs > 15 * 60) { Diag.log('live.outage.end', { key: `live:${to.id}`, secs, back: false }); outage = null; return status('err', msg, retry); }
+    clearTimeout(startTimer);
+    status('spin', `Can’t reach your provider. ${disp(to)} starts again by itself as soon as it answers.${secs >= 5 ? ` (${secs >= 60 ? `${Math.floor(secs / 60)} min ${secs % 60} s` : `${secs} s`})` : ''}`);
+    const gen = generation;
+    waitTimer = setTimeout(async () => {
+      const on = () => generation === gen && current === mine && !$('#livePlayer').hidden;
+      if (!on()) return;
+      const r = await api(`/live/direct/reachable?id=${to.id}`).catch(() => null);
+      if (!on()) return;
+      if (!r || !r.reachable) return waitForNetwork(msg, retry);
+      outage.n++;   // (it answers, but the stream may still not come: each try after that waits longer)
+      Diag.log('live.outage.back', { key: `live:${to.id}`, secs, attempt: outage.n });
+      autoTunes.length = 0; autoRetries = 0; retryFor = null; gameTried = new Set();
+      tune(false, to);
+    }, Math.min(30000, 3000 * (outage.n + 1)));
   }
   /** Start the current channel: through the buffered feed, or (if this browser can't) by handing the video element the URL. */
   function startFeed() {
@@ -801,7 +877,10 @@ const Live = (() => {
     vsrNow = ''; vsrSource = '';
     if (!vsrInfo || !vsrInfo.checked) refreshVsrInfo();
     paintVsr();
-    if (canDirect()) return startDirect();
+    const why = notDirect();
+    Diag.log('live.path', { key: `live:${current.id}`, path: why ? 'converted' : 'direct', why: why || undefined, ai: vsrWanted() ? vsrMode() : 'off', fps: cfg.liveFps, fpsCut: !!cfg.liveFpsCut });
+    if (!why) return startDirect();
+    pathWhy = why;
     if (mseOff || !window.MediaSource || typeof LiveFeed === 'undefined') { video.src = streamUrl(); return; }
     const mine = current;
     srcInfo = { fps: 0, capped: false };
@@ -819,6 +898,7 @@ const Live = (() => {
         // "off": the server stopped it for the rest of this tune, the graphics card having fallen far behind (the picture comes first)
         if (i.vsr === 'off' && vsrNow !== 'off') toast('RTX Video Super Resolution paused for this channel: the graphics card fell behind. Tune in again to retry it.');
         vsrNow = i.vsr || ''; vsrSource = i.source || ''; paintVsr();
+        if (vsrNow === 'no' && small.delete(mine.id)) saveSmall();   // (1080 lines after all: played directly next time)
         if (i.switched) {
           const why = { silent: 'stopped sending', ended: 'dropped the channel', failed: 'dropped the channel', stalls: 'kept stalling', better: 'has a better picture', placeholder: 'was only showing a placeholder', slow: 'was falling behind', rescue: 'stopped on both providers' }[i.switched];
           toast(i.switched === 'manual' ? `Now on ${i.provider}` : i.switched === 'recording' ? `Moved to ${i.provider}: the other provider’s connection is needed for a recording` : i.switched === 'better' ? `Moved to ${i.provider}: it has a better picture` : `Switched to ${i.provider}: the other stream ${why || 'stopped'}`);
@@ -893,6 +973,7 @@ const Live = (() => {
     if (next && next.copies) next = expand(next);
     else if (!ch && gameList && !gameList.some((c) => c.id === (next && next.id))) gameList = null;   // stepped to another channel
     if (!keep) { liveMaxH = 1080; mseOff = false; localStrikes = 0; fo = freshFo(); }
+    if (!keep && !ch) outage = null;   // (another channel picked)
     if (!retryFor || !next || retryFor !== next.id) { autoRetries = 0; retryFor = next && next.id; }
     current = next;
     if (!current) return;
@@ -1123,12 +1204,15 @@ const Live = (() => {
           Diag.log('live.fallthrough', { from: `live:${current.id}`, to: `live:${next.id}` });
           const j = playlist.findIndex((c) => c.id === next.id);
           if (j >= 0) idx = j;   // a lineup copy isn't in the list itself: ↑/↓ carry on from its row
+          const was = fo; was.origin = was.origin || current; was.tried.set(current.id, Date.now());
           tune(false, next);
+          fo = was;   // (still the same wish of the viewer's: what was chosen, and which copies failed)
         };
         if (autoTune('fallthrough', go)) return;
       }
     }
-    const shown = () => status('err', msg, () => { autoTunes.length = 0; autoRetries = 0; retryFor = null; tune(false, current); });
+    const again = () => { autoTunes.length = 0; autoRetries = 0; retryFor = null; outage = null; tune(false, current); };
+    const shown = () => (/reach your provider/i.test(msg) ? waitForNetwork(msg, again) : status('err', fo.ended && /placeholder|isn.t on yet/i.test(msg) ? ENDED : msg, again));
     // simple mode: the next copy before the error (a channel picked from the list has its Lineup copies too)
     if (simple() && !gameList) { const mine = current; status('spin', 'Trying another copy of this channel…'); moveToBackup(mine, /refus/i.test(msg) ? 'refused' : 'failed').then((ok) => { if (!ok && current === mine) shown(); }); return; }
     shown();
@@ -1156,9 +1240,15 @@ const Live = (() => {
     } else if (sess && sess.standby && sess.standby.state === 'ready' && Date.now() - switchedAt > 30000) {
       // real stalls, again and again, with the other provider's copy ready: move to it (seamless) before restarting anything
       Diag.log('live.ladder', { step: 'backup', strike: n }); switchSource('stalls'); return;
+    } else if (direct && n === 1) {
+      // (its player already plays a segment further back after each stall: a restart would only throw away what's loaded, and on a
+      // one-connection plan risk being refused)
+      Diag.log('live.ladder', { step: 'none (simple mode)', strike: n }); return;
     } else if (n === 1) { Diag.log('live.ladder', { step: 'restart', strike: n }); toast('Picture kept stalling, so the channel was restarted.'); tune(true, current); return; }
     warn.replaceChildren(h('span', {}, `This channel keeps ${reason === 'dropped' ? 'dropping frames' : 'stalling'}; your computer may be struggling with it.`),
-      h('button', { class: 'btn sm', onclick: () => { warn.hidden = true; refresh(); } }, 'Refresh'),
+      // (simple mode plays 60 fps channels at 60: the conversion can halve that for a computer that can't show them)
+      reason === 'dropped' && direct ? h('button', { class: 'btn sm', onclick: () => { warn.hidden = true; cfg.liveFps = '30'; api('/config', { liveFps: '30' }).catch(() => {}); toast('Channels now play at 30 fps (Settings > Live TV > Frame rate)'); tune(true, current); } }, 'Play at 30 fps')
+        : h('button', { class: 'btn sm', onclick: () => { warn.hidden = true; refresh(); } }, 'Refresh'),
       playlist.length > 1 && h('button', { class: 'btn ghost sm', onclick: () => { warn.hidden = true; zap(1, 'stalling warning'); } }, 'Next channel'),
       h('button', { class: 'btn ghost sm', onclick: () => (warn.hidden = true) }, 'Dismiss'));
     warn.hidden = false;
@@ -1179,6 +1269,15 @@ const Live = (() => {
     if (!n) { n = h('div', { class: 'lp-note' }); el.firstElementChild.append(n); }
     n.textContent = text;
   }
+  // The computer slept: what's loaded is long past and the connection is gone, so start the channel afresh. (A hidden, silent window's
+  // timers can run a minute late by themselves: only a longer gap is sleep.)
+  let beat = Date.now();
+  setInterval(() => {
+    const gap = Date.now() - beat; beat = Date.now();
+    if (gap < 100000 || !current || $('#livePlayer').hidden || video.paused) return;
+    Diag.log('live.woke', { key: `live:${current.id}`, asleepS: Math.round(gap / 1000) });
+    status('spin', 'Reconnecting…'); setTimeout(() => { if (current && !$('#livePlayer').hidden) tune(true, current); }, 1500);
+  }, 5000);
   let localStrikes = 0;
   const watchBuffering = () => BufferInfo.start(() => current && `live:${current.id}`, (r) => {
     if (r.verdict === 'provider') bufferNote(r.text);
@@ -1187,6 +1286,7 @@ const Live = (() => {
       // channel plays as it is from now on (before any lowering of the quality), other channels keep it
       localStrikes = 0;
       vsrSkip[vsrSource] = Date.now(); saveVsrSkip();
+      if (small.delete(current.id)) saveSmall();
       Diag.log('vsr.tooSlow', { key: current && `live:${current.id}`, was: vsrNow, source: vsrSource, mode: vsrMode() });
       toast(`Stopped RTX Video Super Resolution for ${vsrSource} channels: your graphics card couldn’t keep up. Other channels still use it.`);
       tune(true, current);
@@ -1196,7 +1296,7 @@ const Live = (() => {
       tune(true, current);
     } else if (r.verdict === 'local') bufferNote(r.text);
   });
-  const playingAgain = () => { if (current) directWaits.delete(current.id); autoRetries = 0; clearTimeout(startTimer); BufferInfo.stop(); localStrikes = 0; resume.stop(); status(null); };
+  const playingAgain = () => { if (current) directWaits.delete(current.id); if (outage) { Diag.log('live.outage.end', { secs: Math.round((Date.now() - outage.since) / 1000), back: true }); outage = null; } autoRetries = 0; clearTimeout(startTimer); BufferInfo.stop(); localStrikes = 0; resume.stop(); status(null); };
   const resume = ResumeWatch(video, playingAgain);   // (when 'playing' never comes: watch.js)
   video.addEventListener('playing', playingAgain);
   video.addEventListener('waiting', () => { status('spin', 'Buffering…'); watchdog(25000); watchBuffering(); resume.start(); });
@@ -1296,7 +1396,8 @@ const Live = (() => {
   /** Watch a channel from elsewhere (the NBA game card). `alternates`: the game's other channels, best first: ↑/↓ step through
    *  them, and if this one won't play the next is tried by itself. */
   async function ensureData() {
-    if (data) return true;
+    // (the settings are read again each time: one changed in Settings didn't count for a game opened from a sports page)
+    if (data) { cfg = await api('/config').catch(() => cfg); return true; }
     try { [data, cfg] = await Promise.all([api('/live/browse'), api('/config')]); fav = new Set(data.favorites); prepare(); return true; }
     catch (e) { toast(e.message); return false; }
   }

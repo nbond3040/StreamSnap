@@ -346,6 +346,8 @@ http.createServer((req, res) => {
       // MOCK_HLS_T0 (ms): every channel's live window runs from that moment (two mock providers given the same one stay in step)
       flaky.hlsStart = flaky.hlsStart || {}; flaky.hlsStart[m[1]] = flaky.hlsStart[m[1]] || Number(process.env.MOCK_HLS_T0) || Date.now();
       const SEG = Number(process.env.MOCK_HLS_SEG || 2);   // the length the segments were cut to (real providers: often ~10 s)
+      // MOCK_REFUSE_AT (s): from then on every request is refused (460: another device took the account's connection)
+      if (Number(process.env.MOCK_REFUSE_AT) && Date.now() - flaky.hlsStart[m[1]] > Number(process.env.MOCK_REFUSE_AT) * 1000) { flaky.refusedAt = Date.now(); res.writeHead(460); return res.end('max connections'); }
       // MOCK_HLS_DIE (s): from then on the playlist stops getting new segments (a provider that stopped sending the channel)
       const die = Number(process.env.MOCK_HLS_DIE) ? flaky.hlsStart[m[1]] + Number(process.env.MOCK_HLS_DIE) * 1000 : Infinity;
       // MOCK_HLS_SLOW=<s>:<speed>: from then on new segments appear at that fraction of real time (a provider falling behind)
@@ -366,6 +368,8 @@ http.createServer((req, res) => {
       if (m[1] === '112') { res.writeHead(500); return res.end(); }   // a channel whose HLS segments never work (its .ts does)
       flaky.seg = (flaky.seg || 0) + 1;
       if (process.env.MOCK_HLS_FLAKY && flaky.seg % 4 === 0) { res.writeHead(503); return res.end(); }   // every 4th request fails once
+      // MOCK_HLS_CUT=<n>: every n-th segment breaks off half-way (a provider dropping the line)
+      if (Number(process.env.MOCK_HLS_CUT) && flaky.seg % Number(process.env.MOCK_HLS_CUT) === 0) { const b = fs.readFileSync(path.join(hdir, f)); res.writeHead(200, { 'content-type': 'video/mp2t', 'content-length': b.length }); res.write(b.subarray(0, b.length >> 1)); return setTimeout(() => res.destroy(), 50); }
       res.writeHead(200, { 'content-type': 'video/mp2t' }); return fs.createReadStream(path.join(hdir, f)).pipe(res);
     }
   }

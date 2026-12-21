@@ -13,6 +13,7 @@ const diag = require('./diag');
 
 const PAD_BEFORE = 30 * 1000, PAD_AFTER = 2 * 60 * 1000;   // programme recordings start a little early and end a little late
 const MAX_CONCURRENT_DOWNLOADS = 2;
+const SILENT_MS = Number(process.env.STREAMSNAP_REC_SILENT_MS) || 20000;   // (the variable: testing)
 
 const active = new Map();   // job id -> { abort(), kind }
 const rates = new Map();    // job id -> [[t, bytes], ...]
@@ -175,29 +176,45 @@ async function recordOne(rec, liveUrl) {
   patch('recordings', rec.id, { status: 'recording', file, error: '' });
   rec.file = file;
   const out = fs.createWriteStream(file, { flags: 'a' });
-  let bytes = 0, lastErr = '';
+  let bytes = 0, lastErr = '', diskErr = '';
+  // (a full or unplugged disk: without a listener this error ended the whole server, and whatever was being watched with it)
+  out.on('error', (e) => { diskErr = e.code === 'ENOSPC' ? 'The disk is full.' : `Couldn't write the recording (${e.code || e.message}).`; ac.abort(); });
   const stopAt = setTimeout(() => ac.abort(), Math.max(1000, rec.end - Date.now()));
   const done = diag.begin('recording', { channel: rec.channelId });
-  let connects = 0;
+  let connects = 0, pause = 2000;
   try {
     while (!ac.signal.aborted && Date.now() < rec.end) {
       if (freeBytes(path.dirname(file)) < 300 * 1e6) { lastErr = 'The disk is nearly full.'; break; }
       try {
         if (connects++) diag.log('recording.reconnect', { channel: rec.channelId, attempt: connects - 1, error: lastErr.slice(0, 120) });
-        const r = await fetch(liveUrl, { signal: ac.signal, headers: { 'user-agent': require('./xtream').PROVIDER_UA } });
-        if (!r.ok || !r.body) throw new Error(`The provider answered ${r.status}`);
-        for await (const chunk of Readable.fromWeb(r.body)) { bytes += chunk.length; if (!out.write(chunk)) await new Promise((ok) => out.once('drain', ok)); }
+        // Nothing for 20 s: the provider went quiet without closing the line (the recording then waited to the end of the programme
+        // for data that never came). Dropped, and connected again.
+        const conn = new AbortController();
+        const quiet = () => { clearTimeout(idle); idle = setTimeout(() => conn.abort(new Error('The provider went quiet')), SILENT_MS); };
+        let idle; quiet();
+        try {
+          const r = await fetch(liveUrl, { signal: AbortSignal.any([ac.signal, conn.signal]), headers: { 'user-agent': require('./xtream').PROVIDER_UA } });
+          if (!r.ok || !r.body) throw new Error(`The provider answered ${r.status}`);
+          for await (const chunk of Readable.fromWeb(r.body)) {
+            if (ac.signal.aborted) break;   // (stopped, or the disk failed: what was already on its way isn't waited on)
+            quiet(); pause = 2000; bytes += chunk.length;
+            if (!out.write(chunk)) await new Promise((ok) => { out.once('drain', ok); ac.signal.addEventListener('abort', ok, { once: true }); });
+          }
+        } catch (e) { throw conn.signal.aborted ? conn.signal.reason : e; }
+        finally { clearTimeout(idle); conn.abort(); }
       } catch (e) { if (!ac.signal.aborted) lastErr = e.message; }
-      if (!ac.signal.aborted && Date.now() < rec.end) await sleep(2000);                // the provider dropped us: reconnect and keep appending
+      // the provider dropped us: reconnect and keep appending (refused again and again, every connection in use: up to 15 s apart)
+      if (!ac.signal.aborted && Date.now() < rec.end) { await sleep(pause); pause = Math.min(15000, pause * 1.5); }
     }
   } finally {
     clearTimeout(stopAt); done({ mb: Math.round(bytes / 1e6) });
-    await new Promise((ok) => out.end(ok));
+    if (!diskErr) await new Promise((ok) => { out.once('error', ok); out.end(ok); });
     active.delete(rec.id);
+    if (diskErr) { lastErr = diskErr; diag.log('recording.disk', { channel: rec.channelId, error: diskErr }); }
     const size = (() => { try { return fs.statSync(file).size; } catch { return 0; } })();
     const cur = (load().recordings.find((x) => x.id === rec.id) || {}).status;
     if (cur === 'cancelled') { try { fs.unlinkSync(file); } catch { /* gone */ } }
-    else if (size > 1e5) patch('recordings', rec.id, { status: 'done', bytes: size, error: '', end: Math.min(rec.end, Date.now()) });
+    else if (size > 1e5) patch('recordings', rec.id, { status: 'done', bytes: size, error: diskErr, end: Math.min(rec.end, Date.now()) });
     else patch('recordings', rec.id, { status: 'error', bytes: size, error: lastErr || 'Nothing was received from the channel.' });
   }
 }

@@ -24,11 +24,18 @@ const IDLE_MS = 25000, MAX_URLS = 3000, SEG_IDLE_MS = 15000, PLAYLIST_MS = 10000
 const REFUSED = new Set([401, 403, 429, 456, 458, 459, 460, 461, 462, 503, 509]);
 const PLACEHOLDER = 'This event isn’t on yet: the provider is showing a placeholder.';
 const sessions = new Map();   // sid -> session
+// Tunes that are over (stopped by the window, or replaced by the next one): a request of theirs still on its way must not start them
+// again, holding the provider's connection for another 25 s beside the channel now playing.
+const over = new Set();
 const lastAnswer = new Map(); // channel id -> { status, placeholder, error, at }: what the provider last said about its playlist
 
 function end(s, why) {
   if (!sessions.has(s.sid)) return;
   sessions.delete(s.sid);
+  if (why !== 'idle') { over.add(s.sid); if (over.size > 200) over.delete(over.values().next().value); }
+  // Its downloads stop now, not when the window's cancelled requests are noticed: on a plan with one connection the next channel's
+  // first request was refused (460) while the last one's segment was still coming in.
+  s.ac.abort();
   clearInterval(s.rateTimer);
   s.release();
   health.untrack(s.entry);
@@ -41,7 +48,9 @@ function session(sid, cfg, id) {
   if (!s) {
     for (const o of [...sessions.values()]) end(o, 'another tune');
     const p = providers.providerOf(id);
-    s = { sid, cfg, id, p, urls: new Map(), byUrl: new Map(), n: 0, media: '', playlists: 0, failStreak: 0, okAt: Date.now(), last: Date.now(), started: Date.now(), bytes: 0, segs: 0, segFails: 0, playlistFails: 0,
+    // (a quality check running, the background sweep's or a game card's, lets go of the provider at once)
+    require('./chanquality').cancelChecks(); require('./qualitysweep').yieldNow().catch(() => {});
+    s = { ac: new AbortController(), sid, cfg, id, p, urls: new Map(), byUrl: new Map(), n: 0, media: '', playlists: 0, failStreak: 0, okAt: Date.now(), last: Date.now(), started: Date.now(), bytes: 0, segs: 0, segFails: 0, playlistFails: 0,
       slowSegs: 0, window: { segs: 0, bytes: 0, ms: 0 }, release: providers.hold(p),
       entry: health.track(`live:${id}`, { kind: 'live', mode: 'direct', label: providers.nameOf(id) }) };
     sessions.set(sid, s);
@@ -89,10 +98,11 @@ function rewrite(text, base, s) {
 }
 
 const isMaster = (text) => /#EXT-X-STREAM-INF/.test(text);
-const timeout = (ms, res) => { const ac = new AbortController(); const t = setTimeout(() => ac.abort(), ms); res.on('close', () => ac.abort()); return { signal: ac.signal, done: () => clearTimeout(t) }; };
+/** Gives up after `ms`, when the window stops asking, or when the tune ends. */
+const timeout = (ms, res, s) => { const ac = new AbortController(); const t = setTimeout(() => ac.abort(), ms); res.on('close', () => ac.abort()); return { signal: AbortSignal.any([ac.signal, s.ac.signal]), done: () => clearTimeout(t) }; };
 
-async function fetchPlaylist(url, res) {
-  const { signal, done } = timeout(PLAYLIST_MS, res);
+async function fetchPlaylist(url, res, s) {
+  const { signal, done } = timeout(PLAYLIST_MS, res, s);
   try {
     const r = await fetch(url, { headers: { 'user-agent': PROVIDER_UA }, redirect: 'follow', signal });
     const text = r.ok ? await r.text() : '';
@@ -113,16 +123,18 @@ function refuse(res, status, error, extra = {}) {
 
 /** GET /api/live/direct/ch/<id>.m3u8?sid=  the channel's playlist (its master playlist, or its media playlist, refreshed). */
 async function channel(res, cfg, id, sid) {
+  if (over.has(sid)) return refuse(res, 410, 'This stream has ended.');
   const s = session(sid, cfg, id);
   const original = providers.liveUrl(cfg, id, 'm3u8');
   let got;
   try {
     // (refreshed from where the provider sent it last time: asking the channel's own address again on every refresh, every few
     // seconds, would go through the redirect and a new token each time)
-    got = await fetchPlaylist(s.media || original, res);
-    if (!got.ok && s.media) { s.media = ''; got = await fetchPlaylist(original, res); }
+    got = await fetchPlaylist(s.media || original, res, s);
+    if (!got.ok && s.media) { s.media = ''; got = await fetchPlaylist(original, res, s); }
   } catch (e) {
     if (res.destroyed) return;
+    if (s.ac.signal.aborted) return refuse(res, 410, 'This stream has ended.');
     s.playlistFails++; s.failStreak++;
     lastAnswer.set(id, { error: 'network', at: Date.now() });
     diag.log('live.direct.playlist', { key: `live:${id}`, ok: false, error: String(e.name === 'AbortError' ? 'timed out' : e.message).slice(0, 80) });
@@ -164,7 +176,7 @@ async function piece(res, sid, n) {
   if (!item) return refuse(res, 404, 'Not found');
   if (item.kind === 'playlist') {
     let got;
-    try { got = await fetchPlaylist(item.url, res); } catch { if (!res.destroyed) { s.playlistFails++; s.failStreak++; refuse(res, 504, 'The provider didn’t answer.'); } return; }
+    try { got = await fetchPlaylist(item.url, res, s); } catch { if (s.ac.signal.aborted) refuse(res, 410, 'This stream has ended.'); else if (!res.destroyed) { s.playlistFails++; s.failStreak++; refuse(res, 504, 'The provider didn’t answer.'); } return; }
     if (!got.ok) { s.playlistFails++; s.failStreak++; diag.log('live.direct.playlist', { key: `live:${s.id}`, ok: false, status: got.status, variant: true }); return refuse(res, got.status, `The provider answered ${got.status}.`); }
     s.failStreak = 0; s.okAt = Date.now();
     return sendPlaylist(res, rewrite(got.text, got.final, s));
@@ -173,11 +185,13 @@ async function piece(res, sid, n) {
   const ac = new AbortController();
   let idle = setTimeout(() => ac.abort(), SEG_IDLE_MS);
   res.on('close', () => ac.abort());
+  s.ac.signal.addEventListener('abort', () => ac.abort(), { once: true, signal: ac.signal });
   const t0 = Date.now();
   let up;
   try { up = await fetch(item.url, { headers: { 'user-agent': PROVIDER_UA }, redirect: 'follow', signal: ac.signal }); }
   catch (e) {
     clearTimeout(idle);
+    if (s.ac.signal.aborted) return refuse(res, 410, 'This stream has ended.');
     if (res.destroyed) return;
     s.segFails++; s.failStreak++;
     diag.log('live.direct.segment', { key: `live:${s.id}`, ok: false, error: String(e.name === 'AbortError' ? 'timed out' : e.message).slice(0, 80) });
@@ -193,7 +207,7 @@ async function piece(res, sid, n) {
   const head = { 'content-type': up.headers.get('content-type') || 'video/mp2t', 'cache-control': 'no-store' };
   if (up.headers.get('content-length')) head['content-length'] = up.headers.get('content-length');
   res.writeHead(200, head);
-  let bytes = 0;
+  let bytes = 0, cut = false;
   const reader = up.body.getReader();
   try {
     for (;;) {
@@ -205,9 +219,13 @@ async function piece(res, sid, n) {
       if (res.destroyed) { reader.cancel().catch(() => {}); break; }
     }
   } catch (e) {
-    if (!res.destroyed) { s.segFails++; s.failStreak++; diag.log('live.direct.segment', { key: `live:${s.id}`, ok: false, error: String(e.name === 'AbortError' ? 'stalled' : e.message).slice(0, 80), bytes }); }
+    // The provider dropped it part-way. The window has to see that as a failed download, and ask again: ended normally, a shorter
+    // segment passed for a whole one (a jump in the picture), and one of a known length left the player waiting for the rest.
+    if (!res.destroyed && !s.ac.signal.aborted) { cut = true; s.segFails++; s.failStreak++; diag.log('live.direct.segment', { key: `live:${s.id}`, ok: false, error: String(e.name === 'AbortError' ? 'stalled' : e.message).slice(0, 80), bytes }); }
   } finally { clearTimeout(idle); }
+  if (cut || s.ac.signal.aborted) { res.destroy(); if (cut) return; }
   res.end();
+  ac.abort();   // (done with it: nothing left listening to the tune)
   const ms = Date.now() - t0;
   if (bytes) { s.failStreak = 0; s.okAt = Date.now(); }
   s.segs++; s.bytes += bytes; s.window.segs++; s.window.bytes += bytes; s.window.ms += ms;
@@ -223,12 +241,14 @@ async function why(cfg, id) {
   const mine = [...sessions.values()].filter((s) => s.p === p).length;
   const full = max > 0 && active != null && active - mine >= max;
   if (a.placeholder) return { kind: 'placeholder', reason: PLACEHOLDER, active, max };
-  if ((a.status && REFUSED.has(a.status)) || full) {
+  // (every connection in use explains a dropped line too, but not a channel that answers with an error of its own: that one is
+  // broken, and the count may just be this tune's own last connection, which providers go on counting for up to a minute)
+  if ((a.status && REFUSED.has(a.status)) || (full && a.error === 'network')) {
     return { kind: 'refused', full, active, max, status: a.status || null,
       reason: `Your provider is refusing the stream${max ? ` (${active} of ${max} connection${max === 1 ? '' : 's'} in use)` : ''}. Another device, or StreamSnap on your phone, may be using it.` };
   }
   if (a.status === 404 || a.status === 410) return { kind: 'missing', reason: 'The provider doesn’t have this channel any more.', status: a.status };
-  if (a.error === 'network') return { kind: 'network', reason: 'Couldn’t reach your provider. Check the connection.' };
+  if (a.error === 'network') return { kind: 'network', reason: 'Couldn’t reach your provider. Check the connection.', reachable: active != null };
   return { kind: 'stopped', reason: 'The provider stopped sending this channel.', status: a.status || null };
 }
 
@@ -237,9 +257,10 @@ async function why(cfg, id) {
  * (a game's other feeds, the network's other copies in the Lineup, best first). The other provider comes first (when one provider
  * is down, its other copies usually are too). Left out: copies known to carry a different broadcast (found by sound in full mode,
  * kept for 3 hours), a "coming up" card, and copies whose provider refused or failed them in the last 3 minutes.
+ * `other`: only a copy on the other provider will do (this one is refusing: its other copies would be refused the same).
  * -> { id } or { id: null, why }
  */
-function backup(cfg, { id, origin = id, alts = [] }) {
+function backup(cfg, { id, origin = id, alts = [], other = false }) {
   const livesession = require('./livesession');
   const chanquality = require('./chanquality');
   const now = Date.now(), from = providers.providerOf(id);
@@ -251,7 +272,7 @@ function backup(cfg, { id, origin = id, alts = [] }) {
     const a = lastAnswer.get(x);
     return !(a && now - a.at < 180000 && (a.placeholder || a.error || (a.status && a.status !== 200)));
   });
-  const pick = ok.find((x) => providers.providerOf(x) !== from) ?? ok[0];
+  const pick = ok.find((x) => providers.providerOf(x) !== from) ?? (other ? undefined : ok[0]);
   diag.log('live.direct.backup', { from: `live:${id}`, to: pick != null ? `live:${pick}` : null, offered: alts.length, usable: ok.length, otherProvider: pick != null && providers.providerOf(pick) !== from });
   return pick != null ? { id: pick } : { id: null, why: alts.length ? 'none of the other copies is usable right now' : 'no other copy of this channel' };
 }
@@ -260,7 +281,14 @@ function backup(cfg, { id, origin = id, alts = [] }) {
  *  these quietly; 2 or more while the picture has stopped: the provider is unreachable, not just late). */
 function state(sid) { const s = sessions.get(sid); return s ? { failStreak: s.failStreak, sinceOkMs: Date.now() - s.okAt } : { failStreak: 0, sinceOkMs: 0, gone: true }; }
 
+/** Providers a channel is being watched from in simple mode (a recording that starts keeps off them: server.js recordingPicker). */
+const activeProviders = () => new Set([...sessions.values()].map((s) => s.p));
+
+/** Can the provider be asked anything at all right now? (Its account call: it takes no connection. The window asks while the internet
+ *  or the provider is down, and starts the channel again the moment it answers.) */
+async function reachable(cfg, id) { return { reachable: (await providers.activeConnections(cfg, providers.providerOf(id), 0)) != null }; }
+
 function stop(sid) { const s = sessions.get(sid); if (s) end(s, 'closed'); }
 function closeAll(why = 'full player') { for (const s of [...sessions.values()]) end(s, why); }
 
-module.exports = { channel, piece, why, backup, state, stop, closeAll, rewrite, _sessions: sessions, _lastAnswer: lastAnswer, PLACEHOLDER };
+module.exports = { channel, piece, why, backup, state, reachable, activeProviders, stop, closeAll, rewrite, _sessions: sessions, _lastAnswer: lastAnswer, PLACEHOLDER };

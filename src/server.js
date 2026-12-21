@@ -69,12 +69,13 @@ function recordingPicker(cfg) {
   return async (rec) => {
     const cands = [rec.channelId, ...(rec.alts || [])].map(Number).filter((id, i, a) => a.indexOf(id) === i && providers.forId(cfg, id));
     if (!cands.length) return null;
-    const live = livesession.activeProviders();
+    const live = new Set([...livesession.activeProviders(), ...livedirect.activeProviders()]);   // (either player)
     const recs = [...offline.active.values()].filter((a) => a.kind === 'rec' && a.channelId != null).map((a) => providers.providerOf(a.channelId));
     const room = async (p) => (await providers.maxConnections(cfg, p)) - recs.filter((x) => x === p).length - (live.has(p) ? 1 : 0);
     const use = (id, why) => { const p = providers.providerOf(id); livesession.reserve(p); return { url: providers.liveUrl(cfg, id), channelId: id, why }; };
     for (const id of cands) if ((await room(providers.providerOf(id))) >= 1) return use(id, live.size ? 'free provider' : '');
-    for (const id of cands) if (await livesession.moveOff(providers.providerOf(id))) return use(id, 'moved the stream being watched');
+    // (simple mode keeps no copy ready to move to: a stream cut off by the recording finds its own next copy, see live.js)
+    if (!livedirect._sessions.size) for (const id of cands) if (await livesession.moveOff(providers.providerOf(id))) return use(id, 'moved the stream being watched');
     diag.log('recording.conflict', { channel: rec.channelId, copies: cands.length });
     return use(cands[0], 'conflict');
   };
@@ -751,7 +752,10 @@ async function diagEnvironment() {
     os: `${os.type()} ${os.release()} ${os.arch()}`, cpus: os.cpus().length, cpuModel: (os.cpus()[0] || {}).model, ramGB: Math.round(os.totalmem() / 1e9), ffmpeg: ffmpegVersion,
     display: { session: process.env.XDG_SESSION_TYPE || null, desktop: process.env.XDG_CURRENT_DESKTOP || null },
     players: player.available(), throughputKbps: Math.round(health.throughput()) || null, gpu: await gpuReport(), encoder: (await gpuenc.detect(), gpuenc.report()), vsr: vsr.report(),
-    settings: { player: cfg.player, preferredResolution: cfg.preferredResolution, resolutions: cfg.resolutions, verifyAudio: cfg.verifyAudio, allowUncached: cfg.allowUncached, hdrPolicy: cfg.hdrPolicy, liveTv: !!cfg.xtreamUrl, animeAudio: cfg.animeAudio, customTorrentio: !!cfg.torrentioUrl, videoEncoder: cfg.videoEncoder },
+    settings: { player: cfg.player, preferredResolution: cfg.preferredResolution, resolutions: cfg.resolutions, verifyAudio: cfg.verifyAudio, allowUncached: cfg.allowUncached, hdrPolicy: cfg.hdrPolicy, liveTv: !!cfg.xtreamUrl, animeAudio: cfg.animeAudio, customTorrentio: !!cfg.torrentioUrl, videoEncoder: cfg.videoEncoder,
+      // (which way Live TV plays: a report from an evening in "simple mode" that wasn't couldn't say why, Dec 21)
+      live: { playback: cfg.livePlayback, providers: providers.list(cfg).length, backup: cfg.liveBackup, format: cfg.liveFormat, delay: cfg.liveDelay, fps: cfg.liveFps, fpsCut: cfg.liveFpsCut, ai: cfg.liveVsr ? cfg.liveVsrMode : 'off' },
+      drawing: { videoDecode: cfg.windowVideoDecode, compositing: cfg.windowCompositing, windowSystem: cfg.windowSystem } },
   };
 }
 
@@ -920,12 +924,17 @@ function createServer(port) {
     },
     // Simple mode (lib/livedirect.js): the window's player stopped, and why it gave up on a channel
     async 'POST /api/live/direct/stop'(req) { livedirect.stop(String((await readBody(req)).sid || '')); return NO_CONTENT; },
+    async 'GET /api/live/direct/reachable'(req, q) {
+      const cfg = config.loadConfig(), id = Number(q.get('id'));
+      if (!Number.isInteger(id) || !providers.forId(cfg, id)) throw new HttpError(404, 'That channel’s provider isn’t set up any more.');
+      return livedirect.reachable(cfg, id);
+    },
     async 'GET /api/live/direct/state'(req, q) { return livedirect.state(String(q.get('sid') || '')); },
     // cold failover: the copy to tune to when the one playing died (lib/livedirect.js backup())
     async 'POST /api/live/direct/backup'(req) {
       const b = await readBody(req), cfg = config.loadConfig();
       const ids = (v) => (Array.isArray(v) ? v : []).map(Number).filter((x) => Number.isInteger(x) && x > 0).slice(0, 20);
-      return livedirect.backup(cfg, { id: Number(b.id), origin: Number(b.origin) || Number(b.id), alts: ids(b.alts) });
+      return livedirect.backup(cfg, { id: Number(b.id), origin: Number(b.origin) || Number(b.id), alts: ids(b.alts), other: b.other === true });
     },
     async 'GET /api/live/direct/why'(req, q) {
       const cfg = config.loadConfig(), id = Number(q.get('id'));

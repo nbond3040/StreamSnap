@@ -124,3 +124,16 @@ test('sweep: never checks an account that allows one connection (it would lock t
   await sweep._step(o);
   assert.ok(seen.length > 0, 'two connections: checked');
 });
+
+test('sweep: works out its list at most every 10 minutes, and not at all with only one-connection accounts', async (t) => {
+  const real = xtream.clientFor; xtream.clientFor = () => ({ liveUrl: () => 'http://127.0.0.1:1/x' });
+  t.after(() => { xtream.clientFor = real; sweep._reset(); });
+  let lists = 0, max = 1;
+  const o = { cfg: () => ({ xtreamUrl: 'http://a', xtreamUser: 'u', xtreamPass: 'p' }), busy: () => false, wanted: async () => { lists++; return []; }, maxOn: async () => max, othersOn: async () => 0 };
+  sweep._reset();
+  for (let i = 0; i < 10; i++) await sweep._step(o);
+  assert.equal(lists, 0);
+  max = 2; sweep._reset();
+  for (let i = 0; i < 10; i++) await sweep._step(o);
+  assert.equal(lists, 1, 'an empty list isn\'t a reason to work it out again');
+});

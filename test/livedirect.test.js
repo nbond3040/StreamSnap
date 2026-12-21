@@ -142,3 +142,52 @@ test('cold failover: the other provider first, never a copy known to differ, a p
   assert.deepEqual(livedirect.backup(cfg, { id: B + 30, origin: 10, alts: [10] }), { id: 10 });
   livesession._pairs.clear(); livedirect._lastAnswer.clear();
 });
+
+test('simple mode: a segment cut off half-way fails (never passed on as whole), and counts towards failover', async (t) => {
+  const srv = http.createServer((req, res) => {
+    if (req.url.endsWith('.m3u8')) { res.writeHead(200); return res.end('#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\n/len.ts\n#EXTINF:6,\n/chunk.ts\n'); }
+    res.writeHead(200, { 'content-type': 'video/mp2t', ...(req.url.includes('len') ? { 'content-length': 100000 } : {}) });
+    res.write(Buffer.alloc(30000)); setTimeout(() => res.destroy(), 30);
+  });
+  const base = await listen(srv); t.after(() => srv.close());
+  const cfg = { xtreamUrl: base, xtreamUser: 'alice', xtreamPass: 's3cret' };
+  const a = app(cfg); const local = await listen(a); t.after(() => { livedirect.closeAll('test'); a.close(); });
+  const segs = (await (await fetch(`${local}/api/live/direct/ch/2.m3u8?sid=tunecut1`)).text()).split('\n').filter((l) => l.startsWith('/api/'));
+  for (const s of segs) await assert.rejects(fetch(local + s).then((r) => r.arrayBuffer()), 'the player must see it fail');
+  assert.equal(livedirect.state('tunecut1').failStreak, 2);
+});
+
+test('simple mode: the next channel ends the last one\'s downloads at once, and a late request can\'t bring it back', async (t) => {
+  let open = 0;
+  const srv = http.createServer((req, res) => {
+    if (req.url.endsWith('.m3u8')) { res.writeHead(200); return res.end('#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\n/slow.ts\n'); }
+    open++; res.writeHead(200); const i = setInterval(() => res.write(Buffer.alloc(1000)), 20); res.on('close', () => { open--; clearInterval(i); });
+  });
+  const base = await listen(srv); t.after(() => { srv.closeAllConnections(); srv.close(); });
+  const cfg = { xtreamUrl: base, xtreamUser: 'alice', xtreamPass: 's3cret' };
+  const a = app(cfg); const local = await listen(a); t.after(() => { livedirect.closeAll('test'); a.close(); });
+  const seg = (await (await fetch(`${local}/api/live/direct/ch/2.m3u8?sid=tunezap1`)).text()).split('\n').find((l) => l.startsWith('/api/'));
+  const old = fetch(local + seg).then(async (r) => (r.status === 410 ? 'ended' : r.arrayBuffer())).catch(() => 'ended');   // (refused, or broken off)
+  while (!open) await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual([...livedirect.activeProviders()], [0], 'a recording that starts sees this provider in use');
+  await (await fetch(`${local}/api/live/direct/ch/3.m3u8?sid=tunezap2`)).text();
+  assert.equal(await old, 'ended');
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(open, 0, 'the provider\'s connection was let go');
+  assert.equal((await fetch(`${local}/api/live/direct/ch/2.m3u8?sid=tunezap1`)).status, 410);
+  assert.deepEqual([...livedirect._sessions.keys()], ['tunezap2']);
+});
+
+test('simple mode: a channel with an error of its own isn\'t taken for a full account; a refusal can ask for the other provider only', async (t) => {
+  const p = provider(); const base = await listen(p.srv); t.after(() => p.srv.close());
+  const cfg = { xtreamUrl: base, xtreamUser: 'alice', xtreamPass: 's3cret', xtream2Url: base, xtream2User: 'bob', xtream2Pass: 'x' };
+  p.setActive(1);   // (this tune's own last connection, still counted)
+  livedirect._lastAnswer.set(6, { status: 502, at: Date.now() });
+  assert.equal((await livedirect.why(cfg, 6)).kind, 'stopped', 'straight to the next copy, not 90 s of waiting');
+  livedirect._lastAnswer.set(6, { status: 460, at: Date.now() });
+  assert.equal((await livedirect.why(cfg, 6)).kind, 'refused');
+  assert.equal(livedirect.backup(cfg, { id: 6, alts: [7], other: true }).id, null);
+  assert.equal(livedirect.backup(cfg, { id: 6, alts: [7, providers.OFFSET + 6], other: true }).id, providers.OFFSET + 6);
+  assert.equal((await livedirect.reachable(cfg, 6)).reachable, true);
+  livedirect._lastAnswer.clear();
+});

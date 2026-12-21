@@ -30,6 +30,7 @@ const REFUSED = /answered (401|403|429|45[6-9]|46[0-2]|509|503)\b/;
 // of stream) holds the only connection, and the provider goes on counting it for up to a minute after. The phone app was refused
 // (460, "1 of 1 connections in use") again and again, 50 s after it had let go, while this ran up to 120 checks an hour (Dec 20).
 const solo = new Set();   // providers skipped for that, logged once
+const skipSolo = (p) => { if (!solo.has(p)) { solo.add(p); diag.log('quality.sweep.skip', { provider: p + 1, why: 'the account allows one connection: a check would lock out the phone and other devices' }); } };
 const gaveNothing = new Map();   // channel id -> when a check got nothing usable (off air, refused): not tried again for 6 hours
 let queue = [], builtAt = 0, timer = null, running = false, done = [], startedAt = 0;
 const stats = { playlist: 0, measured: 0, placeholders: 0, failed: 0 };
@@ -56,8 +57,15 @@ async function step(o) {
   if (done.length >= PER_HOUR) return;
   running = true;
   try {
-    if (!queue.length || now - builtAt > 10 * 60000) {
+    // Working out the queue goes through every channel the providers have (0.5-3.7 s of the server for 110 000 of them), so at most
+    // every 10 minutes, an empty one too: leaving out one-connection accounts emptied it at once, and it was worked out again every
+    // 15-30 s, 1356 times in 16 hours (Dec 21). With only such accounts there's nothing to work out.
+    if (now - builtAt > 10 * 60000) {
       builtAt = now;
+      if (o.maxOn && !(await Promise.all(providers.list(cfg).map((x) => o.maxOn(cfg, x.idx).catch(() => 1)))).some((m) => m > 1)) {
+        for (const x of providers.list(cfg)) skipSolo(x.idx);
+        queue = []; return;
+      }
       queue = (await o.wanted(cfg)).filter((id) => {
         const q = chanquality.get(id);
         // (a placeholder found by a stream check counts too: the same "coming up" slots were measured every 9 minutes, all day)
@@ -72,7 +80,7 @@ async function step(o) {
     const max = o.maxOn ? await o.maxOn(cfg, p).catch(() => 1) : Infinity;
     if (max <= 1) {
       queue = queue.filter((x) => providers.providerOf(x) !== p);
-      if (!solo.has(p)) { solo.add(p); diag.log('quality.sweep.skip', { provider: p + 1, why: 'the account allows one connection: a check would lock out the phone and other devices' }); }
+      skipSolo(p);
       return;
     }
     if ((yieldUntil.get(p) || 0) > now) { queue.push(id); return; }
