@@ -126,3 +126,19 @@ test('simple mode: the rewrite leaves tags alone and resolves relative and absol
   assert.equal(s.urls.get(1).url, 'http://prov.example/live/u/p/9/a/b.ts');
   assert.equal(s.urls.get(2).url, 'http://cdn.example/x.ts');
 });
+
+test('cold failover: the other provider first, never a copy known to differ, a placeholder or one just refused', () => {
+  const livesession = require('../src/lib/livesession');
+  const cfg = { xtreamUrl: 'http://a.example', xtreamUser: 'u', xtreamPass: 'p', xtream2Url: 'http://b.example', xtream2User: 'u', xtream2Pass: 'p' };
+  const B = providers.OFFSET;
+  // ESPN on provider 1 (10) died: its other copies are 11 (provider 1) and B+20, B+21 (provider 2)
+  assert.deepEqual(livedirect.backup(cfg, { id: 10, alts: [11, B + 20, B + 21] }), { id: B + 20 }, 'the other provider first');
+  livesession._pairs.set(`10|${B + 20}`, { same: false, at: Date.now() });   // full mode found B+20 to be another broadcast
+  assert.deepEqual(livedirect.backup(cfg, { id: 10, alts: [11, B + 20, B + 21] }), { id: B + 21 });
+  livedirect._lastAnswer.set(B + 21, { status: 460, at: Date.now() });     // provider 2 just refused it
+  assert.deepEqual(livedirect.backup(cfg, { id: 10, alts: [11, B + 20, B + 21] }), { id: 11 }, 'then the same provider');
+  assert.equal(livedirect.backup(cfg, { id: 10, alts: [] }).id, null);
+  // a backup that died goes back to the copy the viewer chose
+  assert.deepEqual(livedirect.backup(cfg, { id: B + 30, origin: 10, alts: [10] }), { id: 10 });
+  livesession._pairs.clear(); livedirect._lastAnswer.clear();
+});

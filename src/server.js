@@ -920,6 +920,13 @@ function createServer(port) {
     },
     // Simple mode (lib/livedirect.js): the window's player stopped, and why it gave up on a channel
     async 'POST /api/live/direct/stop'(req) { livedirect.stop(String((await readBody(req)).sid || '')); return NO_CONTENT; },
+    async 'GET /api/live/direct/state'(req, q) { return livedirect.state(String(q.get('sid') || '')); },
+    // cold failover: the copy to tune to when the one playing died (lib/livedirect.js backup())
+    async 'POST /api/live/direct/backup'(req) {
+      const b = await readBody(req), cfg = config.loadConfig();
+      const ids = (v) => (Array.isArray(v) ? v : []).map(Number).filter((x) => Number.isInteger(x) && x > 0).slice(0, 20);
+      return livedirect.backup(cfg, { id: Number(b.id), origin: Number(b.origin) || Number(b.id), alts: ids(b.alts) });
+    },
     async 'GET /api/live/direct/why'(req, q) {
       const cfg = config.loadConfig(), id = Number(q.get('id'));
       if (!Number.isInteger(id) || !providers.forId(cfg, id)) throw new HttpError(404, 'That channel’s provider isn’t set up any more.');

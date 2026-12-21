@@ -41,7 +41,7 @@ function session(sid, cfg, id) {
   if (!s) {
     for (const o of [...sessions.values()]) end(o, 'another tune');
     const p = providers.providerOf(id);
-    s = { sid, cfg, id, p, urls: new Map(), byUrl: new Map(), n: 0, media: '', playlists: 0, last: Date.now(), started: Date.now(), bytes: 0, segs: 0, segFails: 0, playlistFails: 0,
+    s = { sid, cfg, id, p, urls: new Map(), byUrl: new Map(), n: 0, media: '', playlists: 0, failStreak: 0, okAt: Date.now(), last: Date.now(), started: Date.now(), bytes: 0, segs: 0, segFails: 0, playlistFails: 0,
       slowSegs: 0, window: { segs: 0, bytes: 0, ms: 0 }, release: providers.hold(p),
       entry: health.track(`live:${id}`, { kind: 'live', mode: 'direct', label: providers.nameOf(id) }) };
     sessions.set(sid, s);
@@ -123,13 +123,13 @@ async function channel(res, cfg, id, sid) {
     if (!got.ok && s.media) { s.media = ''; got = await fetchPlaylist(original, res); }
   } catch (e) {
     if (res.destroyed) return;
-    s.playlistFails++;
+    s.playlistFails++; s.failStreak++;
     lastAnswer.set(id, { error: 'network', at: Date.now() });
     diag.log('live.direct.playlist', { key: `live:${id}`, ok: false, error: String(e.name === 'AbortError' ? 'timed out' : e.message).slice(0, 80) });
     return refuse(res, 504, 'The provider didn’t answer.');
   }
   if (!got.ok) {
-    s.playlistFails++;
+    s.playlistFails++; s.failStreak++;
     lastAnswer.set(id, { status: got.status, at: Date.now() });
     diag.log('live.direct.playlist', { key: `live:${id}`, ok: false, status: got.status, refused: REFUSED.has(got.status) });
     return refuse(res, got.status, `The provider answered ${got.status}.`);
@@ -149,6 +149,7 @@ async function channel(res, cfg, id, sid) {
     s.media = got.final;
   }
   lastAnswer.set(id, { status: 200, at: Date.now() });
+  s.failStreak = 0; s.okAt = Date.now();
   if (!s.playlists++) diag.log('live.direct.playlist', { key: `live:${id}`, ok: true, master: isMaster(got.text), redirected: got.final !== original,
     target: Number((/#EXT-X-TARGETDURATION:(\d+)/.exec(got.text) || [])[1]) || null, segments: (got.text.match(/#EXTINF/g) || []).length });
   return sendPlaylist(res, rewrite(got.text, got.final, s));
@@ -163,8 +164,9 @@ async function piece(res, sid, n) {
   if (!item) return refuse(res, 404, 'Not found');
   if (item.kind === 'playlist') {
     let got;
-    try { got = await fetchPlaylist(item.url, res); } catch { if (!res.destroyed) { s.playlistFails++; refuse(res, 504, 'The provider didn’t answer.'); } return; }
-    if (!got.ok) { s.playlistFails++; diag.log('live.direct.playlist', { key: `live:${s.id}`, ok: false, status: got.status, variant: true }); return refuse(res, got.status, `The provider answered ${got.status}.`); }
+    try { got = await fetchPlaylist(item.url, res); } catch { if (!res.destroyed) { s.playlistFails++; s.failStreak++; refuse(res, 504, 'The provider didn’t answer.'); } return; }
+    if (!got.ok) { s.playlistFails++; s.failStreak++; diag.log('live.direct.playlist', { key: `live:${s.id}`, ok: false, status: got.status, variant: true }); return refuse(res, got.status, `The provider answered ${got.status}.`); }
+    s.failStreak = 0; s.okAt = Date.now();
     return sendPlaylist(res, rewrite(got.text, got.final, s));
   }
   // a segment: passed on as it arrives (the window's player reads it while it downloads); given up after 15 s with nothing
@@ -177,14 +179,14 @@ async function piece(res, sid, n) {
   catch (e) {
     clearTimeout(idle);
     if (res.destroyed) return;
-    s.segFails++;
+    s.segFails++; s.failStreak++;
     diag.log('live.direct.segment', { key: `live:${s.id}`, ok: false, error: String(e.name === 'AbortError' ? 'timed out' : e.message).slice(0, 80) });
     return refuse(res, 504, 'The provider didn’t send this part.');
   }
   if (!up.ok || !up.body) {
     clearTimeout(idle);
     if (up.body) up.body.cancel().catch(() => {});
-    s.segFails++;
+    s.segFails++; s.failStreak++;
     diag.log('live.direct.segment', { key: `live:${s.id}`, ok: false, status: up.status });
     return refuse(res, up.status || 502, `The provider answered ${up.status}.`);
   }
@@ -203,10 +205,11 @@ async function piece(res, sid, n) {
       if (res.destroyed) { reader.cancel().catch(() => {}); break; }
     }
   } catch (e) {
-    if (!res.destroyed) { s.segFails++; diag.log('live.direct.segment', { key: `live:${s.id}`, ok: false, error: String(e.name === 'AbortError' ? 'stalled' : e.message).slice(0, 80), bytes }); }
+    if (!res.destroyed) { s.segFails++; s.failStreak++; diag.log('live.direct.segment', { key: `live:${s.id}`, ok: false, error: String(e.name === 'AbortError' ? 'stalled' : e.message).slice(0, 80), bytes }); }
   } finally { clearTimeout(idle); }
   res.end();
   const ms = Date.now() - t0;
+  if (bytes) { s.failStreak = 0; s.okAt = Date.now(); }
   s.segs++; s.bytes += bytes; s.window.segs++; s.window.bytes += bytes; s.window.ms += ms;
   if (ms > 6000) s.slowSegs++;
 }
@@ -229,7 +232,35 @@ async function why(cfg, id) {
   return { kind: 'stopped', reason: 'The provider stopped sending this channel.', status: a.status || null };
 }
 
+/**
+ * Cold failover (simple mode): the stream playing died, so which copy to tune to instead, from the player's list of alternatives
+ * (a game's other feeds, the network's other copies in the Lineup, best first). The other provider comes first (when one provider
+ * is down, its other copies usually are too). Left out: copies known to carry a different broadcast (found by sound in full mode,
+ * kept for 3 hours), a "coming up" card, and copies whose provider refused or failed them in the last 3 minutes.
+ * -> { id } or { id: null, why }
+ */
+function backup(cfg, { id, origin = id, alts = [] }) {
+  const livesession = require('./livesession');
+  const chanquality = require('./chanquality');
+  const now = Date.now(), from = providers.providerOf(id);
+  const different = (a, b) => { const v = livesession._pairs.get(a < b ? `${a}|${b}` : `${b}|${a}`); return !!v && v.same === false && now - v.at < 3 * 3600000; };
+  // (the copy the viewer chose may be among them: a backup that died goes back to it, once it has had 5 minutes to recover)
+  const ok = alts.filter((x) => x !== id && providers.forId(cfg, x)).filter((x) => {
+    if (different(x, origin) || different(x, id)) return false;
+    if (chanquality.placeholderSince(x, 3600000)) return false;
+    const a = lastAnswer.get(x);
+    return !(a && now - a.at < 180000 && (a.placeholder || a.error || (a.status && a.status !== 200)));
+  });
+  const pick = ok.find((x) => providers.providerOf(x) !== from) ?? ok[0];
+  diag.log('live.direct.backup', { from: `live:${id}`, to: pick != null ? `live:${pick}` : null, offered: alts.length, usable: ok.length, otherProvider: pick != null && providers.providerOf(pick) !== from });
+  return pick != null ? { id: pick } : { id: null, why: alts.length ? 'none of the other copies is usable right now' : 'no other copy of this channel' };
+}
+
+/** How the provider is answering this tune right now: failures in a row since the last good answer (the window's player retries
+ *  these quietly; 2 or more while the picture has stopped: the provider is unreachable, not just late). */
+function state(sid) { const s = sessions.get(sid); return s ? { failStreak: s.failStreak, sinceOkMs: Date.now() - s.okAt } : { failStreak: 0, sinceOkMs: 0, gone: true }; }
+
 function stop(sid) { const s = sessions.get(sid); if (s) end(s, 'closed'); }
 function closeAll(why = 'full player') { for (const s of [...sessions.values()]) end(s, why); }
 
-module.exports = { channel, piece, why, stop, closeAll, rewrite, _sessions: sessions, _lastAnswer: lastAnswer, PLACEHOLDER };
+module.exports = { channel, piece, why, backup, state, stop, closeAll, rewrite, _sessions: sessions, _lastAnswer: lastAnswer, PLACEHOLDER };
