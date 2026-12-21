@@ -21,6 +21,7 @@ const xtream = require('./lib/xtream');
 const providers = require('./lib/providers');
 const live = require('./lib/live');
 const livesession = require('./lib/livesession');
+const livedirect = require('./lib/livedirect');
 const livehistory = require('./lib/livehistory');
 const qualitySweep = require('./lib/qualitysweep');
 const health = require('./lib/health');
@@ -917,6 +918,13 @@ function createServer(port) {
       if (!ss) throw new HttpError(404, 'Nothing is playing.');
       return { ms: ss.setAudioDelay(b.ms === null ? null : Number(b.ms) || 0) };
     },
+    // Simple mode (lib/livedirect.js): the window's player stopped, and why it gave up on a channel
+    async 'POST /api/live/direct/stop'(req) { livedirect.stop(String((await readBody(req)).sid || '')); return NO_CONTENT; },
+    async 'GET /api/live/direct/why'(req, q) {
+      const cfg = config.loadConfig(), id = Number(q.get('id'));
+      if (!Number.isInteger(id) || !providers.forId(cfg, id)) throw new HttpError(404, 'That channel’s provider isn’t set up any more.');
+      return livedirect.why(cfg, id);
+    },
     // Switch to the stand-by now: the viewer's button, or the player seeing the stream stall over and over
     async 'POST /api/live/switch'(req) {
       const b = await readBody(req), ss = livesession.get(String(b.sid || ''));
@@ -1363,7 +1371,18 @@ function createServer(port) {
         return await proxyStream(req, res, m[1], { track: false });   // the provider doesn't do ranges: pass it through
       }
       if ((m = /^\/api\/file\/([0-9a-f]{16})$/.exec(url.pathname)) && req.method === 'GET') return offline.serveFile(req, res, m[1]);
+      // Simple mode: the provider's own playlists and segments, passed on to the window's HLS player (lib/livedirect.js)
+      if ((m = /^\/api\/live\/direct\/ch\/(\d+)\.m3u8$/.exec(url.pathname)) && req.method === 'GET') {
+        const cfg = config.loadConfig(), sid = url.searchParams.get('sid') || '';
+        if (!providers.configured(cfg)) throw new HttpError(400, 'Live TV isn\'t set up.');
+        if (!providers.forId(cfg, m[1])) throw new HttpError(404, 'That channel’s provider isn’t set up any more.');
+        if (!/^[\w-]{6,40}$/.test(sid)) throw new HttpError(400, 'bad sid');
+        livesession.closeAll();   // (the full player's session, if one was still open: one connection at a time)
+        return await livedirect.channel(res, cfg, Number(m[1]), sid);
+      }
+      if ((m = /^\/api\/live\/direct\/s\/([\w-]{6,40})\/(\d+)\.(m3u8|ts)$/.exec(url.pathname)) && req.method === 'GET') return await livedirect.piece(res, m[1], Number(m[2]));
       if ((m = /^\/api\/live\/stream\/(\d+)$/.exec(url.pathname)) && req.method === 'GET') {
+        livedirect.closeAll();
         const cfg = config.loadConfig();
         if (!providers.configured(cfg) || !player.available().ffmpeg) throw new HttpError(400, player.available().ffmpeg ? 'Live TV isn\'t set up.' : 'Live TV needs ffmpeg (sudo dnf/apt install ffmpeg).');
         if (!providers.forId(cfg, m[1])) throw new HttpError(404, 'That channel’s provider isn’t set up any more.');

@@ -156,7 +156,9 @@ http.createServer((req, res) => {
   if (u.pathname === '/player_api.php') {
     const q = u.searchParams, act = q.get('action');
     if (q.get('username') !== 'u' || q.get('password') !== 'p') return json({ user_info: { auth: 0 } });
-    if (!act) return json({ user_info: { auth: 1, status: 'Active', exp_date: String(Math.floor(Date.now() / 1000) + 86400 * 30), max_connections: process.env.MOCK_MAXCONN || '2' } });
+    // (active_cons: 1 while MOCK_REFUSE_HLS refusals are recent, as a provider counting a just-closed connection does)
+    if (!act) return json({ user_info: { auth: 1, status: 'Active', exp_date: String(Math.floor(Date.now() / 1000) + 86400 * 30), max_connections: process.env.MOCK_MAXCONN || '2',
+      active_cons: Date.now() - (flaky.refusedAt || 0) < Number(process.env.MOCK_REFUSE_FOR_MS || 7000) ? '1' : '0' } });
     if (BIG && act === 'get_live_categories') return json(Array.from({ length: BIGCATS }, (_, i) => ({ category_id: String(i + 1), category_name: `${['US', 'UK', 'CA', 'DE', 'FR', 'ES'][i % 6]}| CATEGORY NUMBER ${i + 1}` })));
     if (BIG && act === 'get_live_streams') return json(Array.from({ length: BIG }, (_, i) => ({ num: i + 1, name: `${['US', 'UK', 'CA', 'DE', 'FR', 'ES'][i % 6]}| CHANNEL NAME ${i + 1} HD`, stream_id: 100000 + i, stream_icon: `http://logos.example.com/images/channels/logo_${i + 1}.png`, category_id: String((i % BIGCATS) + 1) })));
     if (LINEUP && act === 'get_live_categories') return json(LINEUP_CATS);
@@ -332,6 +334,11 @@ http.createServer((req, res) => {
     const hdir = path.join(dir, 'hls');
     if ((m = /^\/live\/u\/p\/(\d+)\.m3u8$/.exec(u.pathname))) {
       if (!fs.existsSync(hdir) || +m[1] >= 115 && +m[1] <= 120) { res.writeHead(404); return res.end(); }
+      // MOCK_NOHLS=<ids>: no HLS for those (the continuous .ts only); MOCK_REFUSE_HLS=<n>: the first n playlist requests are refused
+      // (460, every connection in use), the account counting one connection until MOCK_REFUSE_FOR_MS after the last refusal
+      if ((process.env.MOCK_NOHLS || '').split(',').includes(m[1])) { res.writeHead(404); return res.end(); }
+      flaky.refusals = flaky.refusals ?? Number(process.env.MOCK_REFUSE_HLS || 0);
+      if (flaky.refusals > 0) { flaky.refusals--; flaky.refusedAt = Date.now(); res.writeHead(460); return res.end('max connections'); }
       res.writeHead(302, { location: `/hlsr/${m[1]}/tok${Date.now() % 1000}/index.m3u8` }); return res.end();
     }
     if ((m = /^\/hlsr\/(\d+)\/(tok\d+)\/index\.m3u8$/.exec(u.pathname))) {

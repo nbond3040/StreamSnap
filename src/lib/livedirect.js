@@ -1,0 +1,235 @@
+'use strict';
+/* Simple mode (Settings > Live TV > Playback: Simple): a live channel played the way the phone app plays it. The window's own HLS
+   player (public/vendor/hls.min.js) reads the provider's playlist and segments, and this only passes them on: no ffmpeg, no second
+   copy on the other provider, no switching, no sound matching.
+
+   Why: on the same provider, the phone played without a hitch while the desktop, with everything in between, stalled 16 times in a
+   week, 6 of them at its own switches to the backup; it moved to the backup 47 times (50 of those joins by the clock), its own
+   server froze for 100 ms or more 1810 times (each one held the picture up), and the conversions took half a processor core on
+   average (Dec 13-20).
+
+   Why pass through, not let the window fetch the provider itself: the provider's addresses carry the account's login (they never
+   reach the window or a log: the window gets /api/live/direct/s/<sid>/<n>), the provider is asked as VLC (a browser can't set its
+   own name), and a provider sends no CORS headers.
+
+   One session per tune (the window sends its id), one at a time; it holds the provider's connection (providers.hold), so recordings,
+   the quality sweep and the full player's backups see it in use, and it counts as a live stream for health (the sweep and downloads
+   wait). It ends when the window says so or stops asking for 25 s. */
+const providers = require('./providers');
+const health = require('./health');
+const diag = require('./diag');
+const { PROVIDER_UA } = require('./xtream');
+
+const IDLE_MS = 25000, MAX_URLS = 3000, SEG_IDLE_MS = 15000, PLAYLIST_MS = 10000;
+const REFUSED = new Set([401, 403, 429, 456, 458, 459, 460, 461, 462, 503, 509]);
+const PLACEHOLDER = 'This event isn’t on yet: the provider is showing a placeholder.';
+const sessions = new Map();   // sid -> session
+const lastAnswer = new Map(); // channel id -> { status, placeholder, error, at }: what the provider last said about its playlist
+
+function end(s, why) {
+  if (!sessions.has(s.sid)) return;
+  sessions.delete(s.sid);
+  clearInterval(s.rateTimer);
+  s.release();
+  health.untrack(s.entry);
+  diag.log('live.direct.end', { key: `live:${s.id}`, why, secs: Math.round((Date.now() - s.started) / 1000), segs: s.segs, mb: Math.round(s.bytes / 1e5) / 10, segFails: s.segFails, playlistFails: s.playlistFails });
+}
+
+function session(sid, cfg, id) {
+  let s = sessions.get(sid);
+  if (s && s.id !== id) { end(s, 'retune'); s = null; }
+  if (!s) {
+    for (const o of [...sessions.values()]) end(o, 'another tune');
+    const p = providers.providerOf(id);
+    s = { sid, cfg, id, p, urls: new Map(), byUrl: new Map(), n: 0, media: '', playlists: 0, last: Date.now(), started: Date.now(), bytes: 0, segs: 0, segFails: 0, playlistFails: 0,
+      slowSegs: 0, window: { segs: 0, bytes: 0, ms: 0 }, release: providers.hold(p),
+      entry: health.track(`live:${id}`, { kind: 'live', mode: 'direct', label: providers.nameOf(id) }) };
+    sessions.set(sid, s);
+    // once a minute: how the provider delivers (what the full player's live.rate says)
+    s.rateTimer = setInterval(() => {
+      const w = s.window;
+      if (w.segs) diag.log('live.direct.rate', { key: `live:${id}`, segs: w.segs, mb: Math.round(w.bytes / 1e5) / 10, dlKbps: w.ms ? Math.round((w.bytes * 8) / w.ms) : null, slow: s.slowSegs });   // (dlKbps: how fast each segment downloads, not the channel's bitrate)
+      s.window = { segs: 0, bytes: 0, ms: 0 }; s.slowSegs = 0;
+    }, 60000);
+    s.rateTimer.unref();
+    diag.log('live.direct.start', { key: `live:${id}`, provider: p + 1, name: providers.nameOf(id).slice(0, 80) });
+  }
+  s.last = Date.now();
+  return s;
+}
+const sweeper = setInterval(() => { const now = Date.now(); for (const s of [...sessions.values()]) if (now - s.last > IDLE_MS) end(s, 'idle'); }, 5000);
+sweeper.unref();
+
+/** An address of the provider's, as the window may ask for it. */
+function ref(s, abs, kind) {
+  let n = s.byUrl.get(abs);
+  if (n == null) {
+    n = ++s.n;
+    s.byUrl.set(abs, n); s.urls.set(n, { url: abs, kind });
+    if (s.urls.size > MAX_URLS) { const [old, v] = s.urls.entries().next().value; s.urls.delete(old); s.byUrl.delete(v.url); }
+  }
+  return `/api/live/direct/s/${s.sid}/${n}.${kind === 'playlist' ? 'm3u8' : 'ts'}`;
+}
+
+/** The playlist with every address in it pointing here instead. */
+function rewrite(text, base, s) {
+  let variantNext = false;
+  return text.split(/\r?\n/).map((line) => {
+    const t = line.trim();
+    if (!t) return line;
+    if (t.startsWith('#')) {
+      variantNext = /^#EXT-X-(STREAM-INF|I-FRAME-STREAM-INF)/.test(t) && !/^#EXT-X-I-FRAME/.test(t);
+      const kind = /^#EXT-X-(MEDIA|I-FRAME-STREAM-INF)/.test(t) ? 'playlist' : 'file';
+      return t.replace(/URI="([^"]+)"/g, (m, u) => { try { return `URI="${ref(s, new URL(u, base).href, kind)}"`; } catch { return m; } });
+    }
+    const kind = variantNext ? 'playlist' : 'file';
+    variantNext = false;
+    try { return ref(s, new URL(t, base).href, kind); } catch { return line; }
+  }).join('\n');
+}
+
+const isMaster = (text) => /#EXT-X-STREAM-INF/.test(text);
+const timeout = (ms, res) => { const ac = new AbortController(); const t = setTimeout(() => ac.abort(), ms); res.on('close', () => ac.abort()); return { signal: ac.signal, done: () => clearTimeout(t) }; };
+
+async function fetchPlaylist(url, res) {
+  const { signal, done } = timeout(PLAYLIST_MS, res);
+  try {
+    const r = await fetch(url, { headers: { 'user-agent': PROVIDER_UA }, redirect: 'follow', signal });
+    const text = r.ok ? await r.text() : '';
+    if (!r.ok && r.body) r.body.cancel().catch(() => {});
+    return { status: r.status, ok: r.ok, final: r.url || url, text };
+  } finally { done(); }
+}
+
+function sendPlaylist(res, text) {
+  res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl', 'cache-control': 'no-store' });
+  res.end(text);
+}
+function refuse(res, status, error, extra = {}) {
+  if (res.headersSent) return res.end();
+  res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+  res.end(JSON.stringify({ error, ...extra }));
+}
+
+/** GET /api/live/direct/ch/<id>.m3u8?sid=  the channel's playlist (its master playlist, or its media playlist, refreshed). */
+async function channel(res, cfg, id, sid) {
+  const s = session(sid, cfg, id);
+  const original = providers.liveUrl(cfg, id, 'm3u8');
+  let got;
+  try {
+    // (refreshed from where the provider sent it last time: asking the channel's own address again on every refresh, every few
+    // seconds, would go through the redirect and a new token each time)
+    got = await fetchPlaylist(s.media || original, res);
+    if (!got.ok && s.media) { s.media = ''; got = await fetchPlaylist(original, res); }
+  } catch (e) {
+    if (res.destroyed) return;
+    s.playlistFails++;
+    lastAnswer.set(id, { error: 'network', at: Date.now() });
+    diag.log('live.direct.playlist', { key: `live:${id}`, ok: false, error: String(e.name === 'AbortError' ? 'timed out' : e.message).slice(0, 80) });
+    return refuse(res, 504, 'The provider didn’t answer.');
+  }
+  if (!got.ok) {
+    s.playlistFails++;
+    lastAnswer.set(id, { status: got.status, at: Date.now() });
+    diag.log('live.direct.playlist', { key: `live:${id}`, ok: false, status: got.status, refused: REFUSED.has(got.status) });
+    return refuse(res, got.status, `The provider answered ${got.status}.`);
+  }
+  if (!/^#EXTM3U/.test(got.text.trimStart())) {
+    lastAnswer.set(id, { error: 'not-hls', at: Date.now() });
+    diag.log('live.direct.playlist', { key: `live:${id}`, ok: false, error: 'not an HLS playlist' });
+    return refuse(res, 415, 'The provider didn’t send an HLS playlist for this channel.', { notHls: true });
+  }
+  if (!isMaster(got.text)) {
+    // a finished playlist is a "coming up" card, not the channel
+    if (/#EXT-X-ENDLIST/.test(got.text) && !s.segs) {
+      lastAnswer.set(id, { placeholder: true, at: Date.now() });
+      diag.log('live.placeholder', { key: `live:${id}`, via: 'direct' });
+      return refuse(res, 409, PLACEHOLDER, { placeholder: true });
+    }
+    s.media = got.final;
+  }
+  lastAnswer.set(id, { status: 200, at: Date.now() });
+  if (!s.playlists++) diag.log('live.direct.playlist', { key: `live:${id}`, ok: true, master: isMaster(got.text), redirected: got.final !== original,
+    target: Number((/#EXT-X-TARGETDURATION:(\d+)/.exec(got.text) || [])[1]) || null, segments: (got.text.match(/#EXTINF/g) || []).length });
+  return sendPlaylist(res, rewrite(got.text, got.final, s));
+}
+
+/** GET /api/live/direct/s/<sid>/<n>.(m3u8|ts)  a variant's playlist, a segment, a key. */
+async function piece(res, sid, n) {
+  const s = sessions.get(sid);
+  if (!s) return refuse(res, 410, 'This stream has ended.');
+  s.last = Date.now();
+  const item = s.urls.get(n);
+  if (!item) return refuse(res, 404, 'Not found');
+  if (item.kind === 'playlist') {
+    let got;
+    try { got = await fetchPlaylist(item.url, res); } catch { if (!res.destroyed) { s.playlistFails++; refuse(res, 504, 'The provider didn’t answer.'); } return; }
+    if (!got.ok) { s.playlistFails++; diag.log('live.direct.playlist', { key: `live:${s.id}`, ok: false, status: got.status, variant: true }); return refuse(res, got.status, `The provider answered ${got.status}.`); }
+    return sendPlaylist(res, rewrite(got.text, got.final, s));
+  }
+  // a segment: passed on as it arrives (the window's player reads it while it downloads); given up after 15 s with nothing
+  const ac = new AbortController();
+  let idle = setTimeout(() => ac.abort(), SEG_IDLE_MS);
+  res.on('close', () => ac.abort());
+  const t0 = Date.now();
+  let up;
+  try { up = await fetch(item.url, { headers: { 'user-agent': PROVIDER_UA }, redirect: 'follow', signal: ac.signal }); }
+  catch (e) {
+    clearTimeout(idle);
+    if (res.destroyed) return;
+    s.segFails++;
+    diag.log('live.direct.segment', { key: `live:${s.id}`, ok: false, error: String(e.name === 'AbortError' ? 'timed out' : e.message).slice(0, 80) });
+    return refuse(res, 504, 'The provider didn’t send this part.');
+  }
+  if (!up.ok || !up.body) {
+    clearTimeout(idle);
+    if (up.body) up.body.cancel().catch(() => {});
+    s.segFails++;
+    diag.log('live.direct.segment', { key: `live:${s.id}`, ok: false, status: up.status });
+    return refuse(res, up.status || 502, `The provider answered ${up.status}.`);
+  }
+  const head = { 'content-type': up.headers.get('content-type') || 'video/mp2t', 'cache-control': 'no-store' };
+  if (up.headers.get('content-length')) head['content-length'] = up.headers.get('content-length');
+  res.writeHead(200, head);
+  let bytes = 0;
+  const reader = up.body.getReader();
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      clearTimeout(idle); idle = setTimeout(() => ac.abort(), SEG_IDLE_MS);
+      bytes += value.length; health.countIn(s.entry, value.length);
+      if (!res.write(value)) await new Promise((r) => { res.once('drain', r); res.once('close', r); });
+      if (res.destroyed) { reader.cancel().catch(() => {}); break; }
+    }
+  } catch (e) {
+    if (!res.destroyed) { s.segFails++; diag.log('live.direct.segment', { key: `live:${s.id}`, ok: false, error: String(e.name === 'AbortError' ? 'stalled' : e.message).slice(0, 80), bytes }); }
+  } finally { clearTimeout(idle); }
+  res.end();
+  const ms = Date.now() - t0;
+  s.segs++; s.bytes += bytes; s.window.segs++; s.window.bytes += bytes; s.window.ms += ms;
+  if (ms > 6000) s.slowSegs++;
+}
+
+/** What to tell the viewer when the window's player gave up: from what the provider last said, and the account's connections now. */
+async function why(cfg, id) {
+  const a = lastAnswer.get(id) || {};
+  const p = providers.providerOf(id);
+  let active = null, max = null;
+  try { [active, max] = await Promise.all([providers.activeConnections(cfg, p, 0), providers.maxConnections(cfg, p)]); } catch { /* unknown */ }
+  const mine = [...sessions.values()].filter((s) => s.p === p).length;
+  const full = max > 0 && active != null && active - mine >= max;
+  if (a.placeholder) return { kind: 'placeholder', reason: PLACEHOLDER, active, max };
+  if ((a.status && REFUSED.has(a.status)) || full) {
+    return { kind: 'refused', full, active, max, status: a.status || null,
+      reason: `Your provider is refusing the stream${max ? ` (${active} of ${max} connection${max === 1 ? '' : 's'} in use)` : ''}. Another device, or StreamSnap on your phone, may be using it.` };
+  }
+  if (a.status === 404 || a.status === 410) return { kind: 'missing', reason: 'The provider doesn’t have this channel any more.', status: a.status };
+  if (a.error === 'network') return { kind: 'network', reason: 'Couldn’t reach your provider. Check the connection.' };
+  return { kind: 'stopped', reason: 'The provider stopped sending this channel.', status: a.status || null };
+}
+
+function stop(sid) { const s = sessions.get(sid); if (s) end(s, 'closed'); }
+function closeAll(why = 'full player') { for (const s of [...sessions.values()]) end(s, why); }
+
+module.exports = { channel, piece, why, stop, closeAll, rewrite, _sessions: sessions, _lastAnswer: lastAnswer, PLACEHOLDER };

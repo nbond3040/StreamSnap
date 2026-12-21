@@ -249,6 +249,9 @@ async function settings(sectionId, focusId) {
     // Live TV
     { id: 'providers', sec: 'live', group: 'Providers', label: 'Providers', bare: true, keys: 'xtream iptv provider server url username password login second backup connection test',
       render: () => h('div', { class: 'set-provs' }, provider(false), cfg.xtreamUrl ? provider(true) : null) },
+    { id: 'livePlayback', sec: 'live', group: 'Watching', label: 'Playback', keys: 'simple full mode direct backup conversion stutter smooth stalls buffering hls',
+      hint: 'Simple plays the provider’s stream as it is, the way the phone app does: smoothest, with no backup copy and no switching. Full keeps the other provider’s copy ready to switch to and converts every channel (needed for RTX Video Super Resolution and for lowering the quality).',
+      render: () => seg('livePlayback', [['simple', 'Simple'], ['full', 'Full']], { onSet: async (v) => { await save({ livePlayback: v }); render(); } }) },
     { id: 'liveDelay', sec: 'live', group: 'Watching', label: 'Live delay', hint: 'More rides out hiccups at the provider; less keeps you closer to live.', keys: 'delay buffer behind live latency stutter buffering',
       render: () => seg('liveDelay', [['low', 'Low · 4 s'], ['balanced', 'Balanced · 8 s'], ['stable', 'Extra stable · 20 s']]) },
     { id: 'liveVsr', sec: 'live', group: 'Watching', label: 'RTX Video Super Resolution',
@@ -272,7 +275,7 @@ async function settings(sectionId, focusId) {
     { id: 'liveFormat', sec: 'live', adv: true, short: 'stream format', label: 'Stream format', hint: 'Segmented (HLS) streams pick up exactly where a dropped connection left off.', keys: 'hls ts format segmented continuous stream',
       render: () => seg('liveFormat', [['auto', 'Automatic (HLS)'], ['ts', 'Continuous .ts']]) },
     { id: 'liveBackup', sec: 'live', adv: true, short: 'backup stream', label: 'Backup stream', hint: 'With two providers: keeps the other provider’s copy ready for an instant switch at the same moment. Uses twice the data.', keys: 'backup standby failover switch second provider data',
-      when: () => nProv() > 1, render: () => toggle('liveBackup', 'Backup stream', { on: (v) => v !== 'off', to: (b) => (b ? 'on' : 'off') }) },
+      when: () => nProv() > 1 && cfg.livePlayback === 'full', render: () => toggle('liveBackup', 'Backup stream', { on: (v) => v !== 'off', to: (b) => (b ? 'on' : 'off') }) },
     { id: 'providerNames', sec: 'live', adv: true, short: 'provider names', label: 'Provider names', hint: 'Shown on categories and in the player, to tell the two apart.', keys: 'name label provider rename',
       when: () => nProv() > 1, render: () => h('div', { class: 'set-inline' }, text('xtreamName', 'Provider 1 name', 'Provider 1'), text('xtream2Name', 'Provider 2 name', 'Provider 2')) },
     { id: 'liveTidyNames', sec: 'live', adv: true, short: 'tidy names', label: 'Tidy channel names', hint: 'Remove country prefixes like “US|” (the category already shows the country).', keys: 'channel names prefix tidy clean us',
@@ -302,7 +305,7 @@ async function settings(sectionId, focusId) {
   const STATUS = {
     accounts: () => (cfg.hasRealDebridKey ? 'Real-Debrid connected' : 'Add your Real-Debrid key to start streaming'),
     movies: () => 'What Play picks, and what happens while you watch',
-    live: () => { const n = nProv(); return !n ? 'Not set up' : n > 1 ? `2 providers · ${cfg.liveBackup === 'off' ? 'backup off' : 'the other one kept ready as a backup'}` : '1 provider'; },
+    live: () => { const n = nProv(); return !n ? 'Not set up' : cfg.livePlayback !== 'full' ? `${n} provider${n > 1 ? 's' : ''} · simple playback` : n > 1 ? `2 providers · ${cfg.liveBackup === 'off' ? 'backup off' : 'the other one kept ready as a backup'}` : '1 provider'; },
   };
 
   function row(it) {

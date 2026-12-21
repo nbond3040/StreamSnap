@@ -540,7 +540,8 @@ class Session {
   /** The best copy to keep ready: the player's alternatives in its order (then this channel again), on a provider with a
    *  connection to spare, the other provider first. */
   async pickStandby({ instead = null } = {}) {
-    if (this.cfg.liveBackup === 'off') return null;
+    // (simple mode: a channel the window can't play itself comes here to be converted, and plays alone like the rest)
+    if (this.cfg.liveBackup === 'off' || this.cfg.livePlayback === 'simple') return null;
     const offline = require('./offline');
     const recs = [...offline.active.values()].filter((a) => a.kind === 'rec' && a.channelId != null).map((a) => providers.providerOf(a.channelId));
     // (replacing a standby: its connection is about to be free)
@@ -657,7 +658,7 @@ class Session {
    *  a different broadcast first, as it doesn't share the stalled source: on Dec 18 that was another channel); others only once
    *  there has been nothing to play for DRY_MS. */
   async rescue(a) {
-    if (Date.now() - (this.rescuedAt || 0) < 60000 || this.cfg.liveBackup === 'off') return false;
+    if (Date.now() - (this.rescuedAt || 0) < 60000 || this.cfg.liveBackup === 'off' || this.cfg.livePlayback === 'simple') return false;
     const configured = new Set(providers.list(this.cfg).map((p) => p.idx));
     const offline = require('./offline');
     const recs = [...offline.active.values()].filter((x) => x.kind === 'rec' && x.channelId != null).map((x) => providers.providerOf(x.channelId));

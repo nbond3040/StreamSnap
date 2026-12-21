@@ -34,6 +34,7 @@ const DEFAULTS = {
   xtream2Pass: '',
   xtream2Name: '',
   liveBackup: 'on',            // on (with two providers: keep the same channel on the other one connected, to switch to) | off
+  livePlayback: 'simple',      // simple (the window plays the provider's HLS itself, like the phone: no conversion, no backup copy, no switching) | full
   liveLayout: 'dropdowns',     // Live TV pickers: dropdowns (a bar on top) | grouped (a sidebar) | drilldown
   liveTextSize: 'large',       // Live TV text: standard | large | xlarge
   liveTidyNames: true,         // drop country prefixes like "US| " from channel names

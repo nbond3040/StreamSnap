@@ -95,12 +95,12 @@ async function maxConnections(cfg, idx) {
 }
 /**
  * Connections the provider counts on this account right now (its own figure: StreamSnap's, the phone app's, any other device's),
- * asked at most every 45 s. null when it won't say.
+ * asked at most every 45 s (maxAge: how old an answer may be). null when it won't say.
  */
 const inUse = new Map();   // idx -> { n, at }
-async function activeConnections(cfg, idx) {
+async function activeConnections(cfg, idx, maxAge = 45000) {
   const hit = inUse.get(idx);
-  if (hit && Date.now() - hit.at < 45000) return hit.n;
+  if (hit && Date.now() - hit.at < maxAge) return hit.n;
   const p = list(cfg).find((x) => x.idx === idx);
   let n = null;
   try { if (p) n = (await p.client.account()).active; } catch { /* unknown */ }

@@ -473,6 +473,12 @@ const Live = (() => {
   let idle, infoTimer, startTimer;
   let liveMaxH = 1080;   // quality ceiling for converted channels; steps down by itself if this computer can't keep up
   let feed = null, mseOff = false;   // the buffered feed (msefeed.js); off when this browser can't take a channel that way
+  // Simple mode (Settings > Live TV > Playback): this window's own HLS player reads the provider's stream, which the server only passes
+  // on (lib/livedirect.js), the way the phone app plays it: no conversion, no backup copy, no switching. A channel it can't play
+  // (a format this window can't decode, a provider with no HLS) goes through the conversion instead, for the rest of this run.
+  let direct = null;                 // the hls.js player, while simple mode plays
+  const directOff = new Set();       // channels that need the conversion
+  const directWaits = new Map();     // channel id -> { n, since }: waits for a free connection this tune (at most 3, 2 minutes)
 
   // Settings > Live delay: seconds kept ready ahead of what's shown; the server starts a segmented (HLS) channel a little further back
   const cushion = () => ({ low: 4, balanced: 8, stable: 20 })[cfg.liveDelay] || 8;
@@ -559,6 +565,7 @@ const Live = (() => {
     return list.map((c) => c.id).filter((id) => id !== ch.id).slice(0, 12);
   }
   const provLabel = (i) => ((data && data.providers) || []).find((p) => p.idx === i)?.label || '';
+  const providerIdx = (id) => (Number(id) >= 1e9 ? 1 : 0);   // (provider 2's channel ids start at 1 000 000 000: lib/providers.js)
   function showSource(info) {
     const el = $('#lpSrc'), two = ((data && data.providers) || []).length > 1;
     const standby = info.standby || (sess && sess.standby && sess.standby.state === 'ready' ? sess.standby.label : '');
@@ -567,12 +574,13 @@ const Live = (() => {
     const rec = !standby && !coming && sess && (sess.recording || []).length ? sess.recording.join(' and ') : '';
     // (the server compares the backup's sound with what's playing: a different broadcast means switching jumps a little in the game)
     const differs = !!standby && sess && sess.standby && sess.standby.same === false;
+    if (simple()) { el.hidden = false; el.textContent = `${info.provider || provLabel(info.providerIdx || 0)} · simple mode, converted`; el.classList.remove('ready'); $('#lpSwap').hidden = true; return; }
     el.textContent = `${info.provider || provLabel(info.providerIdx || 0)}${standby ? ` · backup ready on ${standby}${differs ? ' (a different broadcast)' : ''}` : coming ? ` · connecting a backup on ${coming}…` : rec ? ` · no backup: ${rec} is recording` : two ? ' · no backup' : ''}`;
     el.classList.toggle('ready', !!standby);
     $('#lpSwap').hidden = !standby;
   }
   async function pollSession() {
-    if (!sid || $('#livePlayer').hidden) return;
+    if (!sid || direct || $('#livePlayer').hidden) return;
     const mine = sid;
     const v = $('#liveVideo'), ahead = v && v.buffered.length ? Math.max(0, v.buffered.end(v.buffered.length - 1) - v.currentTime) : 0;
     try { const st = await api(`/live/session?sid=${mine}&ahead=${ahead.toFixed(1)}`); if (mine === sid) { sess = st; showSource({ provider: st.provider, providerIdx: st.providerIdx }); } } catch { /* next time */ }
@@ -604,10 +612,106 @@ const Live = (() => {
   let generation = 0, retryTimer;
   function stopFeed() {
     generation++;
-    clearTimeout(retryTimer); clearTimeout(delayTimer);
+    clearTimeout(retryTimer); clearTimeout(delayTimer); clearTimeout(waitTimer);
     delayNow = 0;
+    if (direct) { const d = direct; direct = null; try { d.hls.destroy(); } catch { /* gone */ } api('/live/direct/stop', { sid: d.sid }).catch(() => {}); }
     sid = null; sess = null;
     if (feed) { feed.stop(); feed = null; }
+  }
+  // what simple mode plays itself: HLS (unless set to the continuous stream), at the channel's own size and frame rate, without the
+  // AI enlarging (those need the conversion)
+  const simple = () => cfg.livePlayback !== 'full';
+  const canDirect = () => simple() && !directOff.has(current.id) && typeof Hls !== 'undefined' && Hls.isSupported() && cfg.liveFormat !== 'ts'
+    && liveMaxH >= 1080 && cfg.liveFps !== '30' && !vsrWanted();
+  let waitTimer = null;
+  /** Play the channel with the window's HLS player (simple mode). */
+  function startDirect() {
+    const mine = current, gen = generation, key = `live:${mine.id}`, t0 = performance.now();
+    sid = Math.random().toString(36).slice(2, 12) + Date.now().toString(36); sess = null;
+    const hls = new Hls({
+      // how far behind live it plays: two or three of the provider's segments (Settings > Live delay), and up to a minute ready ahead
+      liveSyncDurationCount: cfg.liveDelay === 'low' ? 2 : 3, maxBufferLength: cfg.liveDelay === 'stable' ? 60 : 30, maxMaxBufferLength: 120,
+      backBufferLength: 30, enableWorker: true, lowLatencyMode: false, startFragPrefetch: true,
+      // a refusal (4xx) isn't retried (it waits for a free connection below); a provider slow to answer is, with growing pauses
+      playlistLoadPolicy: { default: { maxTimeToFirstByteMs: 10000, maxLoadTimeMs: 20000, timeoutRetry: { maxNumRetry: 4, retryDelayMs: 0, maxRetryDelayMs: 0 },
+        errorRetry: { maxNumRetry: 6, retryDelayMs: 1000, maxRetryDelayMs: 8000 } } },
+      fragLoadPolicy: { default: { maxTimeToFirstByteMs: 10000, maxLoadTimeMs: 60000, timeoutRetry: { maxNumRetry: 4, retryDelayMs: 0, maxRetryDelayMs: 0 },
+        errorRetry: { maxNumRetry: 8, retryDelayMs: 1000, maxRetryDelayMs: 8000 } } },
+    });
+    direct = { hls, sid, mine, media: 0, failed: false };
+    const d = direct;
+    $('#lpSrc').hidden = false; $('#lpSwap').hidden = true;
+    $('#lpSrc').textContent = `${provLabel(providerIdx(mine.id)) || 'Provider'} · simple mode`;
+    $('#lpSrc').classList.remove('ready');
+    hls.on(Hls.Events.MANIFEST_PARSED, (e, m) => {
+      const lv = (m.levels || []).map((l) => `${l.height || '?'}p ${Math.round((l.bitrate || 0) / 1000)} kbit/s ${l.videoCodec || ''}/${l.audioCodec || ''}`);
+      Diag.log('live.direct.manifest', { key, levels: lv.slice(0, 4), ms: Math.round(performance.now() - t0) });
+    });
+    let firstFrag = true;
+    hls.on(Hls.Events.FRAG_BUFFERED, (e, f) => {
+      if (!firstFrag) return;
+      firstFrag = false;
+      const l = hls.levels && hls.levels[hls.currentLevel >= 0 ? hls.currentLevel : 0];
+      Diag.log('live.firstbyte', { key, ms: Math.round(performance.now() - t0), mode: 'direct', via: 'hls', height: l ? l.height : null, video: l ? l.videoCodec : '', audio: l ? l.audioCodec : '',
+        kbps: l && l.bitrate ? Math.round(l.bitrate / 1000) : null, segS: f && f.frag ? Math.round(f.frag.duration) : null });
+    });
+    hls.on(Hls.Events.ERROR, (e, x) => {
+      if (direct !== d || generation !== gen) return;
+      Diag.log('live.direct.error', { key, type: x.type, details: x.details, fatal: !!x.fatal, code: x.response && x.response.code ? x.response.code : undefined });
+      if (!x.fatal) return;
+      const codec = /Codec|codec/.test(x.details || '') || x.details === 'manifestIncompatibleCodecsError';
+      if (x.type === Hls.ErrorTypes.MEDIA_ERROR && !codec && d.media < 2) {
+        // (the usual cure for a decoding hiccup: once as it is, then with the sound's format swapped)
+        if (d.media++ === 1) hls.swapAudioCodec();
+        hls.recoverMediaError();
+        return;
+      }
+      if (codec || x.type === Hls.ErrorTypes.MEDIA_ERROR) return toConversion(`can’t decode it here (${x.details})`);
+      directFailed(x);
+    });
+    hls.loadSource(`/api/live/direct/ch/${mine.id}.m3u8?sid=${sid}`);
+    hls.attachMedia(video);
+    hls.once(Hls.Events.MANIFEST_PARSED, () => video.play().catch(() => {}));
+  }
+  /** Simple mode can't play this channel here: the conversion plays it instead (alone: no backup copy in simple mode). */
+  function toConversion(why) {
+    if (!current) return;
+    directOff.add(current.id);
+    Diag.log('live.direct.fallback', { key: `live:${current.id}`, why: String(why).slice(0, 120) });
+    tune(true, current);
+  }
+  /** The provider wouldn't give the stream (or stopped): why, from the server; a full account waits for a free connection, as the
+   *  phone does, and starts the moment there is one (it counts a connection just closed for up to a minute). */
+  async function directFailed(x) {
+    const mine = current, gen = generation;
+    const code = x.response && x.response.code;
+    // no HLS for this channel (a 404 for its playlist, or something else sent instead): its continuous stream, through the conversion
+    if (code === 415 || code === 404) return toConversion(code === 404 ? 'no HLS playlist (404)' : 'not an HLS playlist');
+    stopFeed(); const myGen = generation;
+    const r = await api(`/live/direct/why?id=${mine.id}`).catch(() => null);
+    if (generation !== myGen || current !== mine) return;
+    Diag.log('live.direct.why', { key: `live:${mine.id}`, kind: r && r.kind, code, active: r && r.active, max: r && r.max });
+    if (r && r.kind === 'refused') {
+      // (a provider that refuses with connections to spare, or never frees one: three waits, then it says so)
+      const w = directWaits.get(mine.id) || { n: 0, since: Date.now() };
+      directWaits.set(mine.id, w);
+      if (w.n++ < 3 && Date.now() - w.since < 120000) return waitForConnection(mine, r, Date.now());
+    }
+    giveUp((r && r.reason) || 'The provider stopped sending this channel.');
+  }
+  function waitForConnection(mine, r, since) {
+    const waited = Math.round((Date.now() - since) / 1000);
+    if (Date.now() - since > 90000) { Diag.log('live.direct.wait', { key: `live:${mine.id}`, freed: false, waitedS: waited }); return giveUp(r.reason); }
+    status('spin', `Waiting for a free connection… Your provider counts ${r.max ? `${r.active} of ${r.max}` : 'all'} in use: another device, StreamSnap on your phone, or the last stream, which the provider keeps counting for up to a minute.${waited ? ` (${waited} s)` : ''}`);
+    const myGen = generation;
+    waitTimer = setTimeout(async () => {
+      if (generation !== myGen || current !== mine || $('#livePlayer').hidden) return;
+      const n = await api(`/live/direct/why?id=${mine.id}`).catch(() => null);
+      if (generation !== myGen || current !== mine) return;
+      if (n && n.max > 0 && n.active != null && n.active < n.max) { Diag.log('live.direct.wait', { key: `live:${mine.id}`, freed: true, waitedS: Math.round((Date.now() - since) / 1000) }); return tune(true, mine); }
+      waitForConnection(mine, n && n.kind === 'refused' ? n : r, since);
+    }, 3000);
+    watchdog(120000);
   }
   /** Start the current channel: through the buffered feed, or (if this browser can't) by handing the video element the URL. */
   function startFeed() {
@@ -615,11 +719,12 @@ const Live = (() => {
     vsrNow = ''; vsrSource = '';
     if (!vsrInfo || !vsrInfo.checked) refreshVsrInfo();
     paintVsr();
+    if (canDirect()) return startDirect();
     if (mseOff || !window.MediaSource || typeof LiveFeed === 'undefined') { video.src = streamUrl(); return; }
     const mine = current;
     srcInfo = { fps: 0, capped: false };
     sid = Math.random().toString(36).slice(2, 12) + Date.now().toString(36); sess = null;   // a new tune: a new session at the server
-    const alts = altsOf(current);
+    const alts = simple() ? [] : altsOf(current);   // (simple mode: no copy kept ready, nothing to switch to)
     $('#lpSrc').hidden = true; $('#lpSwap').hidden = true;
     feed = LiveFeed(video, {
       cushion: cushion(),
@@ -950,7 +1055,8 @@ const Live = (() => {
     if (reason === 'dropped') {
       // Restarting never helped here: the same channel dropped as many frames after every restart, and each one cost a few seconds
       // of black. What does help is fewer frames: a 60 fps channel converted to an even 30 plays smoothly on a computer that can't.
-      if (srcInfo.fps > 31 && !srcInfo.capped && cfg.liveFps === 'auto' && !cfg.liveFpsCut) {
+      // (simple mode plays the channel as it is: nothing to convert to 30, so only the warning below)
+      if (!direct && srcInfo.fps > 31 && !srcInfo.capped && cfg.liveFps === 'auto' && !cfg.liveFpsCut) {
         cfg.liveFpsCut = true; api('/config', { liveFpsCut: true }).catch(() => {});
         Diag.log('live.fps30', { key: `live:${current.id}`, fps: srcInfo.fps });
         warn.replaceChildren(h('span', {}, `This computer was dropping frames at ${srcInfo.fps} fps, so ${srcInfo.fps} fps channels now play at 30 for a smoother picture.`),
@@ -1004,12 +1110,12 @@ const Live = (() => {
       tune(true, current);
     } else if (r.verdict === 'local') bufferNote(r.text);
   });
-  const playingAgain = () => { autoRetries = 0; clearTimeout(startTimer); BufferInfo.stop(); localStrikes = 0; resume.stop(); status(null); };
+  const playingAgain = () => { if (current) directWaits.delete(current.id); autoRetries = 0; clearTimeout(startTimer); BufferInfo.stop(); localStrikes = 0; resume.stop(); status(null); };
   const resume = ResumeWatch(video, playingAgain);   // (when 'playing' never comes: watch.js)
   video.addEventListener('playing', playingAgain);
   video.addEventListener('waiting', () => { status('spin', 'Buffering…'); watchdog(25000); watchBuffering(); resume.start(); });
   video.addEventListener('error', async () => {
-    if (!video.getAttribute('src') || !current) return;
+    if (!video.getAttribute('src') || !current || direct) return;   // (simple mode: its player reports its own errors)
     const id = current.id, tuneId = generation;
     const r = await api('/live/why?id=' + id).catch(() => null);
     if (generation === tuneId && current && current.id === id) giveUp((r && r.reason) || 'Couldn’t play this channel.');
