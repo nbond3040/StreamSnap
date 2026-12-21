@@ -36,7 +36,6 @@ const DEFAULTS = {
   liveBackup: 'on',            // on (with two providers: keep the same channel on the other one connected, to switch to) | off
   livePlayback: 'simple',      // simple (the window plays the provider's HLS itself, like the phone: no conversion, no backup copy, no switching) | full
   livePlaybackSet: false,      // chosen in Settings since the picture starts fast and the better provider plays first (Dec 21): until then, simple
-  liveLayout: 'dropdowns',     // Live TV pickers: dropdowns (a bar on top) | grouped (a sidebar) | drilldown
   liveTextSize: 'large',       // Live TV text: standard | large | xlarge
   liveTidyNames: true,         // drop country prefixes like "US| " from channel names
   tmdbKey: '',                 // optional: enables "More in this collection" (sequels) on movie pages
@@ -70,7 +69,9 @@ const DEFAULTS = {
   downloadDir: '',             // where downloads and recordings are saved ('' = ~/Videos/StreamSnap)
   themeColor: 'violet',        // see COLORS in public/app.js, or 'custom'
   themeCustomHue: 200,         // the custom colour's hue (0-359), Settings > General
-  themeCustomTint: true,       // custom colour: tint the background too (false: neutral grey surfaces)
+  themeCustomTint: true,       // (before themeSecond: false meant neutral grey surfaces)
+  themeSecond: '',             // the custom colour's partner, for the background and panels: auto | opposite | grey | own ('' = auto, or grey when the tint was off)
+  themeSecondHue: 235,         // ... its hue when it's the viewer's own (0-359)
   themeMode: 'dark',           // dark | light | system
   pureBlack: false,            // true-black backgrounds in dark mode
   uiRaster: 'cpu',             // Linux: the app's pages drawn on the processor (cpu) or the graphics card (gpu)

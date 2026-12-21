@@ -10,7 +10,7 @@
 <script>try {
   var a = JSON.parse(localStorage.getItem("ss.appearance") || "{}"), d = document.documentElement.dataset;
   d.color = a.color || "violet"; d.black = a.black ? "1" : "0";
-  if (a.color === "custom") { var r = document.documentElement.style, hu = Number(a.hue) || 0; r.setProperty("--h", hu); r.setProperty("--ah", hu); r.setProperty("--sat", a.tint === false ? "7%" : "48%"); }
+  if (a.color === "custom" && a.vars) for (var v in a.vars) document.documentElement.style.setProperty(v, a.vars[v]);
   d.mode = a.mode === "system" ? (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark") : (a.mode || "dark");
 } catch (e) {}</script>
 <link rel="preload" href="/fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>

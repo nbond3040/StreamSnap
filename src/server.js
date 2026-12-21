@@ -843,6 +843,19 @@ function createServer(port) {
         return await new xtream.Xtream({ url: b.url, user: b.user, pass: b.pass || (b.second ? cfg.xtream2Pass : cfg.xtreamPass) }).account();
       } catch (e) { throw new HttpError(400, e.message); }
     },
+    // Settings: each provider's account, how many of its connections are in use, and by whom (this app: a channel, a recording; else another device)
+    async 'GET /api/live/connections'() {
+      const cfg = config.loadConfig();
+      return Promise.all(providers.list(cfg).map(async (p) => {
+        const base = { idx: p.idx, label: p.label };
+        let acc; try { acc = await p.client.account(); } catch (e) { return { ...base, error: e.message }; }
+        const recs = [...offline.active.values()].filter((a) => a.kind === 'rec' && a.channelId != null && providers.providerOf(a.channelId) === p.idx);
+        const playing = [...[...livedirect._sessions.values()].map((s) => s.id), ...[...livesession._sessions.values()].filter((s) => s.active && !s.active.closed).map((s) => s.active.id)]
+          .find((id) => providers.providerOf(id) === p.idx);
+        const ours = providers.holding(p.idx) + recs.length;
+        return { ...base, status: acc.status, expires: acc.expires, max: acc.maxConnections, ours, used: Math.max(ours, acc.active || 0), playing: playing == null ? '' : providers.nameOf(playing), recording: recs.length };
+      }));
+    },
     async 'GET /api/live/browse'() {
       const cfg = config.loadConfig();
       if (!providers.configured(cfg)) return { configured: false };

@@ -1,12 +1,12 @@
 'use strict';
-/* Settings: sections listed on the left, and a search over every setting. Each section shows its everyday settings first and
+/* Settings: the sections along the top, and a search over every setting. Each section shows its everyday settings first and
    the rest under Advanced, which opens in place. Everything saves as it's changed; keys and passwords save with their own
    button. Searching finds Advanced settings too, by everyday words as well as their names, and they can be changed right in the
    results; Enter (or the path above a result) opens it in its section.
    #/settings/<section>[/<setting id>]: the setting is brought into view and highlighted (Advanced opened for it). */
 const SETTINGS_SECTIONS = [
-  ['general', 'General'], ['accounts', 'Accounts'], ['movies', 'Movies & Shows'], ['live', 'Live TV'],
-  ['playback', 'Playback'], ['downloads', 'Downloads'], ['remote', 'Phone remote'], ['help', 'Help & diagnostics'],
+  ['general', 'General'], ['accounts', 'Accounts'], ['movies', 'Movies and shows'], ['live', 'Live TV'],
+  ['playback', 'Playback'], ['downloads', 'Downloads'], ['remote', 'Phone remote'], ['help', 'Help'],
 ];
 const advOpen = (sec, v) => { try { if (v === undefined) return localStorage.getItem('ss.adv.' + sec) === '1'; localStorage.setItem('ss.adv.' + sec, v ? '1' : '0'); } catch { /* optional */ } return false; };
 
@@ -24,7 +24,7 @@ async function settings(sectionId, focusId) {
   };
   async function save(patch) {
     Object.assign(cfg, patch);
-    try { Object.assign(cfg, await api('/config', patch)); saved('✓ Saved'); return true; }
+    try { Object.assign(cfg, await api('/config', patch)); saved('Saved'); return true; }
     catch (e) { saved(e.message, true); return false; }
   }
 
@@ -80,25 +80,38 @@ async function settings(sectionId, focusId) {
     return `#${f(0)}${f(8)}${f(4)}`;
   };
   function colorPicker() {
-    const box = h('div', {});
+    const box = h('div', { class: 'set-colors' });
     const chip = (id, name, dot) => h('button', { type: 'button', class: 'set-chip' + (appearance.color === id ? ' on' : ''), 'aria-pressed': String(appearance.color === id),
       onclick: () => { applyAppearance({ color: id }); save({ themeColor: id }); draw(); } }, h('span', { class: 'dot', style: `background:${dot}` }), name);
-    function custom() {
-      const hue = Number(appearance.hue ?? 200);
-      const hex = h('input', { type: 'text', value: hexOf(hue), 'aria-label': 'Accent colour as hex', class: 'set-hex', spellcheck: false });
-      const slider = h('input', { type: 'range', min: 0, max: 359, value: hue, class: 'hue', 'aria-label': 'Accent hue' });
-      slider.oninput = () => { applyAppearance({ hue: Number(slider.value) }); hex.value = hexOf(Number(slider.value)); };
-      slider.onchange = () => save({ themeCustomHue: Number(slider.value) });
-      hex.onchange = () => { const v = hueOf(hex.value); if (v == null) { hex.value = hexOf(Number(slider.value)); return toast('Use a colour like #3fa7ff (greys have no hue)'); } slider.value = v; applyAppearance({ hue: v }); save({ themeCustomHue: v }); };
-      const pick = window.EyeDropper && h('button', { type: 'button', class: 'btn ghost sm', onclick: async () => {
+    // a hue: a slider, a hex box, and picking one off the screen
+    const hueRow = (label, get, set, done) => {
+      const hex = h('input', { type: 'text', value: hexOf(get()), 'aria-label': `${label} as hex`, class: 'set-hex', spellcheck: false });
+      const slider = h('input', { type: 'range', min: 0, max: 359, value: get(), class: 'hue', 'aria-label': label });
+      const to = (v) => { slider.value = v; hex.value = hexOf(v); set(v); };
+      slider.oninput = () => to(Number(slider.value)); slider.onchange = () => done(Number(slider.value));
+      hex.onchange = () => { const v = hueOf(hex.value); if (v == null) { hex.value = hexOf(get()); return toast('Use a color like #3fa7ff (grays have no hue)'); } to(v); done(v); };
+      const pick = window.EyeDropper && h('button', { type: 'button', class: 'btn ghost', onclick: async () => {
         try { const r = await new window.EyeDropper().open(); hex.value = r.sRGBHex; hex.onchange(); } catch { /* cancelled */ }
       } }, 'Pick from screen');
-      const tint = h('button', { type: 'button', class: 'switch', 'aria-label': 'Tint the background too', 'aria-pressed': String(appearance.tint !== false),
-        onclick: () => { const v = appearance.tint === false; applyAppearance({ tint: v }); tint.setAttribute('aria-pressed', String(v)); save({ themeCustomTint: v }); } });
+      return h('div', { class: 'set-hue' }, slider, h('div', { class: 'set-inline' }, hex, pick));
+    };
+    function custom() {
+      const SECOND = [['auto', 'Automatic'], ['opposite', 'Opposite'], ['grey', 'Gray'], ['own', 'My own']];
+      const SAY = { auto: 'StreamSnap picks one that goes with your color.', opposite: 'The color straight across the wheel from yours.', grey: 'No second color: neutral gray behind everything.', own: 'Any color you like.' };
+      const mode = secondMode(appearance);
+      const choose = (v) => {
+        // (their own starts from what's on screen, not from some other colour)
+        const next = v === 'own' && mode !== 'own' ? { second: v, hue2: mode === 'grey' ? partnerOf(hue360(appearance.hue)) : Number(appearance.vars['--h']) } : { second: v };
+        applyAppearance(next); save({ themeSecond: v, ...(next.hue2 == null ? {} : { themeSecondHue: next.hue2 }) }); draw();
+        const b = box.querySelector('.set-second button.on'); if (b) b.focus({ preventScroll: true });
+      };
       return h('div', { class: 'set-custom' },
-        h('label', { class: 'set-name' }, 'Accent colour', slider),
-        h('div', { class: 'set-inline' }, h('span', { class: 'set-hint', style: 'margin:0' }, 'Hex'), hex, pick),
-        h('div', { class: 'set-row' }, h('div', { class: 'set-lab' }, h('div', { class: 'set-name' }, 'Tint the background too'), h('div', { class: 'set-hint' }, 'Off: neutral dark grey, only the accent coloured.')), tint));
+        h('div', { class: 'set-pair', 'aria-hidden': 'true' }),
+        h('div', { class: 'set-pick' }, h('div', { class: 'set-name' }, 'Main color'), h('div', { class: 'set-hint' }, 'The active tab, buttons and highlights.'),
+          hueRow('Main color', () => hue360(appearance.hue, 200), (v) => applyAppearance({ hue: v }), (v) => save({ themeCustomHue: v }))),
+        h('div', { class: 'set-pick' }, h('div', { class: 'set-name' }, 'Second color'), h('div', { class: 'set-hint' }, `The background and panels. ${SAY[mode]}`),
+          h('div', { class: 'seg2 set-second', role: 'group', 'aria-label': 'Second color' }, SECOND.map(([v, label]) => h('button', { type: 'button', class: v === mode ? 'on' : '', 'aria-pressed': String(v === mode), onclick: () => choose(v) }, label))),
+          mode === 'own' && hueRow('Second color', () => hue360(appearance.hue2, 235), (v) => applyAppearance({ hue2: v }), (v) => save({ themeSecondHue: v }))));
     }
     function draw() {
       const presets = Object.entries(COLORS).map(([id, c]) => chip(id, c.name, `linear-gradient(105deg, hsl(${c.ah} ${c.asat}% 40%) 50%, hsl(${c.h} ${c.sat}% 24%) 50%)`));
@@ -109,39 +122,77 @@ async function settings(sectionId, focusId) {
     return box;
   }
 
-  // ---- Live TV providers: a card each, with what the provider says about the account; Edit opens the login ----
-  function provider(second) {
+  // ---- Live TV providers: side by side on their two colours, with their connections in use right now; Edit opens the login ----
+  function login(second) {
     const k = second ? 'xtream2' : 'xtream', set = !!cfg[`${k}Url`], name = cfg[`${k}Name`] || `Provider ${second ? 2 : 1}`;
-    const dot = h('span', { class: 'set-dot' }), status = h('div', { class: 'set-hint' });
-    const form = h('div', { class: 'set-provform', hidden: true });
-    const out = h('span', { class: 'set-hint', style: 'margin:0' });
-    const url = h('input', { type: 'text', value: cfg[`${k}Url`] || '', placeholder: second ? 'http://example.org:8080' : 'http://example.com:8080', 'aria-label': 'Server URL', spellcheck: false });
+    const out = h('span', { class: 'set-hint', role: 'status' });
+    const url = h('input', { type: 'text', value: cfg[`${k}Url`] || '', placeholder: 'http://example.com:8080', 'aria-label': 'Server URL', spellcheck: false });
     const user = h('input', { type: 'text', value: cfg[`${k}User`] || '', placeholder: 'Username', 'aria-label': 'Username', autocomplete: 'off', spellcheck: false });
     const pass = h('input', { type: 'password', placeholder: cfg[`has${second ? 'Xtream2' : 'Xtream'}Pass`] ? 'Password saved. Type a new one to replace it' : 'Password', 'aria-label': 'Password', autocomplete: 'off' });
-    const test = async (u, us, pw, el, d) => {
-      el.textContent = 'Checking…';
+    const test = async () => {
+      out.textContent = 'Checking…';
       try {
-        const r = await api('/live/test', { url: u, user: us, pass: pw, second });
-        if (d) d.className = 'set-dot ok';
-        el.textContent = [`Connected · ${r.status}`, r.maxConnections && `${r.maxConnections} connection${r.maxConnections > 1 ? 's' : ''}`, r.expires && `expires ${new Date(r.expires).toLocaleDateString()}`].filter(Boolean).join(' · ');
-        return true;
-      } catch (e) { if (d) d.className = 'set-dot bad'; el.textContent = e.message; return false; }
+        const r = await api('/live/test', { url: url.value.trim(), user: user.value.trim(), pass: pass.value, second });
+        out.textContent = [`It works: ${r.status.toLowerCase()}`, r.maxConnections && `${r.maxConnections} connection${r.maxConnections > 1 ? 's' : ''}`, r.expires && `expires ${new Date(r.expires).toLocaleDateString([], { month: 'long', day: 'numeric', year: 'numeric' })}`].filter(Boolean).join(', ') + '.';
+      } catch (e) { out.textContent = e.message; }
     };
-    form.append(url, user, pass, h('div', { class: 'set-inline' },
-      h('button', { type: 'button', class: 'btn sm', onclick: async () => {
-        if (!url.value.trim()) return url.focus();
-        if (await save({ [`${k}Url`]: url.value.trim(), [`${k}User`]: user.value.trim(), [`${k}Pass`]: pass.value })) render();
-      } }, 'Save'),
-      h('button', { type: 'button', class: 'btn ghost sm', onclick: () => test(url.value.trim(), user.value.trim(), pass.value, out) }, 'Test connection'),
-      set && h('button', { type: 'button', class: 'btn ghost sm', onclick: async () => {
+    return h('form', { class: 'set-login', onsubmit: async (e) => {
+      e.preventDefault();
+      if (!url.value.trim()) return url.focus();
+      if (await save({ [`${k}Url`]: url.value.trim(), [`${k}User`]: user.value.trim(), [`${k}Pass`]: pass.value })) render();
+    } }, h('div', { class: 'set-name' }, set ? `${name}’s login` : second ? 'Your second provider' : 'Your Live TV provider (Xtream Codes)'),
+    h('div', { class: 'set-fields' }, url, user, pass), h('div', { class: 'set-inline' },
+      h('button', { type: 'submit', class: 'btn' }, 'Save'),
+      h('button', { type: 'button', class: 'btn ghost', onclick: test }, 'Test connection'),
+      set && h('button', { type: 'button', class: 'btn ghost', onclick: async () => {
         if (!confirm(`Remove ${name}? ${second ? 'Its channels leave the lists.' : 'Live TV turns off unless a second provider is set up.'}`)) return;
         if (await save({ [`${k}Url`]: '', [`${k}User`]: '' })) render();
       } }, 'Remove'), out));
-    const edit = h('button', { type: 'button', class: 'btn ghost sm', 'aria-expanded': 'false', onclick: () => { form.hidden = !form.hidden; edit.setAttribute('aria-expanded', String(!form.hidden)); if (!form.hidden) url.focus(); } },
-      set ? 'Edit' : second ? 'Add second provider' : 'Set up');
-    if (set) test(cfg[`${k}Url`], cfg[`${k}User`], '', status, dot);
-    else status.textContent = second ? 'Optional. Channels from both show together, and the other one is kept ready as a backup while you watch.' : 'Not set up: Live TV is off.';
-    return h('div', { class: 'set-provwrap' }, h('div', { class: 'set-prov' }, dot, h('div', { class: 'set-lab' }, h('div', { class: 'set-name' }, set ? name : second ? 'Second provider' : 'Live TV provider (Xtream Codes)'), status), edit), form);
+  }
+  let connTimer = null;
+  function connections() {
+    const have = [false, true].filter((second) => cfg[second ? 'xtream2Url' : 'xtreamUrl']);
+    const forms = h('div', { class: 'set-logins' }), box = h('div', { class: 'set-provs' });
+    if (!have.length) { box.append(h('section', { class: 'set-card' }, login(false))); return box; }
+    const open = (second, btn) => {
+      const now = forms.firstChild && forms.dataset.of === String(second);
+      box.querySelectorAll('[aria-expanded]').forEach((b) => b.setAttribute('aria-expanded', 'false'));
+      if (now) { forms.replaceChildren(); return; }
+      const f = login(second); forms.dataset.of = String(second); forms.replaceChildren(f); btn.setAttribute('aria-expanded', 'true'); f.querySelector('input').focus();
+    };
+    const cells = have.map((second) => {
+      const big = h('b', { class: 'big' }, '·/·'), what = h('span', { class: 'what' }, 'Checking…'), when = h('span', { class: 'when' }, ' ');
+      const edit = h('button', { type: 'button', class: 'btn field', 'aria-expanded': 'false', onclick: () => open(second, edit) }, 'Edit login');
+      return { idx: second ? 1 : 0, big, what, when, el: h('div', { class: 'conn' }, h('div', { class: 'conn-top' }, h('strong', {}, cfg[`${second ? 'xtream2' : 'xtream'}Name`] || `Provider ${second ? 2 : 1}`), edit), h('div', { class: 'conn-mid' }, big, what), when) };
+    });
+    const art = h('div', { class: 'conn-art', 'aria-hidden': 'true' });
+    if (cells.length > 1) art.innerHTML = '<i></i><svg viewBox="0 0 100 100" preserveAspectRatio="none"><path d="M56 0L47 100" stroke="#fff" stroke-width="4" vector-effect="non-scaling-stroke"/></svg>';
+    const add = have.length < 2 && h('button', { type: 'button', class: 'btn field', 'aria-expanded': 'false', onclick: () => open(!have[0], add) }, 'Add a second provider');
+    if (add) cells.push({ idx: -1, el: h('div', { class: 'conn conn-add' }, h('span', { class: 'what' }, h('strong', {}, 'With a second provider'), 'the better copy of each channel plays, and the other takes over when one stops.'), add) });
+    const paint = async () => {
+      let list; try { list = await api('/live/connections'); } catch (e) { for (const c of cells) if (c.idx >= 0) c.what.textContent = e.message; return; }
+      const both = list.length > 1;
+      for (const c of cells) {
+        const p = list.find((x) => x.idx === c.idx); if (!p) continue;
+        if (p.error) { c.big.textContent = '–'; c.what.replaceChildren(h('strong', {}, 'Not answering'), p.error); c.when.textContent = ' '; continue; }
+        const other = Math.max(0, p.used - p.ours);
+        c.big.textContent = `${p.used}/${p.max || '?'}`;
+        c.what.replaceChildren(...(p.ours ? [h('strong', {}, 'In use by this computer'), p.playing ? `${p.playing}, playing now` : p.recording ? 'Recording' : 'Kept ready'] : other ? [h('strong', {}, 'In use somewhere else'), 'Another device or app is watching'] : [h('strong', {}, 'Free'), both ? 'Plays any channel it has the better copy of' : 'Ready when you are']));
+        const day = p.expires && new Date(p.expires), soon = p.expires && p.expires - Date.now() < 7 * 86400000;
+        c.when.textContent = !/^active$/i.test(p.status) ? `The provider says this account is ${p.status.toLowerCase()}` : day ? `${soon ? 'Expires soon: ' : 'Expires '}${day.toLocaleDateString([], { month: 'long', day: 'numeric', year: 'numeric' })}` : 'No end date';
+      }
+    };
+    box.append(h('section', { class: 'conns' + (have.length > 1 ? ' two' : ''), 'aria-label': 'Connections right now' }, art, ...cells.map((c) => c.el)), forms);
+    paint(); clearInterval(connTimer);
+    connTimer = setInterval(() => { if (!box.isConnected) return clearInterval(connTimer); if (!document.hidden && !document.body.classList.contains('playing')) paint(); }, 20000);
+    return box;
+  }
+  /** What the choices below come to: do channels play as they're sent, or does this computer convert them first? */
+  function playSummary() {
+    const why = cfg.livePlayback === 'full' ? 'Because Playback is set to Full.' : cfg.liveFps === '30' ? 'Because Frame rate is set to 30.' : cfg.liveFormat === 'ts' ? 'Because Stream format is set to continuous.' : '';
+    const ai = cfg.liveVsr && !!(vsr && vsr.available);
+    return h('div', { class: 'set-sum' + (why ? ' conv' : ''), role: 'status' }, h('strong', {}, why ? 'Every channel is converted first' : 'Channels play directly'),
+      h('span', {}, why || (ai ? 'Only channels under 1080p go through the AI.' : 'Straight from the provider, nothing in between.')));
   }
 
   // ---- Help & diagnostics: what the log says about the last day, and the report to send ----
@@ -171,13 +222,13 @@ async function settings(sectionId, focusId) {
   const vsrOn = () => (cfg.liveVsr ? (cfg.liveVsrMode === 'ultra' ? 'ultra' : 'streaming') : 'off');
   const fpsNote = () => (cfg.liveFps === 'auto' && cfg.liveFpsCut
     ? h('span', {}, 'On now: this computer dropped frames on a 60 fps channel, so those play at 30. ', h('button', { type: 'button', class: 'btn ghost sm', onclick: async (e) => { if (await save({ liveFpsCut: false })) e.target.parentNode.textContent = 'It will check again the next time a 60 fps channel plays.'; } }, 'Try 60 fps again'))
-    : 'Automatic plays 60 fps channels at 30 once this computer is seen dropping frames (an even 30 looks smoother than a stuttering 60).');
+    : 'Automatic plays them as they’re sent, and goes to an even 30 only if this computer is seen dropping frames. Choose 30 if sports look choppy here.');
   const restartBtn = () => h('button', { type: 'button', class: 'btn ghost sm', onclick: async () => {
     try { await api('/app/restart', {}); toast('Restarting StreamSnap…'); } catch (e) { toast(e.message); }
   } }, 'Restart now');
-  // the sports on the home bar: a chip per league, on or off (kept in the leagues' own order)
+  // the sports in the menu: a chip per league, on or off (kept in the leagues' own order)
   function sportsPicker() {
-    const el = h('div', { class: 'sp-picker', role: 'group', 'aria-label': 'Sports on the home bar' });
+    const el = h('div', { class: 'sp-picker', role: 'group', 'aria-label': 'Sports in the menu' });
     SportsView.leagues().then(({ leagues }) => {
       const draw = () => el.replaceChildren(...leagues.map((l) => {
         const on = (cfg.sportsTabs || []).includes(l.key);
@@ -185,7 +236,7 @@ async function settings(sectionId, focusId) {
           onclick: async () => {
             const want = new Set(cfg.sportsTabs || []); on ? want.delete(l.key) : want.add(l.key);
             if (await save({ sportsTabs: leagues.map((x) => x.key).filter((k) => want.has(k)) })) { SportsView.renderNav(cfg.sportsTabs); draw(); }
-          } }, on ? '✓ ' : '+ ', l.name);
+          } }, l.name);
       }));
       draw();
     }, (e) => el.replaceChildren(h('span', { class: 'subtle' }, e.message)));
@@ -196,7 +247,7 @@ async function settings(sectionId, focusId) {
     // General
     { id: 'themeMode', sec: 'general', group: 'Appearance', label: 'Mode', keys: 'dark light system theme night',
       render: () => seg('themeMode', [['dark', 'Dark'], ['light', 'Light'], ['system', 'System']], { value: () => appearance.mode, onSet: async (v) => { applyAppearance({ mode: v }); await save({ themeMode: v }); render(); } }) },
-    { id: 'themeColor', sec: 'general', group: 'Appearance', label: 'Colour', wide: true, keys: 'color colour theme accent custom picker hue hex palette', render: colorPicker },
+    { id: 'themeColor', sec: 'general', group: 'Appearance', label: 'Color', wide: true, keys: 'color colour theme accent custom picker hue hex palette', render: colorPicker },
     { id: 'uiRaster', sec: 'general', adv: true, short: 'interface drawing', label: 'Interface drawing', keys: 'flicker flash white bars glitch crash gpu rasterization drawing graphics processor amd',
       hint: () => h('span', {}, 'Processor: steadier (pages flashed white and the window crashed on an AMD laptop chip). Applies after a restart. ', restartBtn()),
       when: () => info.desktop && info.desktop.app && info.desktop.linux, render: () => seg('uiRaster', [['cpu', 'Processor'], ['gpu', 'Graphics card']]) },
@@ -210,7 +261,7 @@ async function settings(sectionId, focusId) {
     { id: 'windowSystem', sec: 'general', adv: true, short: 'window system', label: 'Window system', keys: 'wayland x11 xwayland flicker scaling blurry window',
       hint: () => h('span', {}, 'X11 (the default) is the dependable one. Native Wayland can be sharper with display scaling, but on some laptops with two graphics chips its graphics process fails and everything is drawn on the processor. Applies after a restart. ', restartBtn()),
       when: () => info.desktop && info.desktop.app && info.desktop.wayland, render: () => seg('windowSystem', [['x11', 'X11 (XWayland)'], ['wayland', 'Native Wayland']], { onSet: (v) => save({ windowSystem: v, windowSystemSet: true }) }) },
-    { id: 'sportsTabs', sec: 'general', group: 'Home bar', label: 'Sports', wide: true, hint: 'A tab on the home bar for each: games, scores, teams and where to watch on your Live TV.',
+    { id: 'sportsTabs', sec: 'general', group: 'Sports', label: 'Sports', wide: true, hint: 'Each gets a place in the menu: games, scores, teams and where to watch on your Live TV. Home puts tonight’s game on top.',
       keys: 'sports nba nfl football college basketball cfb cbb ncaa hockey nhl baseball mlb wnba tabs home bar navigation', render: sportsPicker },
     { id: 'pureBlack', sec: 'general', group: 'Appearance', label: 'True black background', hint: 'Dark mode only. Saves power on OLED screens.', keys: 'oled amoled black dark',
       when: () => document.documentElement.dataset.mode === 'dark',
@@ -247,33 +298,30 @@ async function settings(sectionId, focusId) {
     { id: 'hdrPolicy', sec: 'movies', adv: true, short: 'HDR / Dolby Vision', label: 'HDR / Dolby Vision', hint: 'Avoid picks an SDR version when there is one.', keys: 'hdr dolby vision dv sdr colour color picture quality',
       render: () => seg('hdrPolicy', [['allow', 'Allow'], ['avoid', 'Avoid'], ['only', 'HDR only']]) },
     // Live TV
-    { id: 'providers', sec: 'live', group: 'Providers', label: 'Providers', bare: true, keys: 'xtream iptv provider server url username password login second backup connection test',
-      render: () => h('div', { class: 'set-provs' }, provider(false), cfg.xtreamUrl ? provider(true) : null) },
+    { id: 'providers', sec: 'live', group: 'Providers', label: 'Providers', bare: true, loose: true, keys: 'xtream iptv provider server url username password login second backup connection test', render: connections },
     { id: 'livePlayback', sec: 'live', group: 'Watching', label: 'Playback', keys: 'simple full mode direct backup conversion stutter smooth stalls buffering hls',
-      hint: 'Simple plays the provider’s stream as it is, the way the phone app does: smoothest, with no backup copy and no switching. Full keeps the other provider’s copy ready to switch to and converts every channel (needed for RTX Video Super Resolution and for lowering the quality).',
+      hint: 'Simple plays one stream and moves to another copy only if it dies. Full keeps a second copy running all the time and converts every channel.',
       render: () => seg('livePlayback', [['simple', 'Simple'], ['full', 'Full']], { onSet: async (v) => { await save({ livePlayback: v }); render(); } }) },
-    { id: 'liveDelay', sec: 'live', group: 'Watching', label: 'Live delay', hint: 'More rides out hiccups at the provider; less keeps you closer to live.', keys: 'delay buffer behind live latency stutter buffering',
-      render: () => seg('liveDelay', [['low', 'Low · 4 s'], ['balanced', 'Balanced · 8 s'], ['stable', 'Extra stable · 20 s']]) },
-    { id: 'liveVsr', sec: 'live', group: 'Watching', label: 'RTX Video Super Resolution',
+    { id: 'liveFps', sec: 'live', group: 'Watching', label: 'Frame rate', hint: fpsNote, keys: 'fps 60fps 30fps frames smooth stutter dropped frame rate picture quality original automatic',
+      render: () => seg('liveFps', [['auto', 'Automatic'], ['original', 'As sent'], ['30', '30']], { onSet: async (v) => { await save({ liveFps: v, liveFpsCut: false }); render(); } }) },
+    { id: 'liveDelay', sec: 'live', group: 'Watching', label: 'Distance from live', hint: 'Further back rides out longer hiccups at the provider: 4, 8 or 20 seconds.', keys: 'delay buffer behind live latency stutter buffering',
+      render: () => seg('liveDelay', [['low', 'Close'], ['balanced', 'Balanced'], ['stable', 'Extra stable']]) },
+    { id: 'liveVsr', sec: 'live', group: 'Watching', label: 'AI upscaling',
       hint: () => (vsr && !vsr.available && vsr.installed ? h('span', {}, h('b', {}, 'Not working right now: '), vsr.reason || vsr.detail, ' ', h('button', { type: 'button', class: 'btn ghost sm', onclick: async (e) => {
         e.target.disabled = true; e.target.textContent = 'Checking…';
         try { Object.assign(vsr, await api('/vsr/recheck', {})); } catch { /* the reason stays */ }
         render();
-      } }, 'Check again')) : 'NVIDIA’s AI model enlarges channels under 1080p on your graphics card. Also the AI button, or U, in the player.'),
+      } }, 'Check again')) : 'Sharpens channels under 1080p on your graphics card (RTX Video Super Resolution). 1080p channels are left alone. Also the AI button, or U, in the player.'),
       keys: 'vsr rtx nvidia ai upscale upscaling super resolution sharpen picture quality', when: () => !!(vsr && (vsr.available || vsr.installed)),
-      render: () => seg('liveVsr', [['off', 'Off'], ['streaming', 'Streaming ultra'], ['ultra', 'Ultra']], { value: vsrOn, onSet: (v) => save(v === 'off' ? { liveVsr: false } : { liveVsr: true, liveVsrMode: v }) }) },
+      render: () => seg('liveVsr', [['off', 'Off'], ['streaming', 'Streaming ultra'], ['ultra', 'Ultra']], { value: vsrOn, onSet: async (v) => { await save(v === 'off' ? { liveVsr: false } : { liveVsr: true, liveVsrMode: v }); render(); } }) },
     // Windows: the NVIDIA driver enlarges video in Chromium windows itself (StreamSnap's included): nothing to install, one switch
     { id: 'liveVsrWin', sec: 'live', group: 'Watching', label: 'RTX Video Super Resolution', keys: 'vsr rtx nvidia ai upscale upscaling super resolution sharpen picture quality',
       hint: 'On Windows NVIDIA’s driver does this for StreamSnap’s window: in the NVIDIA app, Graphics > Global settings > RTX Video Enhancement, turn on Super Resolution. It enlarges anything under the window’s size, Live TV and films alike.',
       when: () => !!(info.desktop && info.desktop.windows && info.encoder && info.encoder.nvenc && !(vsr && vsr.available)), render: () => h('span', { class: 'subtle' }, 'In the NVIDIA app') },
-    { id: 'liveTextSize', sec: 'live', group: 'Browsing channels', label: 'Text size', keys: 'font text size big large guide readable',
+    { id: 'liveTextSize', sec: 'live', group: 'The guide', label: 'Text size', keys: 'font text size big large guide readable',
       render: () => seg('liveTextSize', [['standard', 'Standard'], ['large', 'Large'], ['xlarge', 'Extra large']], { onSet: async (v) => { document.documentElement.dataset.livesize = v; await save({ liveTextSize: v }); } }) },
-    { id: 'liveLayout', sec: 'live', group: 'Browsing channels', label: 'Category list', keys: 'layout categories sidebar dropdown drill menu',
-      render: () => seg('liveLayout', [['dropdowns', 'Top bar'], ['grouped', 'Sidebar'], ['drilldown', 'Drill-down']]) },
-    { id: 'liveFps', sec: 'live', adv: true, short: 'frame rate', label: 'Frame rate', hint: fpsNote, keys: 'fps 60fps 30fps frames smooth stutter dropped frame rate picture quality',
-      render: () => seg('liveFps', [['auto', 'Automatic'], ['30', 'Always 30'], ['original', 'Original']], { onSet: async (v) => { await save({ liveFps: v, liveFpsCut: false }); } }) },
     { id: 'liveFormat', sec: 'live', adv: true, short: 'stream format', label: 'Stream format', hint: 'Segmented (HLS) streams pick up exactly where a dropped connection left off.', keys: 'hls ts format segmented continuous stream',
-      render: () => seg('liveFormat', [['auto', 'Automatic (HLS)'], ['ts', 'Continuous .ts']]) },
+      render: () => seg('liveFormat', [['auto', 'Automatic (HLS)'], ['ts', 'Continuous .ts']], { onSet: async (v) => { await save({ liveFormat: v }); render(); } }) },
     { id: 'liveBackup', sec: 'live', adv: true, short: 'backup stream', label: 'Backup stream', hint: 'With two providers: keeps the other provider’s copy ready for an instant switch at the same moment. Uses twice the data.', keys: 'backup standby failover switch second provider data',
       when: () => nProv() > 1 && cfg.livePlayback === 'full', render: () => toggle('liveBackup', 'Backup stream', { on: (v) => v !== 'off', to: (b) => (b ? 'on' : 'off') }) },
     { id: 'providerNames', sec: 'live', adv: true, short: 'provider names', label: 'Provider names', hint: 'Shown on categories and in the player, to tell the two apart.', keys: 'name label provider rename',
@@ -305,7 +353,7 @@ async function settings(sectionId, focusId) {
   const STATUS = {
     accounts: () => (cfg.hasRealDebridKey ? 'Real-Debrid connected' : 'Add your Real-Debrid key to start streaming'),
     movies: () => 'What Play picks, and what happens while you watch',
-    live: () => { const n = nProv(); return !n ? 'Not set up' : cfg.livePlayback !== 'full' ? `${n} provider${n > 1 ? 's' : ''} · simple playback` : n > 1 ? `2 providers · ${cfg.liveBackup === 'off' ? 'backup off' : 'the other one kept ready as a backup'}` : '1 provider'; },
+    live: () => '',
   };
 
   function row(it) {
@@ -317,14 +365,14 @@ async function settings(sectionId, focusId) {
 
   // ---- the page ----
   const search = h('input', { type: 'search', placeholder: 'Search settings', 'aria-label': 'Search settings', autocomplete: 'off', spellcheck: false });
-  const nav = h('nav', { class: 'set-nav', 'aria-label': 'Settings sections' });
+  const nav = h('nav', { class: 'tabs bare set-nav', 'aria-label': 'Settings sections' });
   const main = h('div', { class: 'set-main' });
   const chevron = () => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('width', '16'); s.setAttribute('height', '16'); s.setAttribute('aria-hidden', 'true'); s.innerHTML = '<path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.2"/>'; return s; };
 
   function drawNav(counts) {
     nav.replaceChildren(...SETTINGS_SECTIONS.map(([id, name]) => {
       const n = counts && counts[id];
-      return h('a', { href: `#/settings/${id}`, class: (id === sec && !counts ? 'on' : '') + (counts && !n ? ' none' : ''), 'aria-current': id === sec && !counts ? 'page' : null }, name, n ? h('b', {}, String(n)) : null);
+      return h('a', { href: `#/settings/${id}`, class: 'tab' + (id === sec && !counts ? ' on' : '') + (counts && !n ? ' none' : ''), 'aria-current': id === sec && !counts ? 'page' : null }, name, n ? h('b', {}, String(n)) : null);
     }));
   }
 
@@ -334,14 +382,18 @@ async function settings(sectionId, focusId) {
     drawNav();
     const items = live().filter((it) => it.sec === sec);
     const groups = [...new Set(items.filter((it) => !it.adv).map((it) => it.group))];
-    const out = [h('div', { class: 'set-head' }, h('div', {}, h('h1', {}, secName(sec)), STATUS[sec] && h('p', {}, STATUS[sec]())), savedEl)];
-    for (const g of groups) out.push(h('section', { class: 'set-card' }, g && h('h2', {}, g), ...items.filter((it) => !it.adv && it.group === g).map(row)));
+    const about = STATUS[sec] && STATUS[sec](), out = about ? [h('p', { class: 'set-about' }, about)] : [];
+    for (const g of groups) {
+      const its = items.filter((it) => !it.adv && it.group === g);
+      if (its.every((it) => it.loose)) { out.push(...its.map(row)); continue; }   // (its own panels, not rows on a card)
+      out.push(h('section', { class: 'set-card', 'aria-label': g || secName(sec) }, sec === 'live' && g === 'Watching' ? playSummary() : g && its.length > 1 && h('h2', {}, g), ...its.map(row)));
+    }
     const adv = items.filter((it) => it.adv);
     if (adv.length) {
       const open = advOpen(sec) || adv.some((it) => it.id === focusId);
       const body = h('div', { class: 'set-advbody', hidden: !open }, adv.map(row));
       const btn = h('button', { type: 'button', class: 'set-advbtn', 'aria-expanded': String(open) }, chevron(), 'Advanced',
-        h('span', {}, ` · ${adv.length} setting${adv.length > 1 ? 's' : ''}: ${adv.map((it) => it.short || it.label.toLowerCase()).join(', ')}`));
+        h('span', {}, `${adv.map((it) => it.short || it.label.toLowerCase()).join(', ')}`));
       btn.onclick = () => { const o = body.hidden; body.hidden = !o; btn.setAttribute('aria-expanded', String(o)); advOpen(sec, o); };
       out.push(h('section', { class: 'set-adv' }, btn, body));
     }
@@ -361,8 +413,8 @@ async function settings(sectionId, focusId) {
     drawNav(counts);
     const open = (it) => { location.hash = `#/settings/${it.sec}/${it.id}`; };
     main.replaceChildren(
-      h('div', { class: 'set-head' }, h('h1', { class: 'sm' }, hits.length ? `${hits.length} setting${hits.length > 1 ? 's' : ''} match “${q}”` : `Nothing matches “${q}”`),
-        hits.length ? h('span', { class: 'set-hint', style: 'margin:0' }, '↑ ↓ to move · Enter opens it in its section · Esc clears') : savedEl),
+      h('div', { class: 'set-head' }, h('h2', {}, hits.length ? `${hits.length} setting${hits.length > 1 ? 's' : ''} match “${q}”` : `Nothing matches “${q}”`),
+        hits.length ? h('span', { class: 'set-hint' }, 'Up and down to move, Enter opens it in its section, Esc clears') : null),
       ...hits.map((it) => {
         const card = h('section', { class: 'set-hit', tabindex: 0 },
           h('div', { class: 'set-crumb' }, h('a', { href: `#/settings/${it.sec}/${it.id}` }, `${secName(it.sec)} › ${it.adv ? 'Advanced' : it.group || it.label}`), it.adv && h('span', { class: 'set-badge' }, 'Advanced')),
@@ -385,8 +437,9 @@ async function settings(sectionId, focusId) {
   }
   search.addEventListener('input', () => { if (!search.value.trim()) search.onkeydown = null; render(); });
 
+  setPage(sec === 'live' ? 'Live TV settings' : sec === 'general' ? 'Settings' : secName(sec), nav);
   view.replaceChildren(h('div', { class: 'set-wrap' },
-    h('aside', { class: 'set-side' }, h('label', { class: 'set-search' }, (() => { const i = h('span', { class: 'ic' }); setIcon(i, 'search'); return i; })(), search, h('kbd', {}, '/')), nav),
+    h('div', { class: 'set-top' }, h('label', { class: 'set-search' }, (() => { const i = h('span', { class: 'ic' }); setIcon(i, 'search'); return i; })(), search, h('kbd', {}, '/')), savedEl),
     main));
   render();
 }

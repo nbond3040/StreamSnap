@@ -46,18 +46,36 @@ const COLORS = {
   rose: { name: 'Rose', h: 328, sat: 32, ah: 338, asat: 56 },
   graphite: { name: 'Graphite', h: 235, sat: 7, ah: 235, asat: 14 },
 };
-let appearance = { color: 'violet', mode: 'dark', black: false, hue: 200, tint: true };
+let appearance = { color: 'violet', mode: 'dark', black: false, hue: 200, tint: true, second: '', hue2: 235 };
 const lightQuery = matchMedia('(prefers-color-scheme: light)');
+const hue360 = (v, or = 0) => (Number.isFinite(Number(v)) ? ((Math.round(Number(v)) % 360) + 360) % 360 : or);
+/** The second colour that goes with a hue: the background, the panels and the other half of two-coloured blocks. Reds and yellows sit
+ *  on night blue, greens on teal, blues on indigo, violets on navy, pinks on purple; in between, in between (so the slider glides). */
+const PAIRS = [[0, 250], [20, 230], [60, 224], [105, 202], [150, 190], [190, 214], [212, 234], [262, 235], [300, 252], [338, 268], [360, 250]];
+function partnerOf(hue) {
+  const i = Math.max(1, PAIRS.findIndex(([h]) => h >= hue)), [h0, p0] = PAIRS[i - 1], [h1, p1] = PAIRS[i];
+  return Math.round(p0 + ((p1 - p0) * (hue - h0)) / (h1 - h0));
+}
+const secondMode = (a) => a.second || (a.tint === false ? 'grey' : 'auto');
+/** The custom colour's palette: the two hues, how strong the surfaces are (dark yellows and greens turn to mud at full strength), and how
+ *  dark the accent has to be to read on white in light mode. */
+function customPalette(a) {
+  const hue = hue360(a.hue), mode = secondMode(a), h2 = mode === 'own' ? hue360(a.hue2, 235) : mode === 'opposite' ? (hue + 180) % 360 : mode === 'grey' ? hue : partnerOf(hue);
+  const mud = Math.max(0, 1 - Math.abs(h2 - 70) / 70);
+  const lin = (x) => (x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4), sat = 0.62;
+  const lumOf = (l, s) => { const k = s * Math.min(l, 1 - l), f = (n) => { const t = (n + hue / 30) % 12; return lin(l - k * Math.max(-1, Math.min(t - 3, 9 - t, 1))); }; return 0.2126 * f(0) + 0.7152 * f(8) + 0.0722 * f(4); };
+  let al = 0.42; while (al > 0.2 && 1.05 / (lumOf(al, sat * 0.95) + 0.05) < 4.6) al -= 0.01;   // (accent text on white)
+  let fl = 0.28; while (fl > 0.16 && 1.05 / (lumOf(fl, sat) + 0.05) < 6.5) fl -= 0.01;           // (white text on the field)
+  return { '--h': h2, '--ah': hue, '--sat': mode === 'grey' ? '7%' : `${Math.round(48 - 24 * mud)}%`, '--asat': '62%', '--al': `${Math.round(al * 100)}%`, '--fl': `${Math.round(fl * 100)}%` };
+}
 function applyAppearance(next) {
   appearance = { ...appearance, ...next };
   if (!COLORS[appearance.color] && appearance.color !== 'custom') appearance.color = 'violet';
   const d = document.documentElement.dataset, st = document.documentElement.style;
   d.color = appearance.color;
-  // a custom colour (Settings > General): its hue for the accent and, tinted or not, the surfaces
-  if (appearance.color === 'custom') {
-    const hue = ((Math.round(Number(appearance.hue)) % 360) + 360) % 360 || 0;
-    st.setProperty('--h', hue); st.setProperty('--ah', hue); st.setProperty('--sat', appearance.tint === false ? '7%' : '48%');
-  } else ['--h', '--ah', '--sat'].forEach((v) => st.removeProperty(v));
+  // a colour of the viewer's own (Settings > General); index.html puts the same values back before the first paint
+  appearance.vars = appearance.color === 'custom' ? customPalette(appearance) : null;
+  for (const v of ['--h', '--ah', '--sat', '--asat', '--al', '--fl']) if (appearance.vars) st.setProperty(v, appearance.vars[v]); else st.removeProperty(v);
   d.black = appearance.black ? '1' : '0';
   d.mode = appearance.mode === 'system' ? (lightQuery.matches ? 'light' : 'dark') : appearance.mode === 'light' ? 'light' : 'dark';
   try { localStorage.setItem('ss.appearance', JSON.stringify(appearance)); } catch { /* optional */ }
@@ -113,7 +131,8 @@ const section = (title, body) => [h('h2', { class: 'sec' }, title), body];
 
 // ---------- views ----------
 async function home() {
-  view.replaceChildren(h('div', { style: 'height:360px' }), ...section('Popular movies', skeletons()));
+  view.replaceChildren(h('div', { class: 'skel hero-skel' }), ...section('Popular movies', skeletons()));
+  const games = tonightsGame();
   const [libR, moviesR, seriesR, cfgR] = await Promise.allSettled([api('/library'), api('/catalog?type=movie'), api('/catalog?type=series'), api('/config')]);
   const lib = libR.status === 'fulfilled' ? libR.value : { continueWatching: [] };
   if (lib.library) { libraryIds.clear(); lib.library.forEach((m) => libraryIds.add(m.id)); }
@@ -121,17 +140,15 @@ async function home() {
   const movies = moviesR.status === 'fulfilled' ? moviesR.value : [];
   const series = seriesR.status === 'fulfilled' ? seriesR.value : [];
   const out = [];
-  const hero = await heroSlides(lib.continueWatching || [], movies);
-  if (hero) out.push(hero);
+  // on top: a game that's on now (or about to start) in the sports on the rail; else what you're in the middle of and what's popular
+  const g = await games, top = g ? gameHero(g) : await heroSlides(lib.continueWatching || [], movies);
+  setPage(g ? 'On tonight' : 'Home');
+  if (top) out.push(top);
   if (!cfg.hasRealDebridKey && !cfg.torrentioUrl) {
     out.push(h('div', { class: 'notice' }, 'Add your Real-Debrid API key in ', h('a', { href: '#/settings/accounts/realDebridKey' }, 'Settings'), ' to start streaming.'));
   }
   if (lib.continueWatching.length) {
-    const byId = new Map(lib.continueWatching.map((c) => [c.id, c]));
-    const remove = async (el) => { await api('/continue/remove', { id: el.dataset.id }); const row = el.parentElement; el.remove(); if (!row.children.length) { row.previousElementSibling.remove(); row.remove(); } };
-    const list = scroller(lib.continueWatching.map((c) => ({ ...c, name: c.name })), (m) => byId.get(m.id), remove, resumeWatching);
-    [...list.children].forEach((el, i) => { el.dataset.id = lib.continueWatching[i].id; });
-    out.push(...section('Continue watching', list));
+    out.push(...section('Keep watching', h('div', { class: 'scroller keep' }, lib.continueWatching.map(keepTile))));
   }
   const moreTile = (type) => {
     const t = h('a', { class: 'card more', href: `#/discover/${type}` }, h('span', { 'data-icon': 'arrowRight' }), 'Load more');
@@ -142,9 +159,88 @@ async function home() {
     const list = scroller(items); list.append(moreTile(type));
     return section(title, list);
   };
+  const chans = h('section', { class: 'onnow', hidden: true });
+  out.splice(top ? 1 : 0, 0, chans);
   out.push(...row('Popular movies', moviesR, movies, 'movie'), ...row('Popular series', seriesR, series, 'series'));
   view.replaceChildren(...out);
   applyBadges(); Anime.badges(view);
+  // the channels come after the page is up: a provider's list can be long, and nothing here waits for it
+  const paintChans = async () => {
+    let list = await Live.nowOn(12); if (!chans.isConnected || !list.length) return;
+    // whole rows: one, or two when there are more favorites than fit in it (or on a narrow window)
+    const cols = Math.max(1, Math.floor((view.clientWidth - 2 * parseFloat(getComputedStyle(view).paddingLeft) + 14) / 284));
+    list = list.slice(0, cols * (cols < 4 || list.filter((c) => c.fav).length > cols ? 2 : 1));
+    const focused = chans.contains(document.activeElement) ? document.activeElement.dataset.id : null;
+    chans.replaceChildren(h('div', { class: 'sec-row' }, h('h2', { class: 'sec' }, 'Your channels right now'), h('a', { href: '#/live' }, 'Open the guide')), h('div', { class: 'onnow-grid' }, list.map(nowCard)));
+    chans.hidden = false; if (focused) { const b = chans.querySelector(`[data-id="${focused}"]`); if (b) b.focus({ preventScroll: true }); }
+  };
+  if (cfg.hasXtream !== false) paintChans().catch(() => {});
+  // while Home stays open: the score every half minute, what's on every two
+  let n = 0; clearInterval(home.timer);
+  home.timer = setInterval(async () => {
+    if (!chans.isConnected) return clearInterval(home.timer);
+    if (document.hidden || document.body.classList.contains('playing')) return;
+    if (++n % 4 === 0) paintChans().catch(() => {});
+    const box = view.querySelector('.ghero'); if (!box) return;
+    const now = await tonightsGame(25000); if (now && box.isConnected && !box.contains(document.activeElement)) box.replaceWith(gameHero(now));
+  }, 30000);
+}
+
+/** What's on one of your channels: its number, until when, and the show. */
+const nowCard = (c) => h('button', { type: 'button', class: 'onnow-card', 'data-id': c.id, title: `Watch ${c.name}`, onclick: () => c.watch() },
+  h('b', { class: 'num' + (String(c.num).length > 3 ? ' long' : '') }, String(c.num)), h('span', { class: 'ch' }, c.p ? `${c.name}, until ${clockText(c.p.end)}` : c.name), h('span', { class: 'show' }, c.p ? c.p.title : 'No programme details'),
+  h('i', { class: 'bar' }, h('u', { style: `width:${c.p ? Math.min(100, ((Date.now() - c.p.start) / (c.p.end - c.p.start)) * 100) : 0}%` })));
+const clockText = (ms) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+
+/** Something you're in the middle of: its picture, where you are in it, one click to carry on. */
+function keepTile(c) {
+  const left = c.dur && c.pos ? Math.max(1, Math.round((c.dur - c.pos) / 60)) : 0, ep = c.season ? `season ${c.season}, episode ${c.episode}` : '';
+  const sub = c.upNext ? `Next up: ${ep}` : [ep && ep.replace(/^s/, 'S'), left && `${left} min left`].filter(Boolean).join(', ');
+  const img = h('img', { alt: '', loading: 'lazy', decoding: 'async' });
+  const act = (icon, label, fn) => { const b = h('button', { type: 'button', class: 'keep-x', title: label, 'aria-label': `${label}: ${c.name}`, onclick: (e) => { e.preventDefault(); e.stopPropagation(); fn(); } }); setIcon(b, icon); return b; };
+  const el = h('div', { class: 'keep-tile card', 'data-id': c.id }, h('button', { type: 'button', class: 'keep-go', title: `${c.upNext || !c.pos ? 'Play' : 'Resume'} ${c.name}`, onclick: () => resumeWatching(c) }, img,
+    h('span', { class: 'keep-cap' }, h('b', {}, c.name), h('span', {}, sub))), h('div', { class: 'keep-acts' },
+    act('info', 'Details', () => { location.hash = `#/detail/${c.type}/${c.id}`; }),
+    act('close', 'Remove', async () => { try { await api('/continue/remove', { id: c.id }); } catch (e) { return toast(e.message); } const row = el.parentElement; el.remove(); if (row && !row.children.length) { row.previousElementSibling.remove(); row.remove(); } })),
+    c.dur && c.pos && !c.upNext ? h('i', { class: 'keep-prog', style: `width:${Math.min(100, (c.pos / c.dur) * 100)}%` }) : null);
+  // its wide artwork, asked for once the tile is near the screen; the cover, cropped, when it has none
+  const io = new IntersectionObserver((es) => {
+    if (!es.some((e) => e.isIntersecting)) return;
+    io.disconnect();
+    api(`/meta?type=${c.type}&id=${c.id}`).catch(() => null).then((m) => { const src = (m && m.background) || c.poster; if (!src) return; img.onload = () => img.classList.add('in'); img.onerror = () => { if (c.poster && img.src !== c.poster) img.src = c.poster; }; img.src = src; });
+  }, { rootMargin: '200px' });
+  io.observe(el);
+  return el;
+}
+
+// ---------- the live game on top of Home ----------
+/** The game to show: one that's on (it stays the same one while it's on; the closest to begin with), else one starting within three hours. */
+async function tonightsGame(maxAge) {
+  const all = await Promise.race([SportsView.tonight(maxAge).catch(() => []), new Promise((r) => setTimeout(() => r([]), maxAge ? 15000 : 2500))]);
+  const main = (gs) => { const top = gs.filter((g) => !g.lg.college || SportsView.notable(g)); return top.length ? top : gs; };
+  const live = main(all.filter(SportsView.isOn)), gap = (g) => Math.abs((g.home.score || 0) - (g.away.score || 0));
+  const g = live.find((x) => x.id === tonightsGame.id) || live.sort((a, b) => gap(a) - gap(b))[0]
+    || main(all.filter((x) => x.state === 'scheduled' && !x.postponed && x.start - Date.now() < 3 * 3600000 && x.start > Date.now() - 1800000))[0];
+  if (g) { tonightsGame.id = g.id; g.count = all.filter((x) => x.league === g.league && !x.postponed).length; }
+  return g || null;
+}
+// the lines of each sport's field, faint behind the score (viewBox 1264 x 372, the middle at 657)
+const FIELD = {
+  basketball: '<circle cx="657" cy="186" r="120"/><circle cx="657" cy="186" r="42"/><path d="M0 60h190a126 126 0 010 252H0M1264 60h-190a126 126 0 000 252h190"/>',
+  hockey: '<circle cx="657" cy="186" r="96"/><path d="M400 0v372M914 0v372"/><circle cx="170" cy="186" r="84"/><circle cx="1110" cy="186" r="84"/>',
+  football: '<path d="M57 0v372M177 0v372M297 0v372M417 0v372M537 0v372M657 0v372M777 0v372M897 0v372M1017 0v372M1137 0v372M1257 0v372"/>',
+  baseball: '<path d="M657 372L380 95 657-182 934 95zM150 372A560 560 0 011164 372"/><circle cx="657" cy="150" r="34"/>',
+};
+function gameHero(g) {
+  const on = SportsView.isOn(g), [a, b] = SportsView.colours(g), clock = on ? SportsView.clockOf(g, g.lg).long : '';
+  const team = (t, cls) => h('div', { class: `gh-team ${cls}` }, on ? h('b', {}, String(t.score ?? 0)) : SportsView.logoImg(t, 'gh-logo'), h('span', {}, `${t.rank ? `#${t.rank} ` : ''}${t.short || t.name}`));
+  const art = h('div', { class: 'gh-art', 'aria-hidden': 'true' });
+  art.innerHTML = `<i></i><svg viewBox="0 0 1264 372" preserveAspectRatio="xMidYMid slice"><g fill="none" stroke="#fff" stroke-opacity=".13" stroke-width="3">${FIELD[g.lg.sport] || ''}</g></svg><svg viewBox="0 0 100 100" preserveAspectRatio="none"><path d="M58 0L46 100" stroke="#fff" stroke-width="5" vector-effect="non-scaling-stroke"/></svg>`;
+  const go = h('button', { class: 'btn big', onclick: async () => { go.disabled = true; try { await SportsView.watchBest(g); } finally { go.disabled = false; } } }, (() => { const x = h('span', { style: 'display:contents' }); setIcon(x, 'play'); return x; })(), on ? 'Watch live' : 'Open the channel');
+  return h('section', { class: 'ghero', style: `--a:${a};--b:${b}`, 'aria-label': `${g.away.name} at ${g.home.name}` }, art, h('div', { class: 'gh-in' },
+    h('div', { class: 'gh-when' }, on && h('span', { class: 'livetag' }, 'Live'), h('span', {}, on ? clock : `${g.lg.label}, ${new Date(g.start).getHours() >= 17 ? 'tonight' : 'today'} at ${SportsView.timeOf(g.start)}${g.broadcasts.length ? `, on ${g.broadcasts.join(', ')}` : ''}`)),
+    h('div', { class: 'gh-teams' }, team(g.away, 'away'), team(g.home, 'home')),
+    h('div', { class: 'gh-acts' }, go, h('a', { class: 'btn big field', href: `#/sports/${g.league}` }, g.count > 1 ? `All ${g.count} ${g.lg.label} games today` : `${g.lg.label} page`))));
 }
 
 /** The home banner: what you're in the middle of first (Resume, time left), then popular titles; up to five slides, cross-fading
@@ -157,15 +253,15 @@ async function heroSlides(cont, movies) {
     .then((m) => (m && m.background ? { c, m } : null))));
   const slides = withArt.filter(Boolean).map(({ c, m }) => {
     const left = c.dur && c.pos ? Math.max(1, Math.round((c.dur - c.pos) / 60)) : 0;
-    const what = c.season ? `S${c.season} E${c.episode}${c.episodeName ? ' · ' + c.episodeName : ''}` : '';
+    const what = c.season ? `Season ${c.season}, episode ${c.episode}${c.episodeName ? `: ${c.episodeName}` : ''}` : '';
     // (a show whose last episode was finished: its next one, from the start)
-    return { bg: m.background, label: c.upNext ? 'Up next' : 'Continue watching', title: m.name || c.name, meta: [what, left ? `${left} min left` : ''], desc: m.description,
-      progress: c.dur ? c.pos / c.dur : 0, primary: [c.upNext || !c.pos ? '▶ Play' : '▶ Resume', () => resumeWatching(c)], href: `#/detail/${c.type}/${c.id}` };
+    return { bg: m.background, label: c.upNext ? 'Up next' : 'Keep watching', title: m.name || c.name, meta: [what, left ? `${left} min left` : ''], desc: m.description,
+      progress: c.dur ? c.pos / c.dur : 0, primary: [c.upNext || !c.pos ? 'Play' : 'Resume', () => resumeWatching(c)], href: `#/detail/${c.type}/${c.id}` };
   });
   for (const m of movies.filter((x) => x.background && x.description)) {
     if (slides.length >= 5) break;
     slides.push({ bg: m.background, label: 'Popular now', title: m.name, meta: [m.imdbRating && `★ ${m.imdbRating}`, m.releaseInfo, ...(m.genres || []).slice(0, 2)], desc: m.description,
-      primary: ['▶ Play', () => quickPlay({ ...m, type: 'movie' })], href: `#/detail/movie/${m.id}` });
+      primary: ['Play', () => quickPlay({ ...m, type: 'movie' })], href: `#/detail/movie/${m.id}` });
   }
   if (!slides.length) return null;
   let i = 0, timer = null, hover = false;
@@ -178,7 +274,7 @@ async function heroSlides(cont, movies) {
       h('div', { class: 'meta' }, sl.meta.filter(Boolean).map((x) => h('span', { class: 'dot' }, x))),
       sl.progress > 0 && h('div', { class: 'hero-prog' }, h('i', { style: `width:${Math.round(sl.progress * 100)}%` })),
       h('p', {}, sl.desc || ''),
-      h('div', { class: 'row' }, h('button', { class: 'btn', onclick: sl.primary[1] }, sl.primary[0]), h('a', { class: 'btn ghost', href: sl.href }, 'Details')))));
+      h('div', { class: 'row' }, h('button', { class: 'btn big', onclick: sl.primary[1] }, (() => { const x = h('span', { style: 'display:contents' }); setIcon(x, 'play'); return x; })(), sl.primary[0]), h('a', { class: 'btn big ghost', href: sl.href }, 'Details')))));
   const dots = h('div', { class: 'hero-dots' }, slides.map((_, k) => h('button', { class: k ? '' : 'on', 'aria-label': `Slide ${k + 1}`, onclick: () => go(k) })));
   const box = h('div', { class: 'hero-car', onmouseenter: () => (hover = true), onmouseleave: () => (hover = false) }, ...els, slides.length > 1 ? dots : null);
   function go(k) {
@@ -286,7 +382,8 @@ function matchTeams(teams, q) {
 async function searchView(q) {
   const box = (cls) => h('div', { class: cls });
   const teamsBox = box('srch-teams'), liveBox = box('srch-live'), movieBox = box(''), seriesBox = box(''), animeBox = box('');
-  view.replaceChildren(h('h1', { class: 'srch-h' }, 'Results for ', h('span', {}, `“${q}”`)), teamsBox, liveBox, movieBox, seriesBox, animeBox);
+  setPage(`Results for “${q}”`);
+  view.replaceChildren(teamsBox, liveBox, movieBox, seriesBox, animeBox);
   movieBox.replaceChildren(...section('Movies', skeletons()));
   const grid = (items) => h('div', { class: 'grid' }, items.map((x) => card(x)));
   let found = 0;
@@ -324,7 +421,7 @@ async function searchView(q) {
         return h('div', { class: 'srch-team', style: `--c:${t.color || '#555'}` },
           h('a', { href: `#/sports/${l.key}/team/${t.id}`, class: 'srch-team-main' }, t.logo ? h('img', { src: t.logo, alt: '' }) : h('span', { class: 'nba-abbr' }, t.abbr),
             h('span', {}, h('b', {}, t.name), h('small', {}, t.wins != null ? `${t.wins}-${t.losses}` : 'Team page'))),
-          g && h('button', { class: 'btn sm' + (g.state === 'live' ? '' : ' ghost'), onclick: () => (g.state === 'final' ? SportsView.openBox(g) : SportsView.openGame(g)) }, g.state === 'final' ? `${when} · Box score` : `${when} · Where to watch`));
+          g && h('button', { class: 'btn sm' + (g.state === 'live' ? '' : ' ghost'), onclick: () => (g.state === 'final' ? SportsView.openBox(g) : SportsView.openGame(g)) }, g.state === 'final' ? `${when}, box score` : `${when}, where to watch`));
       })));
     })), () => {}),
   ];
@@ -375,9 +472,9 @@ async function libraryView() {
         out.push(gridOf(groups.get(g)));
       }
     }
-    body.replaceChildren(...(out.length ? out : [h('div', { class: 'empty' }, items.length ? 'Nothing matches those filters.' : 'Nothing saved yet. Open a title and press “+ Library”.')]));
+    body.replaceChildren(...(out.length ? out : [h('div', { class: 'empty' }, items.length ? 'Nothing matches those filters.' : 'Nothing saved yet. Open a title and press “Add to library”.')]));
   }
-  view.replaceChildren(h('h2', { class: 'sec' }, 'My library'), h('div', { class: 'filters' }, seg, sel), body);
+  view.replaceChildren(h('div', { class: 'filters' }, seg, sel), body);
   render();
   applyBadges(); Anime.badges(view);
 }
@@ -400,7 +497,7 @@ async function personView(name, from) {
   let role = '';
   const body = h('div'), seg = h('div', { class: 'seg' });
   const roles = ['Director', 'Actor', 'Writer'].filter((r) => out.items.some((m) => m.roles.includes(r)));
-  const grid = (list) => h('div', { class: 'grid' }, list.map((x) => { const c = card(x); if (x.character) { const sm = c.querySelector('.t small'); sm.textContent = [sm.textContent, 'as ' + x.character].filter(Boolean).join(' · '); sm.title = sm.textContent; } return c; }));
+  const grid = (list) => h('div', { class: 'grid' }, list.map((x) => { const c = card(x); if (x.character) { const sm = c.querySelector('.t small'); sm.textContent = [sm.textContent, 'as ' + x.character].filter(Boolean).join(', '); sm.title = sm.textContent; } return c; }));
   function render() {
     seg.replaceChildren(...(roles.length > 1 ? [['', 'All'], ...roles.map((r) => [r, r === 'Actor' ? 'Acting' : r === 'Director' ? 'Directing' : 'Writing'])] : []).map(([v, label]) =>
       h('button', { class: role === v ? 'on' : '', onclick: () => { role = v; render(); } }, label)));
@@ -417,7 +514,7 @@ async function personView(name, from) {
   const head = h('div', { class: 'phead' },
     out.photo && h('img', { class: 'pphoto', src: out.photo, alt: '' }),
     h('div', {}, h('h2', { class: 'sec', style: 'margin:0' }, out.name || name, h('span', { class: 'count' }, out.items.length)),
-      h('div', { class: 'subtle' }, [out.department, out.born && 'Born ' + out.born].filter(Boolean).join(' · ')),
+      h('div', { class: 'subtle' }, [out.department, out.born && 'Born ' + out.born].filter(Boolean).join(', ')),
       out.bio && h('p', { class: 'pbio' }, out.bio)));
   const notes = [];
   if (out.needsKey) notes.push(h('div', { class: 'notice' }, 'This only shows the best-known credits. For complete filmographies add a free TMDB API key in ', h('a', { href: '#/settings/accounts/tmdbKey' }, 'Settings'), '.'));
@@ -434,7 +531,7 @@ async function buildContext(base, vid, ep, episodes) {
   const [res, subs] = await Promise.all([api('/streams?' + q + (isAnime && Anime.pref() ? `&audio=${Anime.pref()}` : '')), api('/subtitles?' + q).catch(() => [])]);
   const idx = ep ? episodes.findIndex((e) => e.vid === vid) : -1;
   const nxt = idx >= 0 ? episodes[idx + 1] : null;
-  const label = (e) => (isAnime ? `Episode ${e.episode} · ${e.title}` : `S${e.season} E${e.episode} · ${e.title}`);
+  const label = (e) => (isAnime ? `Episode ${e.episode}: ${e.title}` : `Season ${e.season}, episode ${e.episode}: ${e.title}`);
   return {
     type: base.type, vid, title: base.name, subtitleLine: ep ? label(ep) : '', key: `${base.type}:${vid}`,
     meta: { type: base.type, id: base.id, name: base.name, poster: base.poster, videoId: vid, season: ep?.season, episode: ep?.episode },
@@ -466,7 +563,7 @@ function dlButton(ctx, s) {
     e.stopPropagation(); b.disabled = true;
     try {
       await api('/offline/download', { ref: s.ref, title: ctx.title, subtitle: ctx.subtitleLine || '', meta: ctx.meta });
-      toast('Downloading — see the Downloads page');
+      toast('Downloading. See the Downloads page.');
     } catch (err) { toast(err.message); b.disabled = false; }
   } });
   setIcon(b, 'download');
@@ -475,7 +572,7 @@ function dlButton(ctx, s) {
 
 function renderStreams(box, ctx, cfg) {
   const hid = ctx.hidden;
-  const note = ctx.anime ? `${ctx.total} found · ${ctx.anime.kind === 'dub' ? 'dubbed' : 'subbed'}${ctx.anime.fallback ? ` (no ${ctx.anime.wanted === 'dub' ? 'dub' : 'sub'} found for this episode)` : ''}` : `${ctx.total} found · ${ctx.language} audio only` + (hid.language ? ` · ${hid.language} other-language hidden` : '') + (hid.uncached ? ` · ${hid.uncached} uncached hidden` : '') + (hid.audio ? ` · ${hid.audio} with no ${ctx.language} audio track hidden` : '');
+  const note = ctx.anime ? `${ctx.total} found, ${ctx.anime.kind === 'dub' ? 'dubbed' : 'subbed'}${ctx.anime.fallback ? ` (no ${ctx.anime.wanted === 'dub' ? 'dub' : 'sub'} found for this episode)` : ''}` : `${ctx.total} found · ${ctx.language} audio only` + (hid.language ? ` · ${hid.language} other-language hidden` : '') + (hid.uncached ? ` · ${hid.uncached} uncached hidden` : '') + (hid.audio ? ` · ${hid.audio} with no ${ctx.language} audio track hidden` : '');
   if (!ctx.picks.length) {
     box.replaceChildren(h('div', { class: 'panel' }, h('h3', {}, 'Streams'), h('div', { class: 'empty' }, `No ${ctx.language} streams cached on Real-Debrid for this title.`), h('p', { class: 'subtle' }, note)));
     return;
@@ -484,20 +581,20 @@ function renderStreams(box, ctx, cfg) {
   // One stream is picked (the one Play starts); everything else waits behind "Choose a different stream", closed by default.
   const best = ctx.picks.find((p) => p.resolution === bestPick(ctx, cfg.preferredResolution)) || ctx.picks[0];
   const b = best.stream, options = ctx.picks.reduce((n, p) => n + 1 + p.alternatives.length, 0);
-  const about = [b.source && b.source.toUpperCase(), b.codec && b.codec.toUpperCase(), b.hdr && 'HDR', fmtSize(b.size), ctx.languageFallback && (b.audioLangs || []).length ? (b.audioLangs || []).join('/').toUpperCase() : ''].filter(Boolean).join(' · ');
+  const about = [b.source && b.source.toUpperCase(), b.codec && b.codec.toUpperCase(), b.hdr && 'HDR', fmtSize(b.size), ctx.languageFallback && (b.audioLangs || []).length ? (b.audioLangs || []).join('/').toUpperCase() : ''].filter(Boolean).join(', ');
   box.replaceChildren(h('div', { class: 'panel auto-panel' },
     ctx.languageFallback && h('div', { class: 'notice warn' }, `No ${ctx.language} streams were found for this title, so every available stream is shown. Check each one's audio language.`),
     h('div', { class: 'auto-pick' },
       h('div', { class: 'q r' + best.resolution }, resLabel(best.resolution)),
       h('div', { class: 'auto-what' }, h('b', {}, 'Picked for you'), h('small', {}, about || 'Best match for your settings')),
       dlButton(ctx, b)),
-    h('details', { class: 'alts streams-more' }, h('summary', {}, `Choose a different stream · ${options} available`),
+    h('details', { class: 'alts streams-more' }, h('summary', {}, `Choose a different stream (${options} available)`),
     h('div', { class: 'picks' }, ctx.picks.map((p) => h('div', { class: 'pick' },
       h('div', { class: 'q r' + p.resolution }, resLabel(p.resolution)),
       h('div', { class: 'fn' }, p.stream.filename), streamChips(p.stream, ctx.languageFallback),
-      h('div', { class: 'row' }, h('button', { class: 'btn sm', onclick: () => Player.open(ctx, p.resolution) }, '▶ Play'), dlButton(ctx, p.stream)),
+      h('div', { class: 'row' }, h('button', { class: 'btn sm', onclick: () => Player.open(ctx, p.resolution) }, 'Play'), dlButton(ctx, p.stream)),
       p.alternatives.length > 0 && h('details', { class: 'alts' }, h('summary', {}, `${p.alternatives.length} other options`),
-        p.alternatives.map((a) => h('div', { class: 'alt' }, h('span', {}, `${fmtSize(a.size)} · ${a.source || '?'} ${a.codec} · 👤${a.seeders}`),
+        p.alternatives.map((a) => h('div', { class: 'alt' }, h('span', {}, `${fmtSize(a.size)}, ${a.source || '?'} ${a.codec}, ${a.seeders} seeders`),
           h('span', { class: 'row' }, h('button', { class: 'btn ghost sm', onclick: () => Player.open(withAlt(p.resolution, a), p.resolution) }, 'Play'), dlButton(ctx, a)))))))),
     h('p', { class: 'subtle', style: 'margin:12px 0 0' }, note))));
 }
@@ -558,7 +655,7 @@ async function loadCollection(box, id) {
     if (!c.parts || c.parts.length < 2) return;
     const here = c.parts.findIndex((p) => p.id === id);
     const cards = c.parts.map((p, i) => {
-      const el = card({ id: p.id, type: 'movie', name: p.name, poster: p.poster, releaseInfo: [p.year, i === here + 1 && 'Next'].filter(Boolean).join(' · ') });
+      const el = card({ id: p.id, type: 'movie', name: p.name, poster: p.poster, releaseInfo: [p.year, i === here + 1 && 'Next'].filter(Boolean).join(', ') });
       if (p.id === id) { el.classList.add('current'); el.removeAttribute('href'); el.title = 'You are here'; el.querySelector('.playbtn')?.remove(); el.querySelector('.add')?.remove(); }
       return el;
     });
@@ -604,16 +701,16 @@ async function detail(type, id) {
   if (/^kitsu:/.test(id)) api('/anime/franchise?id=' + id).then((fr) => Anime.renderSeasons(seasonsBox, fr)).catch(() => {});
   const playBtn = h('button', { class: 'btn', disabled: true }, 'Finding streams…');
   const playBtns = [playBtn];   // series add the episode card's button: both play the selected episode
-  const setPlay = (text, onclick) => { for (const b of playBtns) { b.textContent = text; b.disabled = !onclick; b.onclick = onclick || null; } };
-  const libBtn = h('button', { class: 'btn ghost' }, meta.inLibrary ? '✓ In library' : '+ Library');
-  libBtn.onclick = async () => { const r = await api('/library', base); r.inLibrary ? libraryIds.add(id) : libraryIds.delete(id); libBtn.textContent = r.inLibrary ? '✓ In library' : '+ Library'; };
+  const setPlay = (text, onclick) => { for (const b of playBtns) { b.replaceChildren(...(onclick ? [(() => { const x = h('span', { style: 'display:contents' }); setIcon(x, 'play'); return x; })()] : []), text); b.disabled = !onclick; b.onclick = onclick || null; } };
+  const libBtn = h('button', { class: 'btn ghost' }, meta.inLibrary ? 'In library' : 'Add to library');
+  libBtn.onclick = async () => { const r = await api('/library', base); r.inLibrary ? libraryIds.add(id) : libraryIds.delete(id); libBtn.textContent = r.inLibrary ? 'In library' : 'Add to library'; };
   let inContinue = !!meta.inContinue;
-  const keepLabel = () => (inContinue ? '✓ Keep watching' : '+ Keep watching');
-  const keepBtn = h('button', { class: 'btn ghost', title: 'Show this title in Continue watching on the home page' }, keepLabel());
+  const keepLabel = () => (inContinue ? 'In Keep watching' : 'Add to Keep watching');
+  const keepBtn = h('button', { class: 'btn ghost', title: 'Show this title in Keep watching on Home' }, keepLabel());
   keepBtn.onclick = async () => {
     await api(inContinue ? '/continue/remove' : '/continue/add', base);
     inContinue = !inContinue; keepBtn.textContent = keepLabel();
-    toast(inContinue ? 'Added to Continue watching' : 'Removed from Continue watching');
+    toast(inContinue ? 'Added to Keep watching' : 'Removed from Keep watching');
   };
 
   const metaLine = [meta.year || meta.releaseInfo, meta.runtime].filter(Boolean);
@@ -639,7 +736,7 @@ async function detail(type, id) {
       const here = location.hash, pickRef = (ctx.picks.find((p) => p.resolution === res) || ctx.picks[0]).stream.ref;
       setTimeout(() => { if (location.hash === here && ctx === lastCtx) api('/prepare', { ref: pickRef }).catch(() => {}); }, 1500);
       lastCtx = ctx;
-      setPlay(`▶ Play ${resLabel(res)}`, () => Player.open(ctx, res));
+      setPlay(`Play ${resLabel(res)}`, () => Player.open(ctx, res));
     } else setPlay('No streams');
   }
   const fail = (e) => { streamsBox.replaceChildren(showErr(e)); setPlay('Unavailable'); };
@@ -672,13 +769,13 @@ async function detail(type, id) {
     const ph = h('div', { class: 'ep-thumb ph' }, h('span', {}, `E${e.episode}`));
     const thumb = e.thumbnail ? h('img', { class: 'ep-thumb', src: e.thumbnail, alt: '', onerror: () => thumb.replaceWith(ph) }) : ph;
     epCard.replaceChildren(thumb, h('div', { class: 'ep-info' },
-      h('div', { class: 'ep-label' }, e.season === 0 ? `Special ${e.episode}` : `Season ${e.season} · Episode ${e.episode}`),
+      h('div', { class: 'ep-label' }, e.season === 0 ? `Special ${e.episode}` : `Season ${e.season}, episode ${e.episode}`),
       h('h2', {}, e.title),
-      h('div', { class: 'meta' }, [when, e.watched && '✓ Watched'].filter(Boolean).map((c) => h('span', { class: 'dot' }, c))),
+      h('div', { class: 'meta' }, [when, e.watched && 'Watched'].filter(Boolean).map((c) => h('span', { class: 'dot' }, c))),
       e.overview && h('p', { class: 'ep-desc' }, e.overview),
       h('div', { class: 'row' }, ...[epPlay,
-        prev && h('button', { class: 'btn ghost sm', title: `${prev.season ? `S${prev.season} ` : ''}E${prev.episode} · ${prev.title}`, onclick: () => pickEpisode(prev) }, '‹ Previous'),
-        next && h('button', { class: 'btn ghost sm', title: `${next.season ? `S${next.season} ` : ''}E${next.episode} · ${next.title}`, onclick: () => pickEpisode(next) }, 'Next ›')].filter(Boolean))));
+        prev && h('button', { class: 'btn ghost sm', title: `${prev.season ? `S${prev.season} ` : ''}E${prev.episode}: ${prev.title}`, onclick: () => pickEpisode(prev) }, 'Previous'),
+        next && h('button', { class: 'btn ghost sm', title: `${next.season ? `S${next.season} ` : ''}E${next.episode}: ${next.title}`, onclick: () => pickEpisode(next) }, 'Next')].filter(Boolean))));
   }
   function pickEpisode(e) {
     selected = e;
@@ -721,7 +818,7 @@ function remoteCard({ title = true } = {}) {
         h('button', { type: 'button', class: 'btn', onclick: () => toggle(true) }, 'Turn on phone remote'));
     } else {
       const devices = r.devices.length ? h('div', { class: 'rm-devs' }, h('b', {}, 'Paired phones'),
-        r.devices.map((d) => h('div', { class: 'rm-dev' }, h('span', {}, d.name, h('small', { class: 'subtle' }, ` · used ${ago(d.seen)}`)),
+        r.devices.map((d) => h('div', { class: 'rm-dev' }, h('span', {}, d.name, h('small', { class: 'subtle' }, `, used ${ago(d.seen)}`)),
           h('button', { type: 'button', class: 'btn ghost sm', onclick: async () => draw(await api('/remote/forget', { id: d.id })) }, 'Forget')))) : null;
       body.replaceChildren(...[
         r.pairUrl ? h('div', { class: 'rm-pair' }, qrSvg(r.pairUrl),
@@ -773,15 +870,15 @@ async function offlineView() {
   const body = h('div');
   let timer;
   const act = (path, id) => async () => { try { await api(path, { id }); await refresh(); } catch (e) { toast(e.message); } };
-  const iconBtn = (icon, title, fn) => { const b = h('button', { class: 'btn ghost sm', title, 'aria-label': title, onclick: fn }); setIcon(b, icon); return b; };
+  const iconBtn = (icon, title, fn) => { const b = h('button', { class: 'btn ghost ico-only', title, 'aria-label': title, onclick: fn }); setIcon(b, icon); return b; };
   const bar = (frac) => h('div', { class: 'dlbar' }, h('i', { style: `width:${Math.max(0, Math.min(100, frac * 100))}%` }));
 
   function dlRow(j) {
-    const st = { queued: j.waiting ? 'Waiting for playback to finish' : 'Queued', downloading: `Downloading ${j.total ? Math.round((j.bytes / j.total) * 100) + '%' : ''} · ${j.kbps ? (j.kbps / 8000).toFixed(1) + ' MB/s' : '…'}`, paused: 'Paused', done: fmtGB(j.bytes || j.total), error: j.error || 'Failed' }[j.status] || j.status;
+    const st = { queued: j.waiting ? 'Waiting for playback to finish' : 'Queued', downloading: `Downloading ${j.total ? Math.round((j.bytes / j.total) * 100) + '%' : ''}${j.kbps ? `, ${(j.kbps / 8000).toFixed(1)} MB/s` : '…'}`, paused: 'Paused', done: fmtGB(j.bytes || j.total), error: j.error || 'Failed' }[j.status] || j.status;
     const btns = [];
-    if (j.status === 'done') btns.push(h('button', { class: 'btn sm', onclick: () => playOffline(j.id) }, '▶ Play'));
+    if (j.status === 'done') btns.push(h('button', { class: 'btn', onclick: () => playOffline(j.id) }, 'Play'));
     if (j.status === 'downloading' || j.status === 'queued') btns.push(iconBtn('pauseSm', 'Pause', act('/offline/pause', j.id)));
-    if (j.status === 'paused' || j.status === 'error') btns.push(h('button', { class: 'btn ghost sm', onclick: act('/offline/resume', j.id) }, j.status === 'error' ? 'Retry' : 'Resume'));
+    if (j.status === 'paused' || j.status === 'error') btns.push(h('button', { class: 'btn ghost', onclick: act('/offline/resume', j.id) }, j.status === 'error' ? 'Retry' : 'Resume'));
     btns.push(iconBtn('trash', 'Delete', act('/offline/remove', j.id)));
     return h('div', { class: 'dlrow ' + j.status },
       h('div', { class: 'dlinfo' }, h('b', {}, j.title, j.subtitle && h('span', { class: 'subtle' }, '  ' + j.subtitle), h('span', { class: 'chip' }, j.resolution === '2160p' ? '4K' : j.resolution)),
@@ -789,18 +886,18 @@ async function offlineView() {
       h('div', { class: 'dlbtns' }, btns));
   }
   function recRow(r) {
-    const st = { scheduled: `Scheduled · ${clockT(r.start)} – ${clockT(r.end).split(', ').pop()}`, recording: `Recording now · ${fmtGB(r.bytes)} · until ${clockT(r.end).split(', ').pop()}`, done: `${clockT(r.start)} · ${fmtGB(r.bytes)}`, processing: 'Finishing up… (making it seekable)', error: r.error || 'Failed' }[r.status] || r.status;
+    const st = { scheduled: `${clockT(r.start)} to ${clockT(r.end).split(', ').pop()}`, recording: `Recording now, until ${clockT(r.end).split(', ').pop()}. ${fmtGB(r.bytes)} so far`, done: `${clockT(r.start)}, ${fmtGB(r.bytes)}`, processing: 'Finishing up…', error: r.error || 'Failed' }[r.status] || r.status;
     const btns = [];
-    if (r.status === 'done') btns.push(h('button', { class: 'btn sm', onclick: () => playOffline(r.id) }, '▶ Play'));
-    if (r.status === 'recording') btns.push(h('button', { class: 'btn ghost sm', onclick: act('/dvr/stop', r.id) }, 'Stop'));
+    if (r.status === 'done') btns.push(h('button', { class: 'btn', onclick: () => playOffline(r.id) }, 'Play'));
+    if (r.status === 'recording') btns.push(h('button', { class: 'btn ghost', onclick: act('/dvr/stop', r.id) }, 'Stop'));
     btns.push(iconBtn('trash', r.status === 'scheduled' ? 'Cancel' : 'Delete', act('/offline/remove', r.id)));
     return h('div', { class: 'dlrow ' + r.status },
       h('div', { class: 'dlinfo' }, h('b', {}, r.status === 'recording' && h('span', { class: 'recdot' }), r.title), h('div', { class: 'subtle' + (r.status === 'error' ? ' bad' : '') }, st)),
       h('div', { class: 'dlbtns' }, btns));
   }
   function render() {
-    const free = data.freeBytes != null ? ` · ${fmtGB(data.freeBytes)} free` : '';
-    const out = [h('div', { class: 'subtle', style: 'margin:-6px 0 18px' }, `Saved in ${data.dir}${free}. Downloads pause while anything is playing, so they never cause buffering.`)];
+    const free = data.freeBytes != null ? ` (${fmtGB(data.freeBytes)} free)` : '';
+    const out = [h('div', { class: 'set-about', style: 'margin-top:20px' }, `Saved in ${data.dir}${free}. Downloads pause while anything is playing, so they never cause buffering.`)];
     out.push(h('h2', { class: 'sec' }, 'Recordings', h('span', { class: 'count' }, data.recordings.length)));
     out.push(data.recordings.length ? h('div', { class: 'dllist' }, data.recordings.map(recRow)) : h('div', { class: 'empty' }, 'Nothing recorded. In Live TV, press the record button on a channel, or pick a programme in the guide.'));
     out.push(h('h2', { class: 'sec' }, 'Downloads', h('span', { class: 'count' }, data.downloads.length)));
@@ -940,7 +1037,7 @@ function hevcFailed() {
 Promise.allSettled([api('/info'), api('/library'), api('/config')]).then(([info, lib, cfg]) => {
   if (info.status === 'fulfilled') APPINFO = info.value;
   if (lib.status === 'fulfilled') lib.value.library.forEach((m) => libraryIds.add(m.id));
-  if (cfg.status === 'fulfilled') applyAppearance({ color: cfg.value.themeColor, mode: cfg.value.themeMode, black: cfg.value.pureBlack, hue: cfg.value.themeCustomHue, tint: cfg.value.themeCustomTint });
+  if (cfg.status === 'fulfilled') applyAppearance({ color: cfg.value.themeColor, mode: cfg.value.themeMode, black: cfg.value.pureBlack, hue: cfg.value.themeCustomHue, tint: cfg.value.themeCustomTint, second: cfg.value.themeSecond, hue2: cfg.value.themeSecondHue });
   SportsView.renderNav(cfg.status === 'fulfilled' ? cfg.value.sportsTabs : ['nba']);
 }).finally(() => { route(); offerRecovery(); });
 
@@ -969,7 +1066,7 @@ function offerRecovery() {
   if (auto) { Diag.log('recover.resume', { auto: true }); return resumeWatching(item); }
   const mm = Math.floor((p.pos || 0) / 60), ss = String(Math.floor((p.pos || 0) % 60)).padStart(2, '0');
   const box = h('div', { class: 'recover', role: 'status' },
-    h('span', {}, memory ? 'StreamSnap reloaded its window because it was using too much memory. ' : 'StreamSnap closed unexpectedly. ', h('b', {}, [p.title, p.sub && p.sub.split(' · ')[0]].filter(Boolean).join(' · ')), ` was at ${mm}:${ss}.`),
+    h('span', {}, memory ? 'StreamSnap reloaded its window because it was using too much memory. ' : 'StreamSnap closed unexpectedly. ', h('b', {}, [p.title, p.sub && p.sub.split(/ · |: /)[0]].filter(Boolean).join(', ')), ` was at ${mm}:${ss}.`),
     h('button', { class: 'btn sm', onclick: () => { box.remove(); Diag.log('recover.resume', { auto: false }); resumeWatching(item); } }, 'Resume'),
     h('button', { class: 'btn sm ghost', onclick: () => box.remove() }, 'Dismiss'));
   document.body.append(box);

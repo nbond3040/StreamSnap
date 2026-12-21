@@ -307,7 +307,7 @@ http.createServer((req, res) => {
       const start = t + [0, 3, -1, -2.5, 1][i] * 3600000 + 23 * 3600000 + 30 * 60000;
       const state = now > start + 3 * 3600000 ? 'post' : now >= start ? 'in' : 'pre';
       const comp = (ha, nm, nick, ab, id, sc) => ({ homeAway: ha, score: state === 'pre' ? '0' : String(sc), winner: state === 'post' && sc > 100, team: { id: String(id), abbreviation: ab, displayName: nm, shortDisplayName: nick, logo: `${self}/nba/logo/${ab}.svg` }, records: [{ summary: '5-1' }] });
-      events.push({ id: String(400000 + Math.round(t / 86400000) * 2 + i), date: new Date(start).toISOString(), status: { type: { state, shortDetail: state === 'post' ? 'Final' : state === 'in' ? 'Q3 4:12' : '7:30 PM ET', description: state } },
+      events.push({ id: String(400000 + Math.round(t / 86400000) * Math.max(2, pairs.length) + i), date: new Date(start).toISOString(), status: { type: { state, shortDetail: state === 'post' ? 'Final' : state === 'in' ? 'Q3 4:12' : '7:30 PM ET', description: state } },
         competitions: [{ venue: { fullName: 'Mock Arena' }, broadcasts: [{ names: ['ESPN'] }], competitors: [comp('home', p[0], p[1], p[2], p[3], 104), comp('away', p[4], p[5], p[6], p[7], 98)] }] });
     });
     return json({ events });

@@ -1,9 +1,9 @@
 'use strict';
 /* A sports tab, one per league on the home bar (NBA, NFL, college football and basketball, NHL, MLB, WNBA; Settings > General).
-   Today's games as matchup cards (a football league shows the week), click one for the best channel to watch it on, with the others
-   in a collapsed list; the teams below, laid out by conference and division. A team's page has its record and every game this
-   season, and a played game opens its box score. College leagues show the Top 25 first, with each ranked team's number.
-   Grew out of the NBA tab: the game card and the schedule/score plumbing are the same for every league.
+   The day's games down the left (a football league goes by the week), the one picked on the right: its score by period, and every
+   channel that carries it, best picture first. The teams have a tab of their own, laid out by conference and division. A team's page
+   has its record and every game this season, and a played game opens its box score. College leagues show the Top 25 first, with each
+   ranked team's number. The same page for every league.
    Uses h()/api()/toast()/setIcon() from app.js and Live.watchChannel at call time. */
 const SportsView = (() => {
   const view = () => document.querySelector('#view');
@@ -30,27 +30,52 @@ const SportsView = (() => {
   const ranked = (t) => (t.rank ? `#${t.rank} ` : '');
   const record = (t) => (t.wins == null ? '' : `${t.wins}-${t.losses}${t.ties ? `-${t.ties}` : ''}${t.otl ? `-${t.otl}` : ''}`);
 
-  // ---------- today ----------
-  /** A matchup card: away team on the left, home on the right, each on its own colour, split by a slanted edge. */
-  function matchup(g, byId) {
-    const side = (t) => ({ ...(byId.get(t.id) || {}), ...t, color: t.color || (byId.get(t.id) || {}).color, logo: t.logo || (byId.get(t.id) || {}).logo, short: (byId.get(t.id) || {}).short || t.nick });
-    const away = side(g.away), home = side(g.home);
-    // the score is on the card itself; underneath: the start time, the game clock, or Final
-    const below = g.postponed ? 'Postponed' : g.state === 'scheduled' ? timeOf(g.start) : g.state === 'live' ? (g.detail || 'Live') : 'Final';
-    const played = g.state !== 'scheduled' && !g.postponed;
-    const lead = (t, o) => (g.state === 'final' ? t.winner : (t.score ?? 0) > (o.score ?? 0));
-    const half = (t, o, cls) => h('div', { class: 'nba-half ' + cls }, h('div', { class: 'nba-side' }, logoImg(t, 'nba-logo'),
-      played && h('div', { class: 'nba-score' + (lead(t, o) ? ' lead' : '') }, String(t.score ?? 0))));
-    // a finished game opens its box score; one still to come or under way opens where to watch it
-    return h('button', { class: 'nba-game st-' + g.state, onclick: () => (g.state === 'final' ? openBox(g) : openGame(g)), title: g.state === 'final' ? 'Box score' : `${g.away.name} at ${g.home.name}: where to watch` },
-      h('div', { class: 'nba-match' + (played ? ' played' : ''), style: `--away:${away.color || '#3a3f55'};--home:${home.color || '#2b3046'}` },
-        half(away, home, 'away'), half(home, away, 'home'),
-        g.state === 'final' && h('span', { class: 'nba-livetag final' }, 'FINAL'),
-        g.state === 'live' && h('span', { class: 'nba-livetag' }, h('i', { class: 'livedot' }), 'LIVE')),
-      h('div', { class: 'nba-under' },
-        h('b', {}, `${ranked(away)}${away.short || away.abbr} @ ${ranked(home)}${home.short || home.abbr}`),
-        g.note && h('small', { class: 'nba-note' }, g.note),
-        h('span', { class: 'st-' + g.state }, below)));
+  // ---------- a game in words and colours ----------
+  const isOn = (g) => g.state === 'live' && !g.postponed;
+  const TH = { 1: '1st', 2: '2nd', 3: '3rd', 4: '4th' };
+  const PART = { quarters: 'quarter', halves: 'half', periods: 'period' };
+  /** The scoreboard's own shorthand ("4:12 - 3rd", "Q3 4:12", "End of 3rd", "Bot 7th") as { long, short }. */
+  function clockOf(g, l = L) {
+    const d = String(g.detail || '').trim(), part = PART[l.periods] || 'quarter';
+    let m = d.match(/^(\d{0,2}:\d{2}(?:\.\d)?|\d{1,2}\.\d)\s*-\s*(.+)$/);
+    if (!m && (m = d.match(/^[QPH](\d)\s+(\d{1,2}:\d{2})$/))) m = [0, m[2], TH[m[1]]];
+    if (!m && (m = d.match(/^(\d(?:st|nd|rd|th))\s+(\d{1,2}:\d{2})$/))) m = [0, m[2], m[1]];
+    if (m) return { long: /^\d(st|nd|rd|th)$/.test(m[2]) ? `${m[2]} ${part}, ${m[1]} left` : `${m[2].replace(/^OT$/, 'Overtime')}, ${m[1]} left`, short: `${m[2]} ${m[1]}` };
+    m = d.match(/^End (?:of )?(\d\w\w)$/i); if (m) return { long: `End of the ${m[1]} ${part}`, short: `End ${m[1]}` };
+    m = d.match(/^(Top|Bot|Mid|End)\w* (\d+\w\w)$/i); if (m) return { long: `${{ top: 'Top', bot: 'Bottom', mid: 'Middle', end: 'End' }[m[1].toLowerCase()]} of the ${m[2]}`, short: d };
+    return { long: d || 'Under way', short: d || 'Live' };
+  }
+  const leadLine = (g) => {
+    const a = g.away, b = g.home, na = a.short || a.nick || a.name, nb = b.short || b.nick || b.name, x = a.score ?? 0, y = b.score ?? 0;
+    if (g.state === 'final') return x === y ? `Final: ${na} ${x}, ${nb} ${y}.` : `Final: ${x > y ? na : nb} won ${Math.max(x, y)} to ${Math.min(x, y)}.`;
+    return x === y ? `Level at ${x}` : `${x > y ? na : nb} lead ${Math.max(x, y)} to ${Math.min(x, y)}`;
+  };
+  // Team colours with white on them: a pale one is deepened until white reads on it (3.2:1), and two alike are told apart
+  const rgb = (c) => { const m = /^#?([0-9a-f]{6})$/i.exec(c || ''); return m ? [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16)) : null; };
+  const lum = (v) => { const [r, g, b] = v.map((x) => { x /= 255; return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const shade = (v, k) => v.map((x) => Math.round(k < 1 ? x * k : x + (255 - x) * (k - 1)));
+  const css = (v) => `rgb(${v.join(' ')})`;
+  function deep(c, other = 'rgb(58 63 85)') { let v = rgb(c); if (!v) return other; for (let i = 0; i < 12 && 1.05 / (lum(v) + 0.05) < 3.2; i++) v = shade(v, 0.88); if (lum(v) < 0.004) v = shade(v, 1.12); return css(v); }
+  /** [away, home] */
+  function colours(g) {
+    const a = deep(g.away.color), b0 = deep(g.home.color, 'rgb(43 48 70)'), n = (x) => x.match(/\d+/g).map(Number), far = (x, y) => Math.hypot(...n(x).map((v, i) => v - n(y)[i]));
+    return [a, far(a, b0) < 46 ? css(shade(n(b0), lum(n(b0)) > 0.05 ? 0.58 : 1.2)) : b0];
+  }
+  /** With what the teams list knows of each side (colour, logo, short name). */
+  const dress = (g, byId, l = L) => {
+    const side = (t) => { const k = byId.get(t.id) || {}; return { ...t, color: t.color || k.color, logo: t.logo || k.logo, short: k.short || t.nick || t.name }; };
+    return { ...g, league: g.league || l.key, lg: l, away: side(g.away), home: side(g.home) };
+  };
+  const titleOf = (g) => `${g.away.short || g.away.nick || g.away.name} ${g.neutral ? 'vs' : 'at'} ${g.home.short || g.home.nick || g.home.name}`;
+
+  /** A game on its two colours, cut on a slant: away left, home right, the score in scoreboard figures (or the logos, before it starts). */
+  function gameCard(g, on, pick) {
+    const played = g.state !== 'scheduled' && !g.postponed, [a, b] = colours(g);
+    const lead = (t, o) => (g.state === 'final' ? t.winner || (t.score ?? 0) >= (o.score ?? 0) : true);
+    const side = (t, o, cls) => h('span', { class: `gc-side ${cls}${played && !lead(t, o) ? ' lost' : ''}` }, played ? h('b', {}, String(t.score ?? 0)) : logoImg(t, 'gc-logo'), h('span', {}, ranked(t) + (t.short || t.abbr)));
+    return h('button', { class: `gc st-${g.state}${on ? ' picked' : ''}`, 'data-id': g.id, 'aria-pressed': String(!!on), style: `--a:${a};--b:${b}`, title: titleOf(g), onclick: () => pick(g) },
+      side(g.away, g.home, 'away'), h('span', { class: 'gc-mid' }, h('span', { class: 'gc-when' + (isOn(g) ? ' live' : '') }, g.postponed ? 'Postponed' : isOn(g) ? clockOf(g, g.lg).short : g.state === 'final' ? (/OT|SO|F\//.test(g.detail) ? g.detail : 'Final') : timeOf(g.start)),
+        g.note && h('small', {}, g.note)), side(g.home, g.away, 'home'));
   }
 
   /** The teams as the league is laid out. The NBA: East and West side by side, three divisions of five each. Other leagues: their
@@ -81,77 +106,80 @@ const SportsView = (() => {
     }));
   }
 
-  /** Spread `n` cards over as few rows as fit, evenly: 5 games in one row of 5; 15 on a busy night in 3 rows of 5 (never 6 + 6 + 3).
-   *  Cards stay between MIN and MAX wide, so a two-game night doesn't produce giant ones. Re-done when the window changes size. */
-  const MIN_CARD = 280, MAX_CARD = 540;
-  function balanced(grid, n) {
-    const fit = () => {
-      const w = grid.clientWidth; if (!w) return;
-      const gap = parseFloat(getComputedStyle(grid).columnGap) || 16;
-      const most = Math.max(1, Math.floor((w + gap) / (MIN_CARD + gap)));
-      const rows = Math.ceil(n / most), cols = Math.ceil(n / rows);
-      grid.style.gridTemplateColumns = `repeat(${cols}, minmax(0, ${MAX_CARD}px))`;
-    };
-    if (window.ResizeObserver) new ResizeObserver(fit).observe(grid);
-    requestAnimationFrame(fit);
-    return grid;
-  }
-
   // college: a full day is a hundred games or more; the ones with a ranked team (or a note: a bowl, a tournament) first
-  let showAll = false;
+  let showAll = false, tab = 0, panel = null;   // tab: how many days (weeks) from today, or 'teams'; panel: what's open on the right
   const notable = (g) => !!(g.home.rank || g.away.rank || g.note);
+  const monthDay = (d) => d.toLocaleDateString([], { month: 'long', day: 'numeric' });
+  /** Live first, then what's still to come, then what's over (a day gone by: as it was played). */
+  const ORDER = { live: 0, scheduled: 1, final: 2 };
 
   async function leagueHome() {
-    const my = ++token, root = view();
-    clearInterval(pageTimer);
-    const d0 = startOfDay(), d1 = new Date(d0); d1.setDate(d0.getDate() + (L.weekly ? 7 : 1));
-    // card-shaped placeholders while the schedule and the teams load
-    const todayBox = h('section', { class: 'nba-today' }, h('div', { class: 'nba-grid nba-skel' }, [0, 1, 2, 3].map(() => h('div', { class: 'skel nba-skel-card' }))));
-    const teamsBox = h('section', { class: 'nba-teams' }, h('div', { class: 'nba-confs' }, [0, 1].map(() => h('div', { class: 'skel nba-skel-conf' }))));
-    const head = h('div', { class: 'nba-head' }, h('h2', {}, L.weekly ? 'This week' : 'Today'), h('span', { class: 'subtle' }, L.weekly ? `${L.name} · from ${dayName(d0)}` : `${L.name} · ${dayName(d0)}`));
-    root.replaceChildren(head, todayBox, h('h2', { class: 'nba-h2' }, 'Teams'), teamsBox);
+    const my = ++token, root = view(), days = L.weekly ? 7 : 1;
+    clearInterval(pageTimer); if (panel) panel.stop(); panel = null;
+    const d0 = startOfDay(); if (tab !== 'teams') d0.setDate(d0.getDate() + tab * days);
+    const d1 = new Date(d0); d1.setDate(d0.getDate() + days); const last = new Date(d1); last.setDate(last.getDate() - 1);
+    const tabs = [[-1, L.weekly ? 'Last week' : 'Yesterday'], [0, L.weekly ? 'This week' : 'Today'], [1, L.weekly ? 'Next week' : 'Tomorrow'], ['teams', 'Teams']];
+    setPage(tab === 'teams' ? `${L.name} teams` : L.weekly ? `${L.label}, ${monthDay(d0)} to ${last.getMonth() === d0.getMonth() ? last.getDate() : monthDay(last)}` : dayName(d0),
+      h('div', { class: 'tabs gd-tabs', role: 'group', 'aria-label': 'Day' }, tabs.map(([k, label]) => h('button', { type: 'button', class: 'tab' + (tab === k ? ' on' : ''), 'aria-pressed': String(tab === k), onclick: () => { tab = k; leagueHome(); } }, label))));
+    if (tab === 'teams') return teamsTab(my, root);
 
-    let byId = new Map();
-    const paintToday = async () => {
-      let r;
-      try { r = await api(`/sports/today?${q()}&from=${+d0}&to=${+d1}`); } catch (e) { if (my === token) todayBox.replaceChildren(h('div', { class: 'notice warn' }, 'Couldn’t load the games: ' + e.message)); return; }
-      if (my !== token) return;
-      const all = r.games.length ? r.games : (r.next ? r.next.games : []);
-      const none = !r.games.length && h('p', { class: 'subtle' }, r.next ? `No games ${L.weekly ? 'this week' : 'today'}. Next games: ${dayName(r.next.from)}.` : `No games ${L.weekly ? 'this week or the next' : 'today or in the next week'}.`);
-      // college, a busy day: the notable games, and a switch for the rest
-      const many = L.college && all.length > 12 && all.some(notable);
-      const list = many && !showAll ? all.filter(notable) : all;
-      const filter = many && h('div', { class: 'seg2 sp-filter', role: 'group' },
-        h('button', { type: 'button', class: showAll ? '' : 'on', 'aria-pressed': String(!showAll), onclick: () => { showAll = false; paintToday(); } }, `Top 25 & featured (${all.filter(notable).length})`),
-        h('button', { type: 'button', class: showAll ? 'on' : '', 'aria-pressed': String(showAll), onclick: () => { showAll = true; paintToday(); } }, `All games (${all.length})`));
-      // a week (football): a row of cards per day
-      const byDay = new Map();
-      for (const g of list) { const k = startOfDay(new Date(g.start)).getTime(); if (!byDay.has(k)) byDay.set(k, []); byDay.get(k).push(g); }
-      const grids = L.weekly && byDay.size > 1
-        ? [...byDay].map(([k, gs]) => h('div', { class: 'sp-day' }, h('h3', { class: 'nba-h3' }, dayName(k)), balanced(h('div', { class: 'nba-grid' }, gs.map((g) => matchup(g, byId))), gs.length)))
-        : [list.length > 0 && balanced(h('div', { class: 'nba-grid' }, list.map((g) => matchup(g, byId))), list.length)];
-      todayBox.replaceChildren(...[none, filter, ...grids].filter(Boolean));
-      // live games: keep the scores moving while the page is open
-      clearInterval(pageTimer);
-      if (all.some((g) => g.state === 'live')) pageTimer = setInterval(() => { if (my === token && document.body.contains(todayBox)) paintToday(); else clearInterval(pageTimer); }, 30000);
+    const list = h('section', { class: 'gd-list', 'aria-label': 'Games' }, [0, 1, 2, 3].map(() => h('div', { class: 'skel gc-skel' })));
+    const side = h('section', { class: 'gd-panel' }), page = h('div', { class: 'gd' }, list, side);
+    root.replaceChildren(page);
+    const wide = () => page.clientWidth >= 960;   // (no room for both: a game opens over the list instead)
+    let picked = null, seen = '';
+    const open = (g, byHand) => {
+      if (!wide()) { if (byHand) openGame(g); return; }
+      if (panel && picked && picked.id === g.id) return;
+      picked = g; list.querySelectorAll('.gc').forEach((c) => { const on = c.dataset.id === String(g.id); c.classList.toggle('picked', on); c.setAttribute('aria-pressed', String(on)); });
+      if (panel) panel.stop();
+      panel = gamePanel(side, g, L); side.scrollTop = 0;
     };
-    try {
-      const ts = await teams();
+    const paint = async () => {
+      let r; const [ts] = await Promise.all([teams().catch(() => []), api(`/sports/today?${q()}&from=${+d0}&to=${+d1}`).then((x) => { r = x; }, (e) => { r = e; })]);
       if (my !== token) return;
-      byId = new Map(ts.map((t) => [t.id, t]));
-      teamsBox.replaceChildren(ts.length ? teamGrid(ts) : h('p', { class: 'subtle' }, 'No teams listed.'));
-    } catch (e) { teamsBox.replaceChildren(h('div', { class: 'notice warn' }, 'Couldn’t load the teams: ' + e.message)); }
-    await paintToday();
+      if (r instanceof Error) { if (!seen) list.replaceChildren(h('div', { class: 'notice warn' }, 'Couldn’t load the games: ' + r.message)); return; }
+      const byId = new Map(ts.map((t) => [t.id, t])), later = !r.games.length && r.next && tab === 0;
+      const all = (r.games.length ? r.games : later ? r.next.games : []).map((g) => dress(g, byId));
+      const span = L.weekly ? ['last week', 'this week', 'next week'][tab + 1] : ['yesterday', 'today', 'tomorrow'][tab + 1];
+      const many = L.college && all.length > 12 && all.some(notable), show = many && !showAll ? all.filter(notable) : all;
+      const sig = JSON.stringify([all, showAll]);
+      if (sig !== seen) {   // (nothing new: the cards stay as they are, focus and all)
+        seen = sig;
+        const focused = document.activeElement && list.contains(document.activeElement) ? document.activeElement.dataset.id : null;
+        const byDay = new Map();
+        for (const g of show) { const k = startOfDay(new Date(g.start)).getTime(); if (!byDay.has(k)) byDay.set(k, []); byDay.get(k).push(g); }
+        const cards = (gs) => [...gs].sort((x, y) => ORDER[x.state] - ORDER[y.state] || x.start - y.start).map((g) => gameCard(g, picked && picked.id === g.id, (x) => open(x, true)));
+        list.replaceChildren(...[
+          !r.games.length && h('p', { class: 'gd-none' }, later ? `No games ${span}. The next ones are on ${dayName(r.next.from)}.` : `No games ${span}${tab === 0 ? ' or in the next week' : ''}.`),
+          many && h('div', { class: 'seg gd-seg', role: 'group' }, [[false, `Top 25 and featured (${all.filter(notable).length})`], [true, `All games (${all.length})`]].map(([v, label]) => h('button', { type: 'button', class: showAll === v ? 'on' : '', 'aria-pressed': String(showAll === v), onclick: () => { showAll = v; paint(); } }, label))),
+          ...(L.weekly && byDay.size > 1 ? [...byDay].flatMap(([k, gs]) => [h('h2', { class: 'gd-day' }, dayName(k)), ...cards(gs)]) : cards(show))].filter(Boolean));
+        side.hidden = !show.length;
+        if (focused) { const c = list.querySelector(`[data-id="${CSS.escape(focused)}"]`); if (c) c.focus({ preventScroll: true }); }
+      }
+      const first = [...show].sort((x, y) => ORDER[x.state] - ORDER[y.state] || (x.state === 'final' ? 0 : x.start - y.start))[0];
+      if (first && !picked) open(first);
+      clearInterval(pageTimer);
+      if (all.some(isOn)) pageTimer = setInterval(() => { if (my === token && page.isConnected) { if (!document.hidden) paint(); } else clearInterval(pageTimer); }, 30000);
+    };
+    await paint();
+  }
+  async function teamsTab(my, root) {
+    const box = h('section', { class: 'nba-teams' }, h('div', { class: 'nba-confs' }, [0, 1].map(() => h('div', { class: 'skel nba-skel-conf' }))));
+    root.replaceChildren(box);
+    try { const ts = await teams(); if (my === token) box.replaceChildren(ts.length ? teamGrid(ts) : h('p', { class: 'subtle' }, 'No teams listed.')); }
+    catch (e) { if (my === token) box.replaceChildren(h('div', { class: 'notice warn' }, 'Couldn’t load the teams: ' + e.message)); }
   }
 
   // ---------- a team's season ----------
   async function teamPage(id) {
     const my = ++token, root = view();
-    clearInterval(pageTimer);
-    const back = h('a', { class: 'btn ghost sm', href: home() }, `‹ ${L.label}`);
+    clearInterval(pageTimer); if (panel) panel.stop(); panel = null;
+    const back = h('a', { class: 'btn ghost', href: home() }, `All ${L.label} games`);
+    setPage(L.name, back);
     root.replaceChildren(h('div', { class: 'skel nba-skel-banner' }), h('div', { class: 'nba-list' }, [0, 1, 2, 3, 4, 5].map(() => h('div', { class: 'skel nba-skel-row' }))));
     let r;
-    try { r = await api(`/sports/team?${q()}&id=${encodeURIComponent(id)}`); } catch (e) { if (my === token) root.replaceChildren(back, h('div', { class: 'notice warn', style: 'margin-top:14px' }, e.message)); return; }
+    try { r = await api(`/sports/team?${q()}&id=${encodeURIComponent(id)}`); } catch (e) { if (my === token) root.replaceChildren(h('div', { class: 'notice warn' }, e.message)); return; }
     if (my !== token) return;
     const t = r.team;
     const played = r.games.filter((g) => g.state !== 'scheduled'), upcoming = r.games.filter((g) => g.state === 'scheduled');
@@ -160,15 +188,14 @@ const SportsView = (() => {
       const tie = g.state === 'final' && !us.winner && !them.winner && us.score != null && us.score === them.score;
       const result = g.postponed ? h('span', { class: 'subtle' }, 'Postponed')
         : g.state === 'scheduled' ? h('span', { class: 'subtle' }, timeOf(g.start))
-          : h('span', { class: 'nba-res ' + (g.state === 'live' ? 'st-live' : us.winner ? 'w' : tie ? '' : 'l') }, h('b', {}, g.state === 'live' ? 'LIVE' : us.winner ? 'W' : tie ? 'T' : 'L'), ` ${us.score ?? ''}–${them.score ?? ''}`);
+          : h('span', { class: 'nba-res ' + (g.state === 'live' ? 'st-live' : us.winner ? 'w' : tie ? '' : 'l') }, h('b', {}, g.state === 'live' ? 'Live' : us.winner ? 'W' : tie ? 'T' : 'L'), ` ${us.score ?? ''}–${them.score ?? ''}`);
       return h('button', { class: 'nba-row', onclick: () => (g.state === 'scheduled' ? openGame(g) : openBox(g)), title: g.state === 'scheduled' ? 'Where to watch' : 'Box score' },
         h('span', { class: 'nba-date' }, new Date(g.start).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })),
-        h('span', { class: 'nba-opp' }, h('small', {}, isHome ? 'vs' : g.neutral ? 'vs' : '@'), logoImg(them, 'nba-mini'), h('span', {}, ranked(them) + them.name, g.note && h('small', { class: 'subtle' }, ` · ${g.note}`))),
+        h('span', { class: 'nba-opp' }, h('small', {}, isHome ? 'vs' : g.neutral ? 'vs' : '@'), logoImg(them, 'nba-mini'), h('span', {}, ranked(them) + them.name, g.note && h('small', { class: 'subtle' }, ` (${g.note})`))),
         result);
     };
     root.replaceChildren(...[
-      back,
-      h('div', { class: 'nba-banner', style: `--c:${t.color || '#334'}` }, logoImg(t, 'nba-blogo'),
+      h('div', { class: 'nba-banner', style: `--c:${deep(t.color)}` }, logoImg(t, 'nba-blogo'),
         h('div', {}, h('h1', {}, t.name), h('div', { class: 'nba-record' }, t.record ? h('b', {}, t.record) : null, t.standing && h('span', {}, t.standing)), t.season && h('small', { class: 'subtle' }, `${t.season} season`))),
       upcoming.length > 0 && h('h3', { class: 'nba-h3' }, 'Coming up'), upcoming.length > 0 && h('div', { class: 'nba-list' }, upcoming.slice(0, 5).map(row)),
       h('h3', { class: 'nba-h3' }, `This season (${played.length} played)`),
@@ -186,7 +213,7 @@ const SportsView = (() => {
     closeModal();
     const l = (g.league && (await leagueInfo(g.league))) || L;
     const body = h('div', { class: 'bx-body' }, h('div', { class: 'subtle' }, 'Loading box score…'));
-    const card = h('div', { class: 'gm-card bx-card', role: 'dialog', 'aria-label': 'Box score' }, h('button', { class: 'gm-close pbtn', 'aria-label': 'Close', onclick: closeModal }, '✕'), body);
+    const card = h('div', { class: 'gm-card bx-card', role: 'dialog', 'aria-label': 'Box score' }, h('button', { class: 'gm-close pbtn', 'aria-label': 'Close', onclick: closeModal }, closeIcon()), body);
     modal = h('div', { class: 'gm-back', onclick: (e) => { if (e.target === modal) closeModal(); } }, card);
     document.body.append(modal);
     document.addEventListener('keydown', onKey, true);
@@ -208,7 +235,7 @@ const SportsView = (() => {
         const key = (i) => (['PTS', 'YDS', 'G', 'H', 'R'].includes(grp.labels[i]) ? 'pts' : '');
         const head = h('tr', {}, h('th', { class: 'pl' }, grp.name && !basketball ? grp.name.replace(t.name, '').trim() || grp.name : 'Player'), ...cols.map((i) => h('th', { class: key(i) }, grp.labels[i])));
         const prow = (a) => h('tr', { class: a.dnp && basketball ? 'dnp' : '' }, h('td', { class: 'pl' }, h('b', {}, a.short || a.name), a.pos && h('small', {}, ' ' + a.pos)),
-          ...(a.dnp && basketball ? [h('td', { colspan: cols.length, class: 'subtle' }, (a.reason || 'Did not play').replace(/^DNP-?/i, 'DNP · '))] : cols.map((i) => h('td', { class: key(i) }, a.stats[i] ?? ''))));
+          ...(a.dnp && basketball ? [h('td', { colspan: cols.length, class: 'subtle' }, (a.reason || 'Did not play').replace(/^DNP-?/i, 'Did not play: ').replace(/: $/, ''))] : cols.map((i) => h('td', { class: key(i) }, a.stats[i] ?? ''))));
         const starters = grp.athletes.filter((a) => a.starter), bench = grp.athletes.filter((a) => !a.starter);
         const sect = (label) => h('tr', { class: 'sect' }, h('td', { colspan: cols.length + 1 }, label));
         const rows = starters.length ? [sect('Starters'), ...starters.map(prow), bench.length > 0 && sect('Bench'), ...bench.map(prow)] : grp.athletes.filter((a) => basketball || !a.dnp).map(prow);
@@ -221,8 +248,8 @@ const SportsView = (() => {
         return groups.map((grp) => table(grp, t));
       };
       body.replaceChildren(
-        h('div', { class: 'gm-status' }, b.state === 'live' ? h('span', { class: 'gm-live' }, h('i', { class: 'livedot' }), b.detail || 'Live') : (b.detail || 'Final'),
-          b.start && h('small', {}, ' · ' + new Date(b.start).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }))),
+        h('div', { class: 'gm-status' }, b.state === 'live' && h('span', { class: 'livetag' }, 'Live'), b.state === 'live' ? clockOf(b, l).long : (b.detail || 'Final'),
+          b.start && h('small', {}, new Date(b.start).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }))),
         h('div', { class: 'bx-scroll' }, h('table', { class: 'bx-lines' }, h('thead', {}, h('tr', {}, h('th', {}), ...names.map((x) => h('th', {}, x)), h('th', {}, 'T'))),
           h('tbody', {}, lineRow(A), lineRow(H)))),
         ...[A, H].map((t) => h('section', { class: 'bx-team' }, h('h3', {}, logoImg(t, 'nba-mini'), t.name), players(t))));
@@ -233,7 +260,9 @@ const SportsView = (() => {
 
   // ---------- the game card ----------
   let modal = null;
-  function closeModal() { clearInterval(refreshTimer); refreshTimer = null; if (modal) { modal.remove(); modal = null; } document.removeEventListener('keydown', onKey, true); }
+  const closeIcon = () => { const x = h('span'); setIcon(x, 'close'); return x; };
+  let modalPanel = null;
+  function closeModal() { if (modalPanel) { modalPanel.stop(); modalPanel = null; } clearInterval(refreshTimer); refreshTimer = null; if (modal) { modal.remove(); modal = null; } document.removeEventListener('keydown', onKey, true); }
   function onKey(e) { if (e.key === 'Escape') { e.stopPropagation(); closeModal(); } }
 
   const until = (ms) => {
@@ -244,98 +273,134 @@ const SportsView = (() => {
     return `in ${Math.round(m / 1440)} days`;
   };
 
-  function teamRow(t, g) {
-    const lead = g.state !== 'scheduled' && t.score != null;
-    return h('div', { class: 'gm-team' + (g.state === 'final' && t.winner ? ' win' : '') },
-      t.logo ? h('img', { src: t.logo, alt: '', loading: 'lazy' }) : h('span', { class: 'gm-logo' }, t.abbr),
-      h('div', { class: 'gm-name' }, h('b', {}, ranked(t) + t.name), t.record && h('small', {}, t.record)),
-      lead && h('div', { class: 'gm-score' }, String(t.score)));
+  const play1 = () => { const x = h('span', { style: 'display:contents' }); setIcon(x, 'play'); return x; };
+  const chanName = (c) => c.name.replace(/^\s*(?:[A-Za-z0-9+]{1,5}\s*\||[A-Z]{2,3}:\s)\s*/, '');
+  /** What a feed's picture is, measured ("1080p60 · 5.2 Mbit/s") or going by its name ("HD"). */
+  const sharpness = (c) => {
+    if (c.failed) return ['Not on'];
+    if (c.placeholder) return ['Not on yet'];
+    const [pic, rate] = String(c.quality || '').split(' · '), m = /^(\d+[pi])(\d+)$/.exec(pic);
+    return [m ? `${m[1]} at ${m[2]}` : pic || 'Not measured yet', rate && h('small', {}, rate)].filter(Boolean);
+  };
+  const pickOf = (c) => ({ id: c.id, num: c.num, name: c.name, logo: c.logo });
+  // the rest of the game's channels go along, best first: ↑/↓ step through them, and a channel that won't play falls through to the next
+  const watchFeed = (c, streams) => { closeModal(); Live.watchChannel(pickOf(c), sameBroadcastFirst(c, streams.filter((x) => x.id !== c.id && !x.failed)).map(pickOf)); };
+  /** Straight to the best channel for a game (Home's Watch live); its page when there's none. */
+  async function watchBest(g) {
+    const l = g.lg || (await leagueInfo(g.league || 'nba')) || L;
+    let info; try { info = await api(`/sports/game?${q(l)}&id=${g.id}&start=${g.start}`); } catch (e) { toast(e.message); return; }
+    const c = (info.streams || []).find((x) => !x.failed);
+    if (c) watchFeed(c, info.streams); else openGame(g);
+  }
+
+  /** One game, kept up to date in `box`: its name and clock, the best feed, the score by period, and every channel that carries it.
+   *  On a league's page it's the right-hand side; from anywhere else it opens over the page (openGame). Returns { stop }. */
+  function gamePanel(box, g0, l) {
+    let info = null, lines = null, alive = true, timer = null, sig = '', more = false;
+    const here = () => alive && box.isConnected;
+    const part = { quarters: 'Score by quarter', halves: 'Score by half', periods: 'Score by period', innings: 'Score by inning' }[l.periods] || 'Score';
+    function linesTable(g) {
+      const [A, H] = (lines && lines.teams) || [];
+      if (!A || !H) return null;
+      const n = Math.max(A.lines.length, H.lines.length); if (!n) return null;
+      const names = lines.periods && lines.periods.length === n ? lines.periods : fallbackPeriods(l.periods, n), short = (x) => { const m = /^[QP](\d)$|^(\d)H$/.exec(x); return m ? TH[m[1] || m[2]] : x; };
+      const row = (t, mine) => h('tr', {}, h('th', { scope: 'row' }, mine.short || mine.name), ...Array.from({ length: n }, (_, i) => h('td', {}, t.lines[i] ?? '')), h('td', { class: 'tot' }, String(t.score ?? '')));
+      return h('div', { class: 'bx-scroll' }, h('table', { class: 'gd-lines' }, h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, part), ...names.map((x) => h('th', { scope: 'col' }, short(x))), h('th', { scope: 'col' }, 'Total'))),
+        h('tbody', {}, row(A, g.away), row(H, g.home))));
+    }
+    const record = (c, g) => async () => {
+      // the game's other channels go along: when it starts, the recording takes one on the provider that isn't being watched
+      const alts = sameBroadcastFirst(c, info.streams.filter((x) => x.id !== c.id && !x.failed)).map((x) => x.id);
+      try { await api('/dvr/record', { channelId: c.id, name: `${g.away.abbr} @ ${g.home.abbr}`, start: g.start, end: info.ends, padded: true, alts }); toast('Recording scheduled. It’s in Downloads.'); }
+      catch (e) { toast(e.message); }
+    };
+    function feeds(g) {
+      if (g.state === 'final' || g.postponed) return [];
+      const say = (text, ...x) => [h('div', { class: 'gd-feeds' }, h('h3', {}, 'Feeds for this game'), h('p', {}, text), ...x)];
+      if (!info) return say('Finding the channels that carry it…');
+      if (info.error) return say(`Couldn’t look for channels: ${info.error}`);
+      if (!info.hasLive) return say('Add your Live TV provider and the channels carrying this game show up here.', h('a', { class: 'btn ghost', href: '#/settings/live/providers', onclick: closeModal }, 'Open Settings'));
+      if (!info.streams.length) return say(`No channel in your Live TV list looks like it carries this game${g.broadcasts.length ? ` (${g.broadcasts.join(', ')})` : ''}.${g.state === 'scheduled' ? ' Providers often add theirs shortly before the start.' : ''}`);
+      const two = (info.providers || []).length > 1, prov = (c) => ((info.providers || []).find((p) => p.idx === (c.p || 0)) || {}).label || '';
+      const list = more ? info.streams : info.streams.slice(0, 7);
+      const row = (c) => h('tr', { class: c.failed || c.placeholder ? 'off' : '' }, h('td', {}, h('b', {}, chanName(c)), (c.guide || c.why) && h('small', {}, c.guide || c.why)), two && h('td', {}, prov(c)), h('td', {}, ...sharpness(c)),
+        h('td', { class: 'do' }, h('button', { class: 'btn ghost ico-only', title: `Record this game from ${chanName(c)}`, 'aria-label': `Record this game from ${chanName(c)}`, onclick: record(c, g) }, (() => { const x = h('span'); setIcon(x, 'rec'); return x; })()), h('button', { class: 'btn ghost', 'data-feed': c.id, onclick: () => watchFeed(c, info.streams) }, isOn(g) ? 'Watch' : 'Open')));
+      return say(info.measuring > 0 ? `Best picture first. ${info.measuring} more being checked; you can start watching now.` : 'Best picture first. If the one you’re watching dies, StreamSnap moves to the next.',
+        h('table', { class: 'gd-table' }, h('thead', {}, h('tr', {}, ['Channel', two && 'Provider', 'Picture', ''].filter((x) => x !== false).map((x) => h('th', { scope: 'col' }, x)))), h('tbody', {}, list.map(row))),
+        info.streams.length > list.length && h('button', { class: 'btn ghost', onclick: () => { more = true; render(); } }, `Show ${info.streams.length - list.length} more`));
+    }
+    function render() {
+      if (!alive) return;
+      const g = info && info.game ? { ...g0, ...info.game, away: { ...g0.away, ...info.game.away, short: g0.away.short, color: g0.away.color }, home: { ...g0.home, ...info.game.home, short: g0.home.short, color: g0.home.color } } : g0;
+      const now = JSON.stringify([g, info && [info.streams, info.measuring, info.error], lines && lines.teams.map((t) => [t.lines, t.score]), more, g.state === 'scheduled' ? Math.floor(Date.now() / 60000) : 0]);
+      if (now === sig) return; sig = now;
+      const best = info && info.streams && info.streams.find((c) => !c.failed);
+      const on = g.broadcasts && g.broadcasts.length ? ` On ${g.broadcasts.join(', ')}.` : '', day = new Date(g.start), today = startOfDay(day).getTime() === startOfDay().getTime();
+      const when = g.postponed ? 'Postponed.' : isOn(g) ? `${clockOf(g, l).long}.${on}` : g.state === 'final' ? leadLine(g) : `${today ? (day.getHours() >= 17 ? 'Tonight' : 'Today') : day.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })} at ${timeOf(g.start)}, ${START[l.sport] || 'starts'} ${until(g.start - Date.now())}.${on}`;
+      const cta = g.state === 'final' ? h('button', { class: 'btn big', onclick: () => openBox(g) }, 'Box score')
+        : best ? h('button', { class: 'btn big', onclick: () => watchFeed(best, info.streams) }, play1(), isOn(g) ? 'Watch the best feed' : 'Open the best feed') : null;
+      const focus = document.activeElement && box.contains(document.activeElement) ? document.activeElement.dataset.feed : null;
+      box.setAttribute('aria-label', titleOf(g));
+      box.replaceChildren(...[
+        h('div', { class: 'gd-head' }, h('div', {}, h('h2', {}, titleOf(g)), h('p', {}, when), h('p', { class: 'more' }, [g.note, g.venue, ...[g.away, g.home].map((t) => t.record && `${t.short || t.nick || t.name} ${t.record}`)].filter(Boolean).join(', '))),
+          h('div', { class: 'row' }, cta, isOn(g) && lines && h('button', { class: 'btn big ghost', onclick: () => openBox(g) }, 'Box score'))),
+        g.state !== 'scheduled' && linesTable(g), ...feeds(g)].filter(Boolean));
+      if (focus) { const b = box.querySelector(`[data-feed="${focus}"]`); if (b) b.focus({ preventScroll: true }); }
+    }
+    async function update() {
+      const g = (info && info.game) || g0;
+      await Promise.allSettled([
+        api(`/sports/game?${q(l)}&id=${g0.id}&start=${g0.start}`).then((x) => { info = x; render(); }, (e) => { if (!info) { info = { error: e.message, streams: [] }; render(); } }),
+        g.state !== 'scheduled' && !g.postponed && api(`/sports/boxscore?${q(l)}&id=${g0.id}`).then((x) => { lines = x; render(); }, () => {})]);
+      // (it started, or ended, since the list was made: its score by period comes along now)
+      if (here() && !lines && g.state === 'scheduled' && info && info.game && info.game.state !== 'scheduled') await api(`/sports/boxscore?${q(l)}&id=${g0.id}`).then((x) => { lines = x; render(); }, () => {});
+    }
+    async function run() {
+      render(); await update();
+      // channels being checked: look again every couple of seconds until the ranking settles (most checks take one to three seconds)
+      for (let i = 0; i < 20 && here() && info && info.measuring > 0; i++) { await new Promise((r) => setTimeout(r, 2000)); if (here() && !document.hidden) await update(); }
+      const tick = () => { timer = setTimeout(async () => { if (!here()) return; if (!document.hidden && !document.body.classList.contains('playing')) await update(); if (here() && !(info && info.game && info.game.state === 'final')) tick(); }, 30000); };
+      if (here() && !(info && info.game && info.game.state === 'final')) tick();
+    }
+    run();
+    return { stop() { alive = false; clearTimeout(timer); } };
   }
 
   async function openGame(g0) {
     closeModal();
-    const l = (g0.league && (await leagueInfo(g0.league))) || L;
-    const body = h('div', { class: 'gm-body' });
-    const card = h('div', { class: 'gm-card', role: 'dialog', 'aria-modal': 'true', 'aria-label': `${g0.away.name} at ${g0.home.name}` },
-      h('button', { class: 'gm-close pbtn', 'aria-label': 'Close', onclick: closeModal }, '✕'), body);
-    modal = h('div', { class: 'gm-back', onclick: (e) => { if (e.target === modal) closeModal(); } }, card);
+    const l = (g0.league && (await leagueInfo(g0.league))) || L, ts = await Promise.race([teams(l).catch(() => []), new Promise((r) => setTimeout(() => r([]), 400))]);
+    const g = g0.lg ? g0 : dress(g0, new Map(ts.map((t) => [t.id, t])), l);
+    const body = h('div', { class: 'gm-body gd-panel' });
+    modal = h('div', { class: 'gm-back', onclick: (e) => { if (e.target === modal) closeModal(); } }, h('div', { class: 'gm-card wide', role: 'dialog', 'aria-modal': 'true', 'aria-label': titleOf(g) },
+      h('button', { class: 'gm-close pbtn', 'aria-label': 'Close', onclick: closeModal }, closeIcon()), body));
     document.body.append(modal);
     document.addEventListener('keydown', onKey, true);
-
-    let info = null;
-    const render = () => {
-      const g = info ? info.game : g0;
-      const status = g.postponed ? 'Postponed' : g.state === 'live' ? h('span', { class: 'gm-live' }, h('i', { class: 'livedot' }), g.detail || 'Live')
-        : g.state === 'final' ? (g.detail || 'Final') : `${new Date(g.start).toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' })} · ${timeOf(g.start)}`;
-      const out = [h('div', { class: 'gm-status' }, status, g.state === 'scheduled' && !g.postponed && h('small', {}, ` · ${START[l.sport] || 'starts'} ` + until(g.start - Date.now())),
-          g.state === 'live' && h('button', { class: 'btn ghost sm', onclick: () => openBox(g) }, 'Box score')),
-        h('div', { class: 'gm-teams' }, teamRow(g.away, g), teamRow(g.home, g)),
-        h('div', { class: 'subtle gm-meta' }, [g.note, g.venue, g.broadcasts.length && 'On ' + g.broadcasts.join(', ')].filter(Boolean).join(' · '))];
-      out.push(streamsBlock(g));
-      body.replaceChildren(...out);
-    };
-    function streamsBlock(g) {
-      if (g.state === 'final') return h('div', { class: 'gm-streams' }, h('button', { class: 'btn', onclick: () => openBox(g) }, 'Box score'));
-      if (g.postponed) return h('div', { class: 'gm-streams' });
-      if (!info) return h('div', { class: 'gm-streams' }, h('div', { class: 'subtle' }, 'Finding the best channel…'));
-      if (!info.hasLive) return h('div', { class: 'gm-streams' }, h('div', { class: 'subtle' }, 'Add your Live TV provider in '), h('a', { class: 'btn', href: '#/settings/live/providers', onclick: closeModal }, 'Settings'));
-      if (!info.streams.length) return h('div', { class: 'gm-streams' }, h('div', { class: 'subtle' }, `No channel in your Live TV list looks like it carries this game${g.broadcasts.length ? ' (' + g.broadcasts.join(', ') + ')' : ''}.`));
-      const [best, ...rest] = info.streams;
-      const pick = (c) => ({ id: c.id, num: c.num, name: c.name, logo: c.logo });
-      // the rest of the game's channels go along, best first: ↑/↓ step through them, and a channel that won't play falls through to the next
-      const watch = (c) => () => { closeModal(); Live.watchChannel(pick(c), sameBroadcastFirst(c, info.streams.filter((x) => x.id !== c.id && !x.failed)).map(pick)); };
-      const two = (info.providers || []).length > 1, provName = (c) => (two ? ((info.providers || []).find((p) => p.idx === (c.p || 0)) || {}).label : '');
-      const rec = (c) => async () => {
-        // the game's other channels go along: when it starts, the recording takes one on the provider that isn't being watched
-        const alts = sameBroadcastFirst(c, info.streams.filter((x) => x.id !== c.id && !x.failed)).map((x) => x.id);
-        try { await api('/dvr/record', { channelId: c.id, name: `${g.away.abbr} @ ${g.home.abbr}`, start: g.start, end: info.ends, padded: true, alts }); toast('Recording scheduled — see Downloads'); }
-        catch (e) { toast(e.message); }
-      };
-      const row = (c, primary) => h('div', { class: 'gm-ch' + (primary ? ' best' : '') },
-        c.logo ? h('img', { src: c.logo, alt: '', loading: 'lazy' }) : h('span', { class: 'gm-logo' }, 'TV'),
-        h('div', { class: 'gm-chname' }, h('b', {}, c.name.replace(/^\s*[A-Za-z0-9+]{1,5}\s*\|\s*/, '')), h('small', {}, [c.quality, c.guide || c.why, provName(c)].filter(Boolean).join(' · '))),
-        h('div', { class: 'row' }, h('button', { class: primary ? 'btn' : 'btn ghost sm', onclick: watch(c) }, g.state === 'live' ? '▶ Watch' : '▶ Open'),
-          h('button', { class: 'btn ghost sm', title: 'Record this game', 'aria-label': 'Record this game', onclick: rec(c) }, (() => { const s = h('span'); setIcon(s, 'record'); return s; })())));
-      return h('div', { class: 'gm-streams' }, h('div', { class: 'gm-h' }, g.state === 'live' ? 'Watch now' : 'Where to watch', best.quality && h('span', { class: 'chip' }, 'best: ' + best.quality)),
-        info.measuring > 0 && h('div', { class: 'subtle gm-checking' }, `Checking the picture of ${info.measuring} more channel${info.measuring > 1 ? 's' : ''} — you can start watching now; the others go along as backups.`),
-        row(best, true), rest.length > 0 && h('details', { class: 'alts' }, h('summary', {}, `${rest.length} other channel${rest.length > 1 ? 's' : ''}`), rest.map((c) => row(c, false))));
-    }
-    render();
-    const fetchInfo = async () => {
-      try { info = await api(`/sports/game?${q(l)}&id=${g0.id}&start=${g0.start}`); render(); }
-      catch (e) { if (!info) { info = { game: g0, streams: [], hasLive: true }; body.replaceChildren(h('div', { class: 'subtle' }, e.message)); } }
-    };
-    await fetchInfo();
-    // channels being checked: look again every couple of seconds until the ranking settles (most checks take one to three seconds)
-    for (let i = 0; i < 20 && modal && info && info.measuring > 0; i++) { await new Promise((r) => setTimeout(r, 2000)); if (modal && document.body.contains(modal)) await fetchInfo(); }
-    if (modal && info && info.game.state !== 'final') refreshTimer = setInterval(() => { if (modal && document.body.contains(modal)) fetchInfo(); else closeModal(); }, 30000);
+    modalPanel = gamePanel(body, g, l);
   }
 
-  addEventListener('hashchange', () => { closeModal(); clearInterval(pageTimer); });
+  addEventListener('hashchange', () => { closeModal(); clearInterval(pageTimer); if (panel) panel.stop(); panel = null; });
 
   /** #/sports/<league>, or #/sports/<league>/team/<id> */
   async function open(key, sub, id) {
     const l = await leagueInfo(key || 'nba');
     if (!l) { view().replaceChildren(h('div', { class: 'notice warn' }, 'There’s no such sport here.')); return; }
-    if (l.key !== L.key) showAll = false;
+    if (l.key !== L.key) { showAll = false; tab = 0; }
     L = l;
     return sub === 'team' && id ? teamPage(id) : leagueHome();
   }
 
   // ---------- today's games of the leagues on the rail (Home's live game, and the teams on a game's programme in the guide) ----------
-  let gamesC = { at: 0, list: [], p: null };
-  const isOn = (g) => g.state === 'live' && !g.postponed;
+  let gamesC = { at: 0, list: [], p: null }, gotChosen; const chosenYet = new Promise((r) => { gotChosen = r; });   // (Home can ask before the rail knows its sports)
   /** Every chosen league's games today, in order of start; kept for `maxAge`. */
   function tonight(maxAge = 60000) {
     if (gamesC.p) return gamesC.p;
     if (Date.now() - gamesC.at < maxAge) return Promise.resolve(gamesC.list);
     const d0 = startOfDay(), d1 = new Date(d0); d1.setDate(d0.getDate() + 1);
-    gamesC.p = Promise.allSettled(chosen.map(async (l) => {
+    gamesC.p = Promise.race([chosenYet, new Promise((r) => setTimeout(r, 5000))]).then(() => Promise.allSettled(chosen.map(async (l) => {
       const [r, ts] = await Promise.all([api(`/sports/today?${q(l)}&from=${+d0}&to=${+d1}`), teams(l).catch(() => [])]);
       const byId = new Map(ts.map((t) => [t.id, t]));
-      const side = (t) => { const k = byId.get(t.id) || {}; return { ...t, color: t.color || k.color, logo: t.logo || k.logo, short: k.short || t.nick || t.name }; };
-      return r.games.map((g) => ({ ...g, league: l.key, lg: l, away: side(g.away), home: side(g.home) }));
-    })).then((rs) => { gamesC = { at: Date.now(), list: rs.flatMap((r) => (r.status === 'fulfilled' ? r.value : [])).sort((x, y) => x.start - y.start), p: null }; return gamesC.list; });
+      return r.games.map((g) => dress(g, byId, l));
+    }))).then((rs) => { gamesC = { at: Date.now(), list: rs.flatMap((r) => (r.status === 'fulfilled' ? r.value : [])).sort((x, y) => x.start - y.start), p: null }; return gamesC.list; });
     return gamesC.p;
   }
   const plain = (x) => ` ${String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()} `;
@@ -354,7 +419,7 @@ const SportsView = (() => {
     const all = (await leagueList().catch(() => ({ leagues: [FALLBACK] }))).leagues;
     nav.querySelectorAll('[data-sport], .sp-menubtn').forEach((n) => n.remove());
     const before = nav.querySelector('[data-nav="live"]').nextElementSibling;
-    chosen = (tabs || ['nba']).map((key) => all.find((x) => x.key === key)).filter(Boolean);
+    chosen = (tabs || ['nba']).map((key) => all.find((x) => x.key === key)).filter(Boolean); gamesC.at = 0; gotChosen();
     for (const l of chosen) {
       const ic = h('span'); setIcon(ic, ICON[l.sport] || 'trophy');
       nav.insertBefore(h('a', { href: `#/sports/${l.key}`, 'data-nav': `sports-${l.key}`, 'data-sport': l.key, title: l.name }, ic, l.label), before);
@@ -406,7 +471,7 @@ const SportsView = (() => {
     if (!navObs && window.ResizeObserver) { navObs = new ResizeObserver(() => requestAnimationFrame(check)); navObs.observe(top); }
   }
 
-  return { view: open, openGame, openBox, renderNav, leagues: leagueList, teams, tonight, gameFor, isOn, timeOf };
+  return { view: open, openGame, openBox, renderNav, leagues: leagueList, teams, tonight, gameFor, isOn, timeOf, clockOf, leadLine, colours, watchBest, notable, logoImg };
 })();
 // (the NBA tab's name, for anything that still calls it)
 const NBAView = { view: (sub, id) => SportsView.view('nba', sub, id), openGame: (g) => SportsView.openGame({ league: 'nba', ...g }), openBox: (g) => SportsView.openBox({ league: 'nba', ...g }) };

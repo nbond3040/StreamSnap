@@ -25,7 +25,7 @@ const Live = (() => {
   }
 
   // ---------- data helpers ----------
-  let cfg = { liveLayout: 'dropdowns', liveTextSize: 'large', liveTidyNames: true };
+  let cfg = { liveTextSize: 'large', liveTidyNames: true };
   let cats = [], catById = new Map(), hidden = new Set();
   // The standard lineup (one row per network, the provider's copies behind it) and which categories are plain US TV: unless
   // "Show every channel" is on, local stations, 24/7 loops, event slots and other countries stay out of the list and search.
@@ -167,8 +167,9 @@ const Live = (() => {
     if (game) {
       const played = game.state !== 'scheduled' && !game.postponed;
       const side = (t, cls) => h('span', { class: `pic-side ${cls}` }, t.logo && !played ? h('img', { src: t.logo, alt: '' }) : h('b', {}, played ? String(t.score ?? 0) : t.abbr || ''), h('span', {}, t.short || t.nick || t.abbr));
-      return h('div', { class: 'tv-pic game', style: `--a:${game.away.color || '#3a3f55'};--b:${game.home.color || '#2b3046'}` }, side(game.away, 'away'), side(game.home, 'home'),
-        SportsView.isOn(game) && h('span', { class: 'livetag' }, game.detail || 'Live'));
+      const [a, b] = SportsView.colours(game);
+      return h('div', { class: 'tv-pic game', style: `--a:${a};--b:${b}` }, side(game.away, 'away'), side(game.home, 'home'),
+        SportsView.isOn(game) && h('span', { class: 'livetag' }, SportsView.clockOf(game, game.lg).short));
     }
     const long = String(num).length;
     return h('div', { class: 'tv-pic' }, h('b', { class: 'pic-num', style: long > 3 ? `font-size:${long > 4 ? 84 : 108}px` : '' }, String(num)), h('span', { class: 'pic-name' }, name));
@@ -205,12 +206,7 @@ const Live = (() => {
       h('div', { class: 'tv-about' }, h('span', { class: 'tv-when' }, when), h('h1', { title: head }, head), about && h('p', {}, about)),
       h('div', { class: 'tv-acts' }, ...buttons.filter(Boolean), copies && h('span', { class: 'tv-copies' }, copies))));
   }
-  const gameLine = (g) => {
-    const a = g.away, b = g.home, na = a.short || a.nick, nb = b.short || b.nick;
-    if (g.state === 'scheduled' || g.postponed) return '';
-    const lead = (a.score ?? 0) === (b.score ?? 0) ? `Level at ${a.score ?? 0}` : (a.score ?? 0) > (b.score ?? 0) ? `${na} lead ${a.score} to ${b.score}` : `${nb} lead ${b.score} to ${a.score}`;
-    return g.state === 'final' ? `Final: ${na} ${a.score}, ${nb} ${b.score}.` : `${lead}${g.detail ? `, ${g.detail}` : ''}.`;
-  };
+  const gameLine = (g) => (g.state === 'scheduled' || g.postponed ? '' : g.state === 'final' ? SportsView.leadLine(g) : `${SportsView.leadLine(g)}, ${SportsView.clockOf(g, g.lg).long.replace(/^./, (c) => c.toLowerCase())}.`);
   function pick(x, quiet) {
     if (picked && picked.ch === x.ch && picked.p === x.p && picked.ev === x.ev && !quiet) return;
     picked = x; paintPre();
@@ -1557,6 +1553,24 @@ const Live = (() => {
     play(ch, list);
   }
 
+  /** Home: what's on now on the viewer's channels: the favorites, then the ones watched lately, then the top of the Lineup. Quiet when
+   *  Live TV isn't set up or can't be reached. */
+  async function nowOn(count = 8) {
+    try { if (!data) { const [d, c] = await Promise.all([api('/live/browse'), api('/config')]); if (!data) { data = d; cfg = c; fav = new Set(data.favorites); prepare(); } } } catch { return []; }
+    if (!data.configured) return [];
+    const recent = recall('ss.live.recent', []), known = (id) => lineupRows.find((r) => r.id === id) || chById.get(id);
+    const rows = [...favRows(), ...recent.map(known).filter(Boolean), ...lineupRows, ...(lineupCount() ? [] : pool({ type: 'all' }, ''))].filter((r) => !isSep(r.name));
+    const list = [...new Map(rows.map((r) => [r.id, r])).values()].slice(0, count);
+    await fetchEpg(list.map((r) => r.id));
+    return list.map((r) => ({ id: r.id, num: r.num, name: disp(r), fav: isFav(r), p: nowOf((epg.get(r.id) || {}).list), watch() { state.sel = { type: lineupRows.includes(r) ? 'lineup' : 'fav' }; state.q = ''; play(r, lineupRows.includes(r) ? lineupRows.filter((x) => !isSep(x.name)) : list); } }));
+  }
+  // (watched for a minute: one of the viewer's channels)
+  setInterval(() => {
+    if (!station || $('#livePlayer').hidden || phase || (gameList && !rowOf(station))) { nowOn.since = 0; return; }
+    if (nowOn.at !== station.id) { nowOn.at = station.id; nowOn.since = Date.now(); return; }
+    if (nowOn.since && Date.now() - nowOn.since > 60000) { nowOn.since = 0; store('ss.live.recent', [station.id, ...recall('ss.live.recent', []).filter((x) => x !== station.id)].slice(0, 12)); }
+  }, 10000);
+
   // what the phone remote (remotectl.js) sees and can do while a channel plays
   const remote = {
     active: () => (!$('#livePlayer').hidden || lpPip) && !!current,
@@ -1576,5 +1590,5 @@ const Live = (() => {
   /** From the phone: an event, by its slots. */
   async function watchEvent(title, ids) { if (await ensureData()) playFeeds(String(title || 'Event'), ids); }
 
-  return { view, toggleFav, watchChannel, watchEvent, remote };
+  return { view, toggleFav, watchChannel, watchEvent, nowOn, remote };
 })();

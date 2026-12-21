@@ -51,7 +51,7 @@ const Anime = (() => {
       extras.length > 0 && h('details', { class: 'alts', open: extras.some((m) => m.id === fr.current) },
         h('summary', {}, `Related films, OVAs & specials (${extras.length})`),
         h('div', { class: 'extras' }, extras.map((m) => h('a', { class: 'extra' + (m.id === fr.current ? ' on' : ''), href: `#/detail/series/${m.id}` },
-          h('span', {}, m.name), h('small', {}, [SUBTYPE[m.subtype] || m.subtype, m.year].filter(Boolean).join(' · ')))))))); 
+          h('span', {}, m.name), h('small', {}, [SUBTYPE[m.subtype] || m.subtype, m.year].filter(Boolean).join(', ')))))))); 
   }
 
   /** The SUB / DUB marks on a cover. A title with neither playable gets none. */
@@ -110,7 +110,7 @@ const Anime = (() => {
       let c = cardFor.get(d.id);
       if (!c) { c = card(d); cardFor.set(d.id, c); }
       const n = seasonsOf(d), sm = c.querySelector('.t small');
-      if (sm) sm.textContent = [d.releaseInfo || d.year, n > 1 ? `${n} seasons` : ''].filter(Boolean).join(' · ');
+      if (sm) sm.textContent = [d.releaseInfo || d.year, n > 1 ? `${n} seasons` : ''].filter(Boolean).join(', ');
       return c;
     }
 

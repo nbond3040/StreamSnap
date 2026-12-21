@@ -231,7 +231,7 @@ const Player = (() => {
     nextPromise = nextPromise || ctx.next.load().catch(() => null);
     const box = $('#pUpNext');
     let n = 8;
-    const draw = () => box.replaceChildren(h('small', {}, 'Up next'), h('b', {}, ctx.next.label), h('span', {}, `Starting in ${n} s · Esc to cancel`));
+    const draw = () => box.replaceChildren(h('small', {}, 'Up next'), h('b', {}, ctx.next.label), h('span', {}, `Starting in ${n} s. Esc to cancel.`));
     draw(); box.hidden = false;
     autoTimer = setInterval(() => { n--; if (n > 0) return draw(); cancelAutoplay(); playNext(); }, 1000);
   }
@@ -400,7 +400,7 @@ const Player = (() => {
     q.replaceChildren(h('div', { class: 'mh' }, 'Quality'), ...ctx.picks.map((p) => h('button', {
       'data-res': p.resolution, class: p.resolution === pick.resolution ? 'on' : '',
       onclick: () => switchQuality(p.resolution),
-    }, h('span', {}, resLabel(p.resolution)), h('small', {}, [p.stream.size && fmtSize(p.stream.size), p.stream.codec].filter(Boolean).join(' · ')))),
+    }, h('span', {}, resLabel(p.resolution)), h('small', {}, [p.stream.size && fmtSize(p.stream.size), p.stream.codec].filter(Boolean).join(', ')))),
       h('div', { class: 'mh' }, 'Audio sync'),
       h('div', { class: 'sync' }, h('span', {}, 'Audio delay'), h('span', { class: 'st' },
         h('button', { class: 'pbtn', title: 'Audio earlier', onclick: () => nudge(-100) }, '−'), out,
@@ -418,7 +418,7 @@ const Player = (() => {
   }
   function updateQuality() {
     const i = $('#pInfo');
-    if (i && stream) i.textContent = `${mode === 'compat' ? 'Converted' : 'Direct play'} · ${info.video || '?'} / ${info.audio || '?'}${info.duration ? '' : ''}`;
+    if (i && stream) i.textContent = `${mode === 'compat' ? 'Converted' : 'Direct play'}: ${info.video || '?'} / ${info.audio || '?'}${info.duration ? '' : ''}`;
     $('#pQLabel').textContent = pick ? resLabel(pick.resolution) : 'Auto';
     $('#pQMenu').querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.res === pick.resolution));
   }
