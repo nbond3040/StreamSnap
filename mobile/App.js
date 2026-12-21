@@ -53,7 +53,7 @@ function Shell({ initial, remember, look }) {
   const channels = useChannels(cfg, wantChannels);
   const downloads = useDownloads(edit, !!session);
   // A theme change remounts the screens; this is what they come back to.
-  useEffect(() => { remember({ cfg, data, tab, playing: !!session || !!downloads.job }); }, [cfg, data, tab, session, downloads.job]);
+  useEffect(() => { remember({ cfg, data, tab, playing: !!session || !!downloads.job, watching: !!session }); }, [cfg, data, tab, session, downloads.job]);
   const writes = useRef(Promise.resolve());
   useEffect(() => {
     writes.current = writes.current.then(() => Storage.setItem(libraryKey, JSON.stringify(data)))
@@ -174,6 +174,7 @@ export default function App() {
   // Re-theme when the appearance or (in System mode) the phone's light/dark
   // setting changes, but never in the middle of playback.
   const [playing, setPlaying] = useState(false);
+  const [watching, setWatching] = useState(false);
   useEffect(() => {
     if (!appearance || playing) return;
     const key = JSON.stringify([appearance, scheme]);
@@ -192,8 +193,10 @@ export default function App() {
   function remember(state) {
     latest.current = state;
     if (state.playing !== playing) setPlaying(state.playing);
+    if (state.watching !== watching) setWatching(state.watching);
   }
-  return <SafeAreaProvider><SafeAreaView key={version} style={s.root}>
+  // (the player draws under the system bars and the camera cutout itself: the picture fills the screen, its controls keep clear)
+  return <SafeAreaProvider><SafeAreaView key={version} style={s.root} edges={watching ? [] : ['top', 'right', 'bottom', 'left']}>
     <StatusBar barStyle={C.light ? 'dark-content' : 'light-content'} />
     {initial ? <Shell initial={initial} remember={remember} look={look} /> :
       <Notice busy={!error} title={error && 'Cannot open device storage'} retry={error && load} />}

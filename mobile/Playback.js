@@ -3,6 +3,7 @@ import { AppState, FlatList, PanResponder, Platform, ScrollView, StatusBar, Styl
 import * as NavigationBar from 'expo-navigation-bar';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import { VideoView, useVideoPlayer } from 'expo-video';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { tagMatches } from '../src/lib/language';
 import { observe } from '../src/lib/feed-score.native';
 import { connections, diagnoseLive, guide, liveProblem, liveSource } from './catalog';
@@ -12,7 +13,7 @@ import Storage from '@react-native-async-storage/async-storage';
 import { bufferOptions, liveRoute, mediaId, tag } from './model';
 import * as subtitles from './subtitles';
 import { buffering, fallback, monitor, retryDelay } from './recovery';
-import { Button, C, CD, Header, Icon, Notice, Search, Sheet, Tap, clock, ds, elapsed, s, useBack, useRequest } from './ui';
+import { Button, C, CD, Header, Icon, Notice, Search, Sheet, Tap, clock, ds, elapsed, s, useRequest } from './ui';
 
 function useProgramme(cfg, channel) {
   const [programme, set] = useState(null);
@@ -317,7 +318,6 @@ function Native({ cfg, session, channel, ts, position, callbacks, paused, fit, s
   const live = !!channel;
   const [sheet, open] = useState(null);
   const [show, controls] = useState(true);
-  const [locked, lock] = useState(false);
   const [stopped, stop] = useState(paused.current);
   const [info, set] = useState({});
   const [touch, reset] = useState(0);
@@ -336,7 +336,8 @@ function Native({ cfg, session, channel, ts, position, callbacks, paused, fit, s
     p.keepScreenOnWhilePlaying = true;
     if (!paused.current) p.play();
   });
-  const clockOn = (show && !locked && !inPip) || scrub !== null;
+  const clockOn = (show && !inPip) || scrub !== null;
+  const insets = useSafeAreaInsets();
   const now = useClock(player, clockOn);
   const captionsOn = !!text.captions;
   useEffect(() => {
@@ -400,8 +401,11 @@ function Native({ cfg, session, channel, ts, position, callbacks, paused, fit, s
       if (Number.isFinite(time)) last = time;
       const d = Number.isFinite(duration) ? duration : 0;
       const nearEnd = !live && d > 0 && d - time < 90;
-      set(old => old.height === height && old.loading === loading && old.duration === d && old.nearEnd === nearEnd ? old :
-        { height, loading, duration: d, nearEnd });
+      // (live: the audio and captions button only for a channel that has a choice to make)
+      let tracks = false;
+      try { tracks = (player.availableAudioTracks?.length || 0) > 1 || (player.availableSubtitleTracks?.length || 0) > 0; } catch { /* not yet */ }
+      set(old => old.height === height && old.loading === loading && old.duration === d && old.nearEnd === nearEnd && old.tracks === tracks ? old :
+        { height, loading, duration: d, nearEnd, tracks });
       if (live && Number.isFinite(player.currentOffsetFromLive) && advancing) {
         // The smallest distance from live this feed reaches is its normal edge.
         edge.current = Math.min(edge.current ?? Infinity, player.currentOffsetFromLive);
@@ -444,19 +448,14 @@ function Native({ cfg, session, channel, ts, position, callbacks, paused, fit, s
   }, [player]);
   useEffect(() => {
     if (!show || sheet || stopped || held || scrub !== null) return;
-    const timer = setTimeout(() => controls(false), locked ? 2500 : 4500);
+    const timer = setTimeout(() => controls(false), 4500);
     return () => clearTimeout(timer);
-  }, [show, sheet, stopped, touch, held, scrub, locked]);
+  }, [show, sheet, stopped, touch, held, scrub]);
   useEffect(() => {
     if (!jump) return;
     const timer = setTimeout(() => setJump(null), 750);
     return () => clearTimeout(timer);
   }, [jump]);
-  useBack(() => {
-    if (!locked) return false;
-    controls(true); reset(n => n + 1);
-    return true;
-  });
   function toggle() {
     paused.current = !paused.current;
     stop(paused.current);
@@ -478,7 +477,7 @@ function Native({ cfg, session, channel, ts, position, callbacks, paused, fit, s
     player.currentTime = clamp(target, 0, Math.max(0, duration - 1));
   }
   // Live feeds can only move inside the window the provider keeps.
-  const canJump = !locked && (!live || offset !== null);
+  const canJump = !live || offset !== null;
   const gestures = {
     width,
     tap: () => { if (!inPip) { controls(v => !v); reset(n => n + 1); } },
@@ -487,15 +486,15 @@ function Native({ cfg, session, channel, ts, position, callbacks, paused, fit, s
       player.seekBy(side * JUMP);
       setJump(j => ({ side, total: (j?.side === side ? j.total : 0) + JUMP }));
     } : null,
-    scrub: !live && !locked && duration ? dx => {
+    scrub: !live && duration ? dx => {
       const span = clamp(duration * 0.25, 60, 300);
       setScrub(v => v && { ...v, to: clamp(v.from + dx / (width || 1) * span, 0, duration) });
     } : null,
     scrubStart: () => setScrub({ from: player.currentTime, to: player.currentTime }),
     scrubEnd: commit => setScrub(v => { if (commit && v) seekTo(v.to); return null; }),
-    pinch: locked ? null : mode => setFit(mode),
+    pinch: mode => setFit(mode),
     // Live: swipe up for the next channel, down for the previous one.
-    swipe: live && !locked ? dir => actions.step(dir) : null,
+    swipe: live ? dir => actions.step(dir) : null,
   };
   function pictureInPicture() {
     controls(false);
@@ -505,18 +504,40 @@ function Native({ cfg, session, channel, ts, position, callbacks, paused, fit, s
   const button = (icon, label, onPress, extra) => <Button plain icon={icon} label={label} onPress={onPress} {...extra} />;
   const vbutton = (icon, label, onPress) => <Button plain color={CD.ink} icon={icon} label={label} onPress={onPress} />;
   const title = live ? channel.label || channel.name : session.title.name;
-  const line = live ? ['P' + (channel.slot + 1), ts ? 'TS' : 'HLS', programme] :
-    [tag(session.episode), session.row.name, speed !== 1 && speed + '×'];
+  // (the stream format is for the diagnostics, not the screen)
+  const line = live ? ['Provider ' + (channel.slot + 1)] : [tag(session.episode), session.row.name, speed !== 1 && speed + '×'];
   const close = () => open(null);
-  const bar = { backgroundColor: '#05060bd0', paddingHorizontal: 10 };
-  return <View style={s.flex}>
-    <View style={portrait ? { height: Math.max(200, width * 9 / 16) } : s.flex}>
+  // The controls keep clear of the camera cutout and the system bars; the picture itself uses the whole screen.
+  const edges = portrait ? { paddingLeft: 4, paddingRight: 4 } : { paddingLeft: Math.max(8, insets.left), paddingRight: Math.max(8, insets.right) };
+  const bar = { backgroundColor: '#000000a0', ...edges };
+  // The same buttons as the desktop player, in its order: channel up and down, then the stream, then the window
+  const buttons = live ? [
+    ['chevron-up', 'Previous channel', () => actions.step(-1)],
+    ['chevron-down', 'Next channel', () => actions.step(1)],
+    !portrait && ['list', 'Channels', () => open('channels')],
+    session.feeds.length > 1 && ['swap-horizontal', 'Change feed', () => open('feeds')],
+    info.tracks && ['chatbox-ellipses-outline', 'Audio and captions', () => open('tracks')],
+    ['refresh', 'Reload live feed', actions.restart],
+  ] : [
+    ['chatbox-ellipses-outline', 'Audio and captions', () => open('tracks')],
+    ['speedometer-outline', 'Playback speed', () => open('speed')],
+    session.rows.length > 1 && ['swap-horizontal', 'Change source', () => open('feeds')],
+    actions.next && ['play-skip-forward', 'Next episode', actions.next],
+  ];
+  const windowButtons = [
+    cfg.pip && ['browsers-outline', 'Picture in picture', pictureInPicture],
+    !portrait && [fit === 'contain' ? 'expand' : 'contract', fit === 'contain' ? 'Fill screen' : 'Fit screen', () => setFit(fit === 'contain' ? 'cover' : 'contain')],
+    [landscape ? 'phone-portrait-outline' : 'phone-landscape-outline', landscape ? 'Allow portrait' : 'Rotate to landscape', rotate],
+  ];
+  const row = list => list.filter(Boolean).map(([icon, label, onPress]) => <React.Fragment key={label}>{vbutton(icon, label, onPress)}</React.Fragment>);
+  return <View style={[s.flex, { backgroundColor: '#000' }]}>
+    <View style={portrait ? { height: Math.max(200, width * 9 / 16), marginTop: insets.top } : s.flex}>
       <VideoView ref={view} style={StyleSheet.absoluteFill} player={player} nativeControls={false} contentFit={fit}
         allowsPictureInPicture={cfg.pip} startsPictureInPictureAutomatically={cfg.pip}
         onPictureInPictureStart={() => { pip.current = true; setPip(true); controls(false); }}
         onPictureInPictureStop={() => { pip.current = false; setPip(false); actions.pipStopped?.(); }} />
       {captionsOn && <Captions player={player} captions={text.captions} delay={text.delay} size={text.size}
-        raised={show && !locked && !inPip} />}
+        raised={show && !inPip} />}
       {!inPip && <Surface handlers={gestures} />}
       {info.loading && !stopped && !inPip && <View pointerEvents="none" style={[StyleSheet.absoluteFill, s.center]}>
         <Notice busy /></View>}
@@ -540,53 +561,44 @@ function Native({ cfg, session, channel, ts, position, callbacks, paused, fit, s
       {info.nearEnd && actions.next && !show && !inPip && <View style={{ position: 'absolute', right: 18, bottom: 22 }}>
         <Button primary color="#fff" icon="play-skip-forward" text="Next episode" onPress={actions.next} />
       </View>}
-      {show && locked && !inPip && <View pointerEvents="box-none" style={[StyleSheet.absoluteFill, s.center]}>
-        <Button color={CD.ink} icon="lock-closed" text="Tap to unlock" style={{ backgroundColor: '#000b' }}
-          onPress={() => { lock(false); reset(n => n + 1); }} />
-      </View>}
-      {show && !locked && !inPip && <View style={[StyleSheet.absoluteFill, { justifyContent: 'space-between' }]} pointerEvents="box-none"
+      {show && !inPip && <View style={[StyleSheet.absoluteFill, { justifyContent: 'space-between' }]} pointerEvents="box-none"
         onTouchStart={() => reset(n => n + 1)}>
-        <View style={[s.row, bar, { paddingHorizontal: 4, paddingVertical: 4 }]}>
+        <View style={[s.row, bar, { paddingTop: portrait ? 2 : Math.max(4, insets.top), paddingBottom: 4 }]}>
           {vbutton('chevron-back', 'Back', actions.close)}
           <View style={s.flex}><Text style={ds.name} numberOfLines={1}>{title}</Text>
-            <Text style={ds.small} numberOfLines={1}>{[info.height && info.height + 'p', ...line].filter(Boolean).join(' · ')}</Text>
+            <Text style={ds.small} numberOfLines={1}>{[...line, info.height && info.height + 'p'].filter(Boolean).join(' · ')}</Text>
           </View>
           {live && <Tap label={behind > 15 ? 'Jump to live' : 'Live'} onPress={goLive}
             style={[s.row, { gap: 6, paddingHorizontal: 10, minHeight: 40, borderRadius: 10, backgroundColor: behind > 15 ? CD.high : 'transparent' }]}>
             <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: behind > 15 ? CD.dim : '#ff5a5f' }} />
             <Text style={[ds.small, { color: CD.ink, fontWeight: '800' }]}>{behind > 15 ? '−' + elapsed(behind) + '  GO LIVE' : 'LIVE'}</Text>
           </Tap>}
-          {cfg.pip && vbutton('browsers-outline', 'Picture in picture', pictureInPicture)}
-          {vbutton(landscape ? 'phone-portrait-outline' : 'phone-landscape-outline', landscape ? 'Allow portrait' : 'Rotate to landscape', rotate)}
-          {!portrait && vbutton(fit === 'contain' ? 'expand' : 'contract', fit === 'contain' ? 'Fill screen' : 'Fit screen',
-            () => setFit(fit === 'contain' ? 'cover' : 'contain'))}
+          {live && !portrait && <Button plain label="Favorite channel" icon={actions.saved ? 'star' : 'star-outline'}
+            color={actions.saved ? '#ffd477' : CD.ink} onPress={actions.favorite} />}
         </View>
         <View pointerEvents="box-none" style={[s.row, { justifyContent: 'center', gap: 28 }]}>
-          <Button color={CD.ink} icon={live ? 'play-skip-back' : 'play-back'} text={live ? '' : String(JUMP)} label={live ? 'Previous channel' : 'Back ' + JUMP + ' seconds'}
-            style={{ backgroundColor: '#0007' }} onPress={() => live ? actions.step(-1) : player.seekBy(-JUMP)} />
+          {!live && <Button color={CD.ink} icon="play-back" text={String(JUMP)} label={'Back ' + JUMP + ' seconds'}
+            style={{ backgroundColor: '#0007' }} onPress={() => player.seekBy(-JUMP)} />}
           <Button primary color="#fff" style={{ minWidth: 68, minHeight: 68, borderRadius: 34 }} icon={stopped ? 'play' : 'pause'}
             label={stopped ? 'Play' : 'Pause'} onPress={toggle} />
-          <Button color={CD.ink} icon={live ? 'play-skip-forward' : 'play-forward'} text={live ? '' : String(JUMP)} label={live ? 'Next channel' : 'Forward ' + JUMP + ' seconds'}
-            style={{ backgroundColor: '#0007' }} onPress={() => live ? actions.step(1) : player.seekBy(JUMP)} />
+          {!live && <Button color={CD.ink} icon="play-forward" text={String(JUMP)} label={'Forward ' + JUMP + ' seconds'}
+            style={{ backgroundColor: '#0007' }} onPress={() => player.seekBy(JUMP)} />}
         </View>
-        <View style={[bar, { paddingVertical: 2 }]}>
+        <View style={[bar, { paddingTop: 2, paddingBottom: portrait ? 2 : Math.max(2, insets.bottom) }]}>
           {!live && <Seek time={now.time} buffered={now.buffered || 0} duration={duration} seek={seekTo} hold={hold} />}
-          <View style={[s.row, { justifyContent: 'space-between', gap: 2, flexWrap: 'wrap' }]}>
-            {vbutton('lock-open-outline', 'Lock controls', () => { lock(true); reset(n => n + 1); })}
-            {live && vbutton('list', 'Channels', () => open('channels'))}
-            {live && vbutton('calendar-outline', 'Programme guide', () => open('guide'))}
-            {live && !portrait && vbutton(actions.saved ? 'star' : 'star-outline', 'Favorite channel', actions.favorite)}
-            {vbutton('chatbox-ellipses-outline', 'Audio and captions', () => open('tracks'))}
-            {!live && vbutton('speedometer-outline', 'Playback speed', () => open('speed'))}
-            {vbutton('refresh', live ? 'Reload live feed' : 'Resync', actions.restart)}
-            {(live ? session.feeds.length > 1 : session.rows.length > 1) &&
-              vbutton('swap-horizontal', live ? 'Change feed' : 'Change source', () => open('feeds'))}
-            {!live && actions.next && vbutton('play-skip-forward', 'Next episode', actions.next)}
+          <View style={[s.row, { gap: 2 }]}>
+            {/* what's on (the desktop's info line): tap for the channel's schedule */}
+            {live && !portrait ? <Tap label="Programme guide" onPress={() => open('guide')} style={[s.flex, { justifyContent: 'center', minHeight: 44, paddingLeft: 6 }]}>
+              <Text style={[ds.small, { color: CD.ink }]} numberOfLines={1}>{programme || 'Programme guide'}</Text>
+            </Tap> : <View style={s.flex} />}
+            {row(buttons)}
+            <View style={{ width: 1, height: 22, backgroundColor: '#ffffff30', marginHorizontal: 4 }} />
+            {row(windowButtons)}
           </View>
         </View>
       </View>}
     </View>
-    {portrait && <View style={[s.root, { paddingHorizontal: 14, paddingTop: 12 }]}>
+    {portrait && <View style={[s.root, { paddingHorizontal: 14, paddingTop: 12, paddingBottom: insets.bottom }]}>
       <View style={s.row}>
         <View style={s.flex}>
           <Text style={s.kicker}>LIVE  ·  PROVIDER {channel.slot + 1}{info.height ? '  ·  ' + info.height + 'p' : ''}</Text>
@@ -650,6 +662,7 @@ function useCaptionSize() {
 
 export default function Playback({ cfg, session, close, select, watch, record, next, diagnostics, favorite, favorites }) {
   const live = !!session.feeds;
+  const insets = useSafeAreaInsets();
   const [active, setActive] = useState(AppState.currentState !== 'background');
   const [waiting, wait] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -846,7 +859,9 @@ export default function Playback({ cfg, session, close, select, watch, record, n
     return () => clearTimeout(timer);
   }, [active, waiting, delay, checking, problem]);
   const others = !live && waiting ? (session.rows || []).filter(r => r !== session.row).slice(0, 4) : [];
-  return <View style={[s.page, !waiting && !done && { backgroundColor: '#000' }]}>
+  // (the player covers the whole screen, under the system bars: a message screen keeps clear of them)
+  const clear = { paddingTop: insets.top, paddingBottom: insets.bottom, paddingLeft: insets.left, paddingRight: insets.right };
+  return <View style={[s.page, !waiting && !done ? { backgroundColor: '#000' } : clear]}>
     {!active ? null : done ? <UpNext episode={session.next} next={next} close={close} autoplay={cfg.autoplay} /> :
       waiting ? <ScrollView contentContainerStyle={{ flexGrow: 1 }}>
         <Header title={live ? channel.name : session.title.name} back={close} />

@@ -2,7 +2,7 @@
   "expo": {
     "name": "StreamSnap",
     "slug": "streamsnap",
-    "version": "0.5.5",
+    "version": "0.5.6",
     "platforms": [
       "android",
       "ios"
@@ -15,7 +15,7 @@
       "supportsTablet": true
     },
     "android": {
-      "versionCode": 9,
+      "versionCode": 10,
       "package": "com.nbond3040.streamsnap",
       "allowBackup": false,
       "blockedPermissions": [
