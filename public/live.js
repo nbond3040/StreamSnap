@@ -1039,7 +1039,7 @@ const Live = (() => {
       if (gFilter.type === 'region' && !rs.some((r) => r.name === gFilter.id)) gFilter = { type: 'all' };
       drawGuideBar(); applyGuideList();
     }) }, 'Manage categories');
-    $('#lgBar').replaceChildren(regSel, catSel, search, manage);
+    $('#lgBar').replaceChildren(...[regSel, catSel, search, manage].filter(Boolean));   // (no category picker: it said "null" there)
   }
   function setGuideList(f) { gFilter = f; drawGuideBar(); applyGuideList(); }
   /** Swap the guide's channel list (and what ↑/↓ steps through) for the chosen category or search. */
