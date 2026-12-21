@@ -26,7 +26,16 @@ const SportsView = (() => {
   // ---------- teams (colours and logos for the matchup cards, the grid) ----------
   const teamsP = new Map();
   const teams = (l = L) => { if (!teamsP.has(l.key)) teamsP.set(l.key, api(`/sports/teams?${q(l)}`).catch((e) => { teamsP.delete(l.key); throw e; })); return teamsP.get(l.key); };
-  const logoImg = (t, cls = '') => (t && t.logo ? h('img', { class: cls, src: t.logo, alt: '', loading: 'lazy', draggable: 'false' }) : h('span', { class: cls + ' nba-abbr' }, (t && t.abbr) || '?'));
+  // ESPN draws each logo twice, and the usual one can vanish on a dark background (the Jets, the Giants): there, the one made for it.
+  // The team-color cards and banners (onField) are dark in light mode too. A small college without one keeps the usual logo.
+  const darkLogo = (url) => url.replace(/(\/teamlogos\/\w+)\/500\//, '$1/500-dark/');
+  const logoImg = (t, cls = '', onField = false) => {
+    if (!t || !t.logo) return h('span', { class: cls + ' nba-abbr' }, (t && t.abbr) || '?');
+    const dark = onField || document.documentElement.dataset.mode !== 'light';
+    const img = h('img', { class: cls, src: dark ? darkLogo(t.logo) : t.logo, alt: '', loading: 'lazy', draggable: 'false' });
+    img.addEventListener('error', () => { img.src = t.logo; }, { once: true });
+    return img;
+  };
   const ranked = (t) => (t.rank ? `#${t.rank} ` : '');
   const record = (t) => (t.wins == null ? '' : `${t.wins}-${t.losses}${t.ties ? `-${t.ties}` : ''}${t.otl ? `-${t.otl}` : ''}`);
 
@@ -72,7 +81,7 @@ const SportsView = (() => {
   function gameCard(g, on, pick) {
     const played = g.state !== 'scheduled' && !g.postponed, [a, b] = colours(g);
     const lead = (t, o) => (g.state === 'final' ? t.winner || (t.score ?? 0) >= (o.score ?? 0) : true);
-    const side = (t, o, cls) => h('span', { class: `gc-side ${cls}${played && !lead(t, o) ? ' lost' : ''}` }, played ? h('b', {}, String(t.score ?? 0)) : logoImg(t, 'gc-logo'), h('span', {}, ranked(t) + (t.short || t.abbr)));
+    const side = (t, o, cls) => h('span', { class: `gc-side ${cls}${played && !lead(t, o) ? ' lost' : ''}` }, played ? h('b', {}, String(t.score ?? 0)) : logoImg(t, 'gc-logo', true), h('span', {}, ranked(t) + (t.short || t.abbr)));
     return h('button', { class: `gc st-${g.state}${on ? ' picked' : ''}`, 'data-id': g.id, 'aria-pressed': String(!!on), style: `--a:${a};--b:${b}`, title: titleOf(g), onclick: () => pick(g) },
       side(g.away, g.home, 'away'), h('span', { class: 'gc-mid' }, h('span', { class: 'gc-when' + (isOn(g) ? ' live' : '') }, g.postponed ? 'Postponed' : isOn(g) ? clockOf(g, g.lg).short : g.state === 'final' ? (/OT|SO|F\//.test(g.detail) ? g.detail : 'Final') : timeOf(g.start)),
         g.note && h('small', {}, g.note)), side(g.home, g.away, 'home'));
@@ -85,9 +94,13 @@ const SportsView = (() => {
     const hasRec = ts.some((t) => t.wins != null);
     const pct = (t) => (t.wins + t.losses ? (t.wins + (t.ties || 0) / 2) / (t.wins + t.losses + (t.ties || 0) + (t.otl || 0)) : 0);
     const order = (a, b) => (hasRec ? pct(b) - pct(a) || b.wins - a.wins : 0) || a.name.localeCompare(b.name);
-    const tile = (t) => h('a', { class: 'nba-team', href: `${home()}/team/${t.id}`, title: t.name, style: `--c:${t.color || '#555'}` },
-      logoImg(t, 'nba-tlogo'),
-      h('span', { class: 'nba-tname' }, h('b', {}, t.short || t.name), t.wins != null && h('small', {}, record(t), t.streak && h('i', { class: /^W/.test(t.streak) ? 'w' : 'l' }, ' ' + t.streak))));
+    // (where a column has no room for the name, style.css shows the logo with the record under it; the name is on hover and read aloud)
+    const tile = (t) => {
+      const rec = t.wins != null ? record(t) : '', streak = /^[WLT]\d/.test(t.streak || '') ? t.streak : '';
+      return h('a', { class: 'nba-team', href: `${home()}/team/${t.id}`, title: [t.name, rec, streak].filter(Boolean).join(', '), style: `--c:${t.color || '#555'}` },
+        logoImg(t, 'nba-tlogo'),
+        h('span', { class: 'nba-tname' }, h('b', {}, t.short || t.name), rec ? h('small', {}, rec, streak && h('i', { class: /^W/.test(streak) ? 'w' : 'l' }, ' ' + streak)) : h('small', { class: 'nba-tabbr' }, t.abbr)));
+    };
     if (L.key === 'nba') {
       if (!ts.every((t) => t.conf && t.div)) return h('div', { class: 'nba-teamgrid' }, ts.map(tile));   // a team ESPN renamed or added: just the grid
       return h('div', { class: 'nba-confs' }, NBA_CONFS.map(([conf, title, divs]) => h('div', { class: 'nba-conf' },
@@ -200,7 +213,7 @@ const SportsView = (() => {
         result);
     };
     root.replaceChildren(...[
-      h('div', { class: 'nba-banner', style: `--c:${deep(t.color)}` }, logoImg(t, 'nba-blogo'),
+      h('div', { class: 'nba-banner', style: `--c:${deep(t.color)}` }, logoImg(t, 'nba-blogo', true),
         h('div', {}, h('h1', {}, t.name), h('div', { class: 'nba-record' }, t.record ? h('b', {}, t.record) : null, t.standing && h('span', {}, t.standing)), t.season && h('small', { class: 'subtle' }, `${t.season} season`))),
       upcoming.length > 0 && h('h3', { class: 'nba-h3' }, 'Coming up'), upcoming.length > 0 && h('div', { class: 'nba-list' }, upcoming.slice(0, 5).map(row)),
       h('h3', { class: 'nba-h3' }, `This season (${played.length} played)`),

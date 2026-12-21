@@ -233,7 +233,7 @@ const FIELD = {
 };
 function gameHero(g) {
   const on = SportsView.isOn(g), [a, b] = SportsView.colours(g), clock = on ? SportsView.clockOf(g, g.lg).long : '';
-  const team = (t, cls) => h('div', { class: `gh-team ${cls}` }, on ? h('b', {}, String(t.score ?? 0)) : SportsView.logoImg(t, 'gh-logo'), h('span', {}, `${t.rank ? `#${t.rank} ` : ''}${t.short || t.name}`));
+  const team = (t, cls) => h('div', { class: `gh-team ${cls}` }, on ? h('b', {}, String(t.score ?? 0)) : SportsView.logoImg(t, 'gh-logo', true), h('span', {}, `${t.rank ? `#${t.rank} ` : ''}${t.short || t.name}`));
   const art = h('div', { class: 'gh-art', 'aria-hidden': 'true' });
   art.innerHTML = `<i></i><svg viewBox="0 0 1264 372" preserveAspectRatio="xMidYMid slice"><g fill="none" stroke="#fff" stroke-opacity=".13" stroke-width="3">${FIELD[g.lg.sport] || ''}</g></svg><svg viewBox="0 0 100 100" preserveAspectRatio="none"><path d="M58 0L46 100" stroke="#fff" stroke-width="5" vector-effect="non-scaling-stroke"/></svg>`;
   const go = h('button', { class: 'btn big', onclick: async () => { go.disabled = true; try { await SportsView.watchBest(g); } finally { go.disabled = false; } } }, (() => { const x = h('span', { style: 'display:contents' }); setIcon(x, 'play'); return x; })(), on ? 'Watch live' : 'Open the channel');

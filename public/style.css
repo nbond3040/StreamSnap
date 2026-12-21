@@ -616,7 +616,15 @@ a.extra.on { background:var(--s3); color:var(--fg); } a.extra small { color:var(
 .nba-team { position:relative; display:flex; align-items:center; gap:12px; min-height:60px; padding:8px 12px 8px 16px; border-radius:12px; overflow:hidden; background:var(--s2); color:var(--fg); } .nba-team::before { content:""; position:absolute; inset:0 auto 0 0; width:6px; background:var(--c); } .nba-team:hover { background:var(--s3); }
 .nba-tlogo, .nba-team .nba-abbr { width:40px; height:40px; flex:none; object-fit:contain; } .nba-team .nba-abbr { display:grid; place-items:center; border-radius:50%; background:var(--c); color:#fff; font-size:13px; font-weight:800; }
 .nba-tname { display:flex; flex-direction:column; min-width:0; } .nba-tname b { font-size:16px; font-weight:600; line-height:1.2; overflow:hidden; text-overflow:ellipsis; } .nba-tname small { font-size:14px; color:var(--dim); font-variant-numeric:tabular-nums; } .nba-tname i { font-style:normal; } .nba-tname i.w { color:var(--ok); } .nba-tname i.l { color:var(--bad); }
-@media (max-width:1100px) { .nba-divs { grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)) !important; } }
+/* a division's column decides how much of a team fits: a snug name, or under 150px the logo with the record beneath it */
+.nba-div { container-type:inline-size; } .nba-tabbr { display:none; }
+@container (max-width:200px) { .nba-team { gap:10px; padding:8px 8px 8px 14px; } .nba-tlogo, .nba-team .nba-abbr { width:34px; height:34px; } .nba-tname b { font-stretch:84%; } }
+@container (max-width:150px) {
+  .nba-team { flex-direction:column; justify-content:center; gap:6px; padding:14px 6px 10px; text-align:center; } .nba-team::before { inset:0 0 auto; width:auto; height:5px; }
+  .nba-tlogo, .nba-team .nba-abbr { width:min(56px, 100%); height:56px; } .nba-tname b { position:absolute; width:1px; height:1px; clip-path:inset(50%); white-space:nowrap; } .nba-tname i { display:none; }
+  .nba-tname small { font-size:16px; font-weight:600; color:var(--fg); } .nba-tabbr { display:block; }
+}
+@media (max-width:760px) { .nba-conf { padding:18px 14px 16px; } .nba-divs { gap:8px; } .nba-div h4 { font-size:13px; } }
 /* a team's season */
 .nba-banner { position:relative; overflow:hidden; display:flex; align-items:center; gap:26px; margin:20px 0 8px; padding:28px 32px; border-radius:22px; background:var(--c); color:#fff; } .nba-banner::before { content:""; position:absolute; inset:0; background:hsl(var(--h) 58% 35%); clip-path:polygon(66% 0, 100% 0, 100% 100%, 57% 100%); } .nba-banner > * { position:relative; }
 .nba-banner h1 { margin:0 0 6px; font-size:46px; line-height:1.02; font-weight:700; font-stretch:85%; } .nba-blogo, .nba-banner .nba-abbr { width:112px; height:112px; flex:none; object-fit:contain; } .nba-banner .nba-abbr { display:grid; place-items:center; font-size:34px; font-weight:800; }
