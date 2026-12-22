@@ -69,7 +69,7 @@ The NBA, WNBA, NFL, college football and basketball, NHL and MLB: pick yours in 
 
 ### Updates
 
-- On Android the app looks for a newer version on StreamSnap's releases page on GitHub a few times a day, says so on Home, and downloads it when you ask (Settings → This phone, where looking by itself can be turned off). Android then asks before it installs, and only accepts an app signed with the same key.
+- On Android the app looks for a newer version on StreamSnap's [downloads page](https://github.com/nbond3040/StreamSnap-Downloads/releases/latest) on GitHub a few times a day, says so on Home, and downloads it when you ask (Settings → This phone, where looking by itself can be turned off). Android then asks before it installs, and only accepts an app signed with the same key.
 
 ### Appearance
 

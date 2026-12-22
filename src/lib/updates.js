@@ -4,7 +4,8 @@
    How depends on how StreamSnap was installed:
    - 'git', a source checkout (the way packaging/install.sh sets it up on Linux): what a `git pull` would bring. Only ever a plain step
      forward (no merges, nothing of the owner's thrown away), and the new Electron, if it needs one, is fetched and tried first;
-   - 'zip', the portable Windows folder: the ZIP of the newest release on GitHub, checked against the SHA-256 GitHub lists for it. A
+   - 'zip', the portable Windows folder: the ZIP of the newest release on GitHub (in StreamSnap-Downloads, a repository of its own that
+     anyone can read: the one with the code is private), checked against the SHA-256 GitHub lists for it. A
      running program can't be replaced, so a small script does that once StreamSnap has closed (SWAP below) and starts it again;
    - 'page', everything else (RPM, AppImage, Flatpak, a folder that can't be written to): says so, with the download page.
    Two halves: prepare() does everything slow and changes nothing that is in use; finish() puts it in place and restarts, at a moment
@@ -20,8 +21,8 @@ const diag = require('./diag');
 const host = require('./host');
 
 const HERE = path.join(__dirname, '..', '..');
-const LATEST = process.env.STREAMSNAP_RELEASES_URL || 'https://api.github.com/repos/nbond3040/StreamSnap/releases/latest';   // (the variable: testing)
-const PAGE = 'https://github.com/nbond3040/StreamSnap/releases/latest';
+const LATEST = process.env.STREAMSNAP_RELEASES_URL || 'https://api.github.com/repos/nbond3040/StreamSnap-Downloads/releases/latest';   // (the variable: testing)
+const PAGE = 'https://github.com/nbond3040/StreamSnap-Downloads/releases/latest';
 const ZIP = 'StreamSnap-Windows-x64.zip';
 const EVERY = 6 * 3600000;
 const read = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return ''; } };
@@ -92,7 +93,8 @@ function create(o = {}) {
   const appDir = path.resolve(root, '..', '..');   // (…\StreamSnap\resources\app)
   const updating = path.join(appDir, '.update');
   const file = path.join(dir, 'updated.json');
-  const git = (...args) => run('git', ['-C', root, ...args], { env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND || 'ssh -o BatchMode=yes', LC_ALL: 'C' } });
+  // (never a question: not in a terminal, and not the desktop's own password window, which would come up out of nowhere)
+  const git = (...args) => run('git', ['-C', root, ...args], { env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '', GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND || 'ssh -o BatchMode=yes', LC_ALL: 'C' } });
 
   const kind = (() => {
     if (fs.existsSync(path.join(root, '.git'))) return 'git';
@@ -112,7 +114,9 @@ function create(o = {}) {
   if (kind === 'zip' && state.status !== 'failed') fs.rm(updating, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }, () => {});
 
   const fail = (e, step) => {
-    const text = e instanceof Plain ? e.message : /resolve host|ENOTFOUND|EAI_AGAIN|ECONN|fetch failed|timed? ?out|unable to access|network/i.test(`${e.message} ${e.cause && e.cause.code} ${e.stderr || ''}`) ? 'GitHub couldn’t be reached. Check the internet connection and try again.'
+    const text = e instanceof Plain ? e.message
+      : /could not read (Username|Password)|Authentication failed|Permission denied \(|Repository not found|returned error: 40[13]/i.test(`${e.message} ${e.stderr || ''}`) ? 'GitHub didn’t let this computer in, because StreamSnap’s code is private. Sign in once with “gh auth login” in a terminal, then try again.'
+      : /resolve host|ENOTFOUND|EAI_AGAIN|ECONN|fetch failed|timed? ?out|unable to access|network/i.test(`${e.message} ${e.cause && e.cause.code} ${e.stderr || ''}`) ? 'GitHub couldn’t be reached. Check the internet connection and try again.'
       : /ENOSPC|No space/i.test(`${e.message} ${e.stderr || ''}`) ? 'The disk is full.' : `The update didn’t work: ${String(e.message || e).replace(/https?:\/\/\S+/g, 'GitHub').slice(0, 160)}`;
     diag.log('update.fail', { kind, step, reason: text.slice(0, 160) });
     Object.assign(state, { status: 'failed', error: text, step: '', part: null });

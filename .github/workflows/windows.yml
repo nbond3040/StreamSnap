@@ -50,9 +50,11 @@ jobs:
         if: always()
         with:
           name: StreamSnap-Windows-screens
+          retention-days: 7
           path: screens
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: StreamSnap-Windows-x64
+          retention-days: 2
           path: dist/StreamSnap-Windows-x64.zip

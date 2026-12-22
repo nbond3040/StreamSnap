@@ -82,6 +82,20 @@ test('a version this computer can’t run is not installed; no network says so',
   assert.equal(s.status, 'failed'); assert.doesNotMatch(s.error, /127\.0\.0\.1/);
 });
 
+test('private code and a computer that isn’t signed in: says how to, and never brings up a password window', { skip: process.platform === 'win32' && 'a script as the password window' }, async () => {
+  const c = checkout(), asked = path.join(c.dir, 'asked'), ask = path.join(c.dir, 'ask.sh');
+  fs.writeFileSync(ask, `#!/bin/sh\ntouch '${asked}'\necho x\n`, { mode: 0o755 });
+  const server = http.createServer((q, r) => { r.statusCode = 401; r.setHeader('www-authenticate', 'Basic realm="GitHub"'); r.end(); });
+  await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+  git(c.root, 'remote', 'set-url', 'origin', `http://127.0.0.1:${server.address().port}/x.git`);
+  git(c.root, 'config', 'credential.helper', '');
+  const was = { ...process.env }; process.env.SSH_ASKPASS = ask; delete process.env.GIT_ASKPASS;   // (as KDE has it)
+  const s = await c.up().check();
+  for (const k of ['SSH_ASKPASS', 'GIT_ASKPASS']) if (was[k] === undefined) delete process.env[k]; else process.env[k] = was[k];
+  server.close();
+  assert.equal(s.status, 'failed'); assert.match(s.error, /gh auth login/); assert.equal(fs.existsSync(asked), false);
+});
+
 /** A stand-in for GitHub's newest release, and a portable folder at 1.0.0. */
 async function release(o = {}) {
   const d = path.join(tmp, `z${n++}`), app = path.join(d, 'StreamSnap'), src = path.join(d, 'src');

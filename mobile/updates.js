@@ -9,7 +9,7 @@ import * as diag from './diag';
 import { newer, release } from './release';
 
 export const VERSION = require('./app.json').expo.version;
-const LATEST = 'https://api.github.com/repos/nbond3040/StreamSnap/releases/latest', key = 'streamsnap.update', EVERY = 6 * 3600000;
+const LATEST = 'https://api.github.com/repos/nbond3040/StreamSnap-Downloads/releases/latest', key = 'streamsnap.update', EVERY = 6 * 3600000;
 
 const st = { status: 'idle', found: null, at: 0, auto: true, hidden: '', error: '', progress: 0, task: null, handed: 0, watchers: new Set() };
 const set = patch => { Object.assign(st, patch); for (const f of st.watchers) f(); };

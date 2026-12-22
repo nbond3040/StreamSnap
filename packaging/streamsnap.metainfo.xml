@@ -14,7 +14,7 @@
       <li>Offline downloads</li>
     </ul>
   </description>
-  <url type="homepage">https://github.com/nbond3040/StreamSnap</url>
+  <url type="homepage">https://github.com/nbond3040/StreamSnap-Downloads</url>
   <developer id="io.github.nbond3040"><name>StreamSnap</name></developer>
   <launchable type="desktop-id">io.github.nbond3040.StreamSnap.desktop</launchable>
   <provides><binary>streamsnap</binary></provides>

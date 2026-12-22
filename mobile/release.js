@@ -7,7 +7,7 @@ const notes = body => String(body || '').split('\n').map(l => /^\s*[-*]\s+(?!Com
 function release(r, current) {
   for (const a of (r && r.assets) || []) {
     const m = /^StreamSnap-Android-(\d+\.\d+\.\d+)\.apk$/.exec(a.name || '');
-    if (m && newer(m[1], current) && a.size > 1e6 && /^https:\/\/github\.com\/nbond3040\/StreamSnap\//i.test(a.browser_download_url || '')) {
+    if (m && newer(m[1], current) && a.size > 1e6 && /^https:\/\/github\.com\/nbond3040\/StreamSnap-Downloads\//i.test(a.browser_download_url || '')) {
       return { version: m[1], url: a.browser_download_url, size: a.size, notes: notes(r.body) };
     }
   }

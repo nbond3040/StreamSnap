@@ -11,7 +11,7 @@ Version:        %{?pkg_version}%{!?pkg_version:0.3.0}
 Release:        1%{?dist}
 Summary:        Stream movies, series and live TV with Real-Debrid
 License:        MIT
-URL:            https://github.com/nbond3040/StreamSnap
+URL:            https://github.com/nbond3040/StreamSnap-Downloads
 Source0:        streamsnap-bundle.tar.gz
 ExclusiveArch:  x86_64
 Requires:       gtk3, nss, alsa-lib, libXScrnSaver, libXtst, at-spi2-core, xdg-utils

@@ -65,7 +65,7 @@ test('sync: found on the network, paired with the code, and both have the same; 
 test('updates: a newer version is told once on Home, fetched when asked, and handed to Android’s installer', async t => {
   t.mock.method(global, 'fetch', network);
   const { release, newer } = require(MOBILE + '/release.js');
-  const asset = { name: 'StreamSnap-Android-9.1.0.apk', size: 62e6, browser_download_url: 'https://github.com/nbond3040/StreamSnap/releases/download/v9.1.0/StreamSnap-Android-9.1.0.apk' };
+  const asset = { name: 'StreamSnap-Android-9.1.0.apk', size: 62e6, browser_download_url: 'https://github.com/nbond3040/StreamSnap-Downloads/releases/download/v9.1.0/StreamSnap-Android-9.1.0.apk' };
   assert.ok(newer('0.10.0', '0.9.9') && !newer('0.7.0', '0.7.0') && !newer('0.6.9', '0.7.0'));
   assert.equal(release({ assets: [asset] }, '9.1.0'), null); assert.equal(release({ assets: [{ ...asset, browser_download_url: 'https://elsewhere.example/a.apk' }] }, '1.0.0'), null); assert.equal(release({ message: 'Not Found' }, '1.0.0'), null);
   const App = require(MOBILE + '/App.js').default, updates = require(MOBILE + '/updates.js');

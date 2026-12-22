@@ -1,7 +1,14 @@
 name: Release
 # Everything a release is made of, for each system: RPM, AppImage, Flatpak, the portable Windows ZIP and the Android APK. Pushing a tag
-# (v0.3.0, the version in package.json) also publishes them as a release on GitHub, with that version's part of NEWS.md as its text:
-# that is where StreamSnap on Windows and on phones looks for updates (src/lib/updates.js, mobile/updates.js). Started by hand, it only builds.
+# (v0.3.0, the version in package.json) also publishes them as a release, with that version's part of NEWS.md as its text. Started by
+# hand, it only builds.
+#
+# Releases go to nbond3040/StreamSnap-Downloads, which anyone can read: StreamSnap on Windows and on phones looks there for updates
+# without signing in (src/lib/updates.js, mobile/updates.js), and can't see this repository, which is private. That takes the secret
+# DOWNLOADS_TOKEN: a fine-grained token for StreamSnap-Downloads alone, with "Contents: read and write".
+#
+# What is built is kept here for 2 days (a private repository has 500 MB for it, and one build is over 600): long enough to publish it
+# after all when only that failed (Re-run failed jobs).
 on:
   push:
     tags: ['v*']
@@ -28,6 +35,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: rpm-appimage
+          retention-days: 2
           path: |
             dist/rpm/RPMS/x86_64/*.rpm
             dist/*.AppImage
@@ -44,6 +52,13 @@ jobs:
           bundle: StreamSnap.flatpak
           manifest-path: packaging/flatpak/io.github.nbond3040.StreamSnap.yml
           cache-key: flatpak-${{ github.sha }}
+          upload-artifact: false
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flatpak
+          retention-days: 2
+          path: StreamSnap.flatpak
+          if-no-files-found: error
 
   windows:
     uses: ./.github/workflows/windows.yml
@@ -72,22 +87,23 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: android
+          retention-days: 2
           path: dist/*.apk
 
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [rpm-appimage, flatpak, windows, android]
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { path: built }
       - name: Publish
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.DOWNLOADS_TOKEN }}
+          GH_REPO: nbond3040/StreamSnap-Downloads
         run: |
+          [ -n "$GH_TOKEN" ] || { echo "The secret DOWNLOADS_TOKEN is missing (see the top of this file)"; exit 1; }
           version=$(node -p "require('./package.json').version")
           [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "The tag is $GITHUB_REF_NAME, package.json says $version"; exit 1; }
           awk -v v="$version" '/^## /{on=($2==v); next} on' NEWS.md > notes.md
