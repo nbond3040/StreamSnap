@@ -79,6 +79,13 @@ const stream = (res, label, file, extra = '') => ({
   behaviorHints: { filename: `Mock.${label}.${res}.WEB-DL.x264.mkv` },
 });
 
+/** live.ts as a channel's stream (none was made: "not found", as from a provider without the channel). */
+function sendLive(res) {
+  const f = path.join(dir, 'live.ts');
+  if (!fs.existsSync(f)) { res.writeHead(404); return res.end(); }
+  res.writeHead(200, { 'content-type': 'video/mp2t' }); return fs.createReadStream(f).pipe(res);
+}
+
 const LAT = Number(process.env.MOCK_LATENCY_MS || 0);
 const realCreate = http.createServer;
 http.createServer = (handler) => realCreate((req, res) => (LAT && /\/stream\/|\/resolve\/|\/video\//.test(req.url) ? setTimeout(() => handler(req, res), LAT) : handler(req, res)));
@@ -383,11 +390,11 @@ http.createServer((req, res) => {
   if (u.pathname === '/live/u/p/119.ts') { // a provider that refuses the first two connections (still counting an earlier one), then sends
     flaky.busy = (flaky.busy || 0) + 1;
     if (flaky.busy % 3 !== 0) { res.writeHead(503); return res.end('max connections reached'); }
-    res.writeHead(200, { 'content-type': 'video/mp2t' }); return fs.createReadStream(path.join(dir, 'live.ts')).pipe(res);
+    return sendLive(res);
   }
   if (u.pathname === '/live/u/p/115.ts') { res.writeHead(200, { 'content-type': 'video/mp2t' }); return; } // off air: connects, then never sends anything
   if (u.pathname === '/live/u/p/116.ts') { res.writeHead(404); return res.end(); }
-  if (/^\/live\/u\/p\/\d+\.ts$/.test(u.pathname)) { res.writeHead(200, { 'content-type': 'video/mp2t' }); return fs.createReadStream(path.join(dir, 'live.ts')).pipe(res); }
+  if (/^\/live\/u\/p\/\d+\.ts$/.test(u.pathname)) { return sendLive(res); }
   if ((m = /^\/meta\/(movie|series)\/(tt9\d+)\.json$/.exec(u.pathname))) return json({ meta: { ...(m[1] === 'movie' ? movie : series), id: m[2], imdb_id: m[2], name: `Generated ${m[2]}`, ...(m[2] === 'tt9000001' ? { cast: ['Someone Else'], director: [] } : {}) } });
   if (u.pathname === '/meta/movie/tt0000001.json') return json({ meta: movie });
   if (u.pathname === '/meta/movie/tt0000009.json') return json({ meta: { ...movie, id: 'tt0000009', imdb_id: 'tt0000009', name: 'Has Its Own Subtitles' } });

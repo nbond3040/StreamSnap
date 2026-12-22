@@ -26,6 +26,8 @@ async function main() {
   fs.mkdirSync(out, { recursive: true }); fs.mkdirSync(path.join(tmp, 'hls')); fs.mkdirSync(path.join(tmp, 'home'));
   execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=1280x720:r=30', '-f', 'lavfi', '-i', 'sine=f=440', '-t', '240', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '60', '-pix_fmt', 'yuv420p', '-c:a', 'aac',
     '-f', 'segment', '-segment_time', '2', '-segment_format', 'mpegts', path.join(tmp, 'hls', '%04d.ts')], { stdio: 'inherit' });
+  // (the channel as one plain stream too: the card of a game that is on measures its channels that way before one is picked)
+  fs.writeFileSync(path.join(tmp, 'live.ts'), Buffer.concat(fs.readdirSync(path.join(tmp, 'hls')).sort().slice(0, 15).map((f) => fs.readFileSync(path.join(tmp, 'hls', f)))));
   fs.writeFileSync(path.join(tmp, 'home', 'config.json'), JSON.stringify({ xtreamUrl: `http://127.0.0.1:${PA}`, xtreamUser: 'u', xtreamPass: 'p', xtreamName: 'Alpha',
     xtream2Url: `http://127.0.0.1:${PB}`, xtream2User: 'u', xtream2Pass: 'p', xtream2Name: 'Beta', realDebridKey: 'x', sportsTabs: ['nba', 'nfl'] }));
   const both = { Alpha: () => provider(PA), Beta: () => provider(PB, { MOCK_PROVIDER: '2' }) }, mocks = { Alpha: both.Alpha(), Beta: both.Beta() };
