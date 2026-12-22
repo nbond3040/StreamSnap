@@ -68,5 +68,5 @@ async function main() {
   if (how === 'zip') await until('the old files are gone', () => !fs.existsSync(path.join(c.dir, '.update')), 60);
   console.log('UPDATE OK');
 }
-main().then(() => 0, (e) => { console.error('FAILED', e.message); try { for (const f of fs.readdirSync(path.join(home, 'logs'))) console.error(fs.readFileSync(path.join(home, 'logs', f), 'utf8').split('\n').filter((l) => /"(update|app)\./.test(l)).slice(-10).join('\n')); } catch { /* no log */ } return 1; })
+main().then(() => 0, (e) => { console.error('FAILED', e.message); try { console.error(fs.readFileSync(path.join(home, 'last-update.log'), 'latin1')); } catch { /* not that far */ } try { for (const f of fs.readdirSync(path.join(home, 'logs'))) console.error(fs.readFileSync(path.join(home, 'logs', f), 'utf8').split('\n').filter((l) => /"(update|app)\./.test(l)).slice(-10).join('\n')); } catch { /* no log */ } return 1; })
   .then(async (code) => { stop(); await sleep(1500); try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }); } catch { /* still closing */ } process.exit(code); });

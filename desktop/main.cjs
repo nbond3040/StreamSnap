@@ -54,10 +54,16 @@ global.streamsnapRestart = (swap) => {
  *  again (lib/updates.js, SWAP). */
 function putInPlace({ dir, script }) {
   const quoted = process.argv.slice(1).map((a) => (/[\s"]/.test(a) ? `"${a.replace(/"/g, '')}"` : a)).join(' ');
-  const env = { ...process.env, STREAMSNAP_SWAP: dir, STREAMSNAP_SWAP_PID: String(process.pid), STREAMSNAP_SWAP_ARGS: quoted };
-  const p = require('child_process').spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script], { cwd: path.dirname(dir), detached: true, windowsHide: true, stdio: 'ignore', env });
-  p.once('spawn', () => { p.unref(); app.exit(0); });
-  p.once('error', () => { app.relaunch(); app.exit(0); });   // (no PowerShell: the version that's here starts again, and says it didn't work)
+  const env = { ...process.env, STREAMSNAP_SWAP: dir, STREAMSNAP_SWAP_PID: String(process.pid), STREAMSNAP_SWAP_ARGS: quoted, STREAMSNAP_SWAP_FILE: script,
+    STREAMSNAP_SWAP_LOG: path.join(require('../src/lib/config').dir, 'last-update.log') };
+  // (PowerShell 7's list of modules, when StreamSnap was started from there: Windows' own PowerShell can't load those)
+  for (const k of Object.keys(env)) if (k.toLowerCase() === 'psmodulepath') delete env[k];
+  // Through cmd's "start": PowerShell ends at once without a console, which is what `detached` gives it, and a child that isn't detached is
+  // ended together with this process. Started like this it has cmd's console, never shown, and outlives both. The log is for when it goes wrong.
+  const p = require('child_process').spawn('cmd.exe', ['/d', '/s', '/c', '"start "" /b powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%STREAMSNAP_SWAP_FILE%" >"%STREAMSNAP_SWAP_LOG%" 2>&1"'],
+    { cwd: path.dirname(dir), windowsHide: true, windowsVerbatimArguments: true, stdio: 'ignore', env });
+  p.once('exit', (code) => { if (code) app.relaunch(); app.exit(0); });
+  p.once('error', () => { app.relaunch(); app.exit(0); });   // (the version that's here starts again, and says it didn't work)
 }
 
 if (!SMOKE && !UNLOCK && !app.requestSingleInstanceLock()) app.quit();

@@ -49,8 +49,9 @@ const notesOf = (body) => String(body || '').split('\n').map((l) => /^\s*[-*]\s+
  * Paths come in the environment, so their letters don't depend on the script's encoding.
  */
 const SWAP = String.raw`$ErrorActionPreference = 'Stop'
-$app = $env:STREAMSNAP_SWAP; $new = Join-Path $app '.update\new\StreamSnap'; $old = Join-Path $app '.update\old'
+$app = $env:STREAMSNAP_SWAP; $new = [IO.Path]::Combine($app, '.update\new\StreamSnap'); $old = [IO.Path]::Combine($app, '.update\old')
 $argline = $env:STREAMSNAP_SWAP_ARGS
+Write-Output ('swap ' + $PSVersionTable.PSVersion + ' ' + $app)
 try { Wait-Process -Id ([int]$env:STREAMSNAP_SWAP_PID) -Timeout 60 } catch { }
 function Move-Entry($from, $to) { if ([IO.Directory]::Exists($from)) { [IO.Directory]::Move($from, $to) } else { [IO.File]::Move($from, $to) } }
 function Test-Entry($p) { [IO.Directory]::Exists($p) -or [IO.File]::Exists($p) }
@@ -60,20 +61,25 @@ for ($try = 0; $try -lt 60 -and -not $ok; $try++) {
   try {
     [void][IO.Directory]::CreateDirectory($old)
     foreach ($e in [IO.Directory]::GetFileSystemEntries($new)) {
-      $n = [IO.Path]::GetFileName($e); $to = Join-Path $app $n; $keep = Join-Path $old $n
+      $n = [IO.Path]::GetFileName($e); $to = [IO.Path]::Combine($app, $n); $keep = [IO.Path]::Combine($old, $n)
       if (Test-Entry $to) { Move-Entry $to $keep; [void]$done.Add(@($keep, $to)) }
       Move-Entry $e $to; [void]$done.Add(@($to, $e))
     }
     $ok = $true
   } catch {
+    if ($try % 10 -eq 0) { Write-Output ('try ' + $try + ': ' + $_) }
     for ($i = $done.Count - 1; $i -ge 0; $i--) { try { Move-Entry $done[$i][0] $done[$i][1] } catch { } }
-    Start-Sleep -Milliseconds 500
+    [Threading.Thread]::Sleep(500)
   }
 }
-Get-ChildItem Env: | Where-Object { $_.Name -like 'STREAMSNAP_SWAP*' -or $_.Name -eq 'ELECTRON_RUN_AS_NODE' } | ForEach-Object { Remove-Item ('Env:' + $_.Name) }
-$exe = Join-Path $app 'StreamSnap.exe'
-if ($argline) { Start-Process -FilePath $exe -ArgumentList $argline -WorkingDirectory $app } else { Start-Process -FilePath $exe -WorkingDirectory $app }
-if ($ok) { try { [IO.Directory]::Delete((Join-Path $app '.update'), $true) } catch { } }
+Write-Output ('in place: ' + $ok)
+foreach ($n in 'STREAMSNAP_SWAP', 'STREAMSNAP_SWAP_PID', 'STREAMSNAP_SWAP_ARGS', 'STREAMSNAP_SWAP_FILE', 'STREAMSNAP_SWAP_LOG', 'ELECTRON_RUN_AS_NODE') { [Environment]::SetEnvironmentVariable($n, $null) }
+$exe = [IO.Path]::Combine($app, 'StreamSnap.exe')
+$go = New-Object System.Diagnostics.ProcessStartInfo($exe, [string]$argline)
+$go.WorkingDirectory = $app; $go.UseShellExecute = $false
+[void][System.Diagnostics.Process]::Start($go)
+Write-Output 'started'
+if ($ok) { try { [IO.Directory]::Delete([IO.Path]::Combine($app, '.update'), $true) } catch { } }
 `;
 
 /** @param o  root: StreamSnap's own folder (the one with package.json); dir: where the settings are; busy(): what would be interrupted
