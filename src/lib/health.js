@@ -160,7 +160,7 @@ function sample() {
   cpuload.tick();
   const load = Math.round(cpuload.load() * 10) / 10;
   const a = appCpu();
-  if (a) { const total = a.window + a.gpu + a.app + a.other + a.ffmpeg; if ((streams.size && ++ticks % 3 === 0) || total >= 200) diag.log('appcpu', { ...a, total, load }); }
+  if (a) { const total = a.window + a.gpu + a.app + a.other + a.ffmpeg; if ((streams.size && ++ticks % 3 === 0) || total >= 200) diag.log('appcpu', { ...a, total, load, pc: cpuload.pc() }); }
   for (const e of streams.values()) {
     const k = inKbps(e);
     diag.log('health', { key: e.key, kind: e.kind, mode: e.mode, inKbps: k == null ? null : Math.round(k), needKbps: e.needKbps ? Math.round(e.needKbps) : null, speed: e.speed, speedNow: e.speedNow == null ? undefined : e.speedNow, blocked: e.blockSamples.length ? Math.round(blockedFrac(e) * 100) / 100 : undefined, cpuPct: e.cpuPct == null ? null : Math.round(e.cpuPct), load, verdict: verdict(e) });

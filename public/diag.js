@@ -12,7 +12,7 @@ const Diag = (() => {
       .then((r) => r.arrayBuffer()).catch(() => {});
   }
   function log(type, fields = {}) {
-    queue.push({ type, ...fields });
+    queue.push({ ...fields, type });   // (a field called type never replaces the event's own: every direct playback error was filed as "mediaError" once)
     if (queue.length > 300) queue.shift();
     if (!timer) timer = setTimeout(flush, 5000);
   }

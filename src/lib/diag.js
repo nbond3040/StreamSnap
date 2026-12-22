@@ -82,7 +82,7 @@ function start(playing) {
   loopTimer = setInterval(() => {
     const max = loopMon.max / 1e6, p99 = loopMon.percentile(99) / 1e6;
     loopMon.reset();
-    if (isPlaying() || max > 150) log('loop', { p99: Math.round(p99), max: Math.round(max), mem: Math.round(process.memoryUsage().rss / 1e6) });
+    if (isPlaying() || max > 150) log('loop', { p99: Math.round(p99), max: Math.round(max), mem: Math.round(process.memoryUsage().rss / 1e6), ...(max >= 300 ? { pc: require('./cpuload').pc() } : {}) });   // (held up that long: was it the whole computer?)
   }, 10000);
   if (loopTimer.unref) loopTimer.unref();
 }
@@ -161,6 +161,12 @@ function summarize(events, sinceMs) {
   if (cpu.length) {
     const peak = (k) => Math.max(...cpu.map((e) => e[k] || 0)), avg = (k) => Math.round(cpu.reduce((n, e) => n + (e[k] || 0), 0) / cpu.length);
     findings.push(`Processor use by StreamSnap (% of one core; ${cpu[cpu.length - 1].cores || '?'} cores): window avg ${avg('window')} / peak ${peak('window')}, graphics avg ${avg('gpu')} / peak ${peak('gpu')}, app avg ${avg('app')} / peak ${peak('app')}, converters avg ${avg('ffmpeg')} / peak ${peak('ffmpeg')}.`);
+  }
+  // the whole computer at those moments (and whenever the server was held up): a computer bogged down by something else shows here
+  const pcs = ev.filter((e) => (e.type === 'appcpu' || e.type === 'loop') && e.pc).map((e) => e.pc);
+  if (pcs.length) {
+    const nums = (k) => pcs.map((p) => p[k]).filter(Number.isFinite), hi = (k) => (nums(k).length ? Math.max(...nums(k)) : null), lo = (k) => (nums(k).length ? Math.min(...nums(k)) : null);
+    findings.push(`The whole computer meanwhile: processor up to ${hi('cpuPct') ?? '?'}% busy${lo('mhz') ? `, clock ${lo('mhz')}-${hi('mhz')} MHz` : ''}, at least ${lo('freeMB') ?? '?'} MB of memory free${hi('waitCpu') != null ? `; programs waiting for the processor up to ${hi('waitCpu')}% of the time, for memory ${hi('waitMem') ?? 0}%, for the disk ${hi('waitDisk') ?? 0}%` : ''}.`);
   }
   // crash dumps read at start (desktop/main.cjs): which process, the signal, and where (symbolized with Electron's debug symbols)
   const crumbs = ev.filter((e) => e.type === 'app.crumbs');

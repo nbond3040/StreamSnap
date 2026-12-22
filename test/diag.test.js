@@ -107,3 +107,14 @@ test('a live stall right after a switch, a quiet provider or a reconnect gets th
   assert.equal(c.verdict, 'switch');
   assert.equal(diag.context('movie:tt1', t + 2000, t + 5000).verdict, undefined, 'not for on-demand');
 });
+
+test('findings: the whole computer, when something else bogged it down', () => {
+  const t = Date.now();
+  const pc = require('../src/lib/cpuload').pc();
+  assert.ok(pc.freeMB > 0, 'measured here too');
+  const { findings } = diag.summarize([
+    { t, type: 'appcpu', window: 2, gpu: 5, app: 20, ffmpeg: 12, cores: 16, total: 39, load: 10, pc: { cpuPct: 97, mhz: 800, freeMB: 412, waitCpu: 61, waitMem: 12, waitDisk: 40 } },
+    { t, type: 'loop', p99: 25, max: 2300, mem: 380, pc: { cpuPct: 70, mhz: 3100, freeMB: 900, waitCpu: 3, waitMem: 0, waitDisk: 88 } }], 0);
+  const line = findings.find((f) => /whole computer/.test(f));
+  assert.match(line, /97% busy, clock 800-3100 MHz, at least 412 MB of memory free; programs waiting for the processor up to 61% of the time, for memory 12%, for the disk 88%/);
+});
