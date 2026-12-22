@@ -62,6 +62,7 @@ const DEFAULTS = {
   remotePort: 7879,
   remotePairing: 'open',       // phone remote: open (any phone on the home network that opens it is let in) | code (QR code or 6-digit code)
   liveFormat: 'auto',          // auto (HLS segments when the provider offers them, else the continuous .ts stream) | ts
+  liveRewind: '2h',            // how much of the channel being watched is kept on disk, to pause and go back: off | 30m | 1h | 2h | 4h
   liveDelay: 'balanced',       // low (4 s behind live) | balanced (8 s) | stable (20 s)
   liveFps: 'auto',             // auto (60 fps channels at 30 once this computer is seen dropping frames) | 30 | original
   liveFpsCutAt: 0,             // when that was noted

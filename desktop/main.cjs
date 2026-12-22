@@ -108,6 +108,7 @@ function startServer(port) {
   const launch = () => new Promise((resolve, reject) => {
     const child = utilityProcess.fork(path.join(__dirname, 'server-host.cjs'), [String(port)], { serviceName: 'StreamSnap server', stdio: 'inherit', env: process.env });
     let ready = false;
+    stopServer = () => { const pid = child.pid; if (!pid) return; try { child.kill(); } catch { /* gone */ } require('../src/lib/livetape').removeOf(pid); };
     // the logins' key: with the first message, and again when a wallet that was still asking for its password opens
     const tellVault = (v) => { try { child.postMessage({ vault: v }); } catch { /* gone */ } };
     child.once('spawn', () => tellVault(vault.value || { status: 'file' })); vault.tell.add(tellVault);
@@ -142,6 +143,9 @@ function startServer(port) {
   return launch();
 }
 let quitting = false;
+/** Closing: the server is stopped, and what it kept on disk for rewinding live TV goes with it. ('quit' also comes with app.exit.) */
+let stopServer = () => {};
+app.on('quit', () => stopServer());
 app.on('before-quit', () => { quitting = true; });
 
 /** Chromium's main thread held up (it draws and routes the window): logged when it's late by a quarter of a second or more. */

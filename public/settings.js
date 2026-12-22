@@ -324,6 +324,9 @@ async function settings(sectionId, focusId) {
       render: () => seg('liveFps', [['auto', 'Automatic'], ['original', 'As sent'], ['30', '30']], { onSet: async (v) => { await save({ liveFps: v, liveFpsCut: false }); render(); } }) },
     { id: 'liveDelay', sec: 'live', group: 'Watching', label: 'Distance from live', hint: 'Further back rides out longer hiccups at the provider: 4, 8 or 20 seconds.', keys: 'delay buffer behind live latency stutter buffering',
       render: () => seg('liveDelay', [['low', 'Close'], ['balanced', 'Balanced'], ['stable', 'Extra stable']]) },
+    { id: 'liveRewind', sec: 'live', group: 'Watching', label: 'Rewind', keys: 'rewind pause dvr timeshift start over catch up disk space replay back',
+      hint: 'Pause the channel you’re watching, go back, or start a game over from when you tuned in. Kept on this computer’s disk while you watch, about 4 GB an hour, and deleted afterwards.',
+      render: () => seg('liveRewind', [['off', 'Off'], ['30m', '30 min'], ['1h', '1 hour'], ['2h', '2 hours'], ['4h', '4 hours']]) },
     { id: 'liveVsr', sec: 'live', group: 'Watching', label: 'AI upscaling',
       hint: () => (vsr && !vsr.available && vsr.installed ? h('span', {}, h('b', {}, 'Not working right now: '), vsr.reason || vsr.detail, ' ', h('button', { type: 'button', class: 'btn ghost sm', onclick: async (e) => {
         e.target.disabled = true; e.target.textContent = 'Checking…';

@@ -90,6 +90,18 @@ async function main() {
   const how = await run('document.querySelector("#lpSrc").innerText'); console.log('     ' + how.replace(/\s+/g, ' '));
   const made = await run(`document.querySelector("#lpSrc").click(), document.querySelector("#lpSrcMenu .note").innerText`); await run('document.body.click(); 1');
   if (!/exactly as the provider sends it/.test(made)) throw new Error(`the picture isn’t played as it’s sent: ${made}`);
+  // going back, pausing, and live again (the last hours are on disk); keys go to the player as a viewer's would
+  const key = (k) => run(`dispatchEvent(new KeyboardEvent("keydown", { key: ${JSON.stringify(k)}, bubbles: true, cancelable: true })); 1`);
+  const behind = () => run('(() => { const m = /by (?:(\\d+):)?(\\d+):(\\d+)/.exec(document.querySelector("#lpSrc").innerText); return m ? (+m[1] || 0) * 3600 + +m[2] * 60 + +m[3] : 0; })()');
+  const near = (what, got, want, by) => { console.log(`     ${what}: ${got} s behind live`); if (Math.abs(got - want) > by) throw new Error(`${what}: ${got} s behind live, not about ${want}`); };
+  await sleep(6000); await key('j');
+  await until('back 15 seconds', '/Behind live/.test(document.querySelector("#lpSrc").innerText)', 10); await until('it plays there', playing, 10); await sleep(500); await run('document.querySelector("#livePlayer").dispatchEvent(new MouseEvent("mousemove")); 1'); await shot('rewound');
+  const b0 = await behind(); if (b0 < 15 || b0 > 45) throw new Error(`${b0} s behind live after going back 15`);
+  await key(' '); await until('paused', 'document.querySelector("#liveVideo").paused && /Paused/.test(document.querySelector("#lpSrc").innerText)', 5);
+  await sleep(6000); await shot('paused'); near('paused for 6 s', await behind(), b0 + 6, 3);
+  await key(' '); await until('plays on from there', playing, 5); await sleep(1500); near('playing on', await behind(), b0 + 6, 3);
+  await key('Home'); await until('from the start of what there is', playing, 10); await sleep(1200); const b1 = await behind(); console.log(`     ${b1} s behind live`); if (b1 < b0 + 3) throw new Error(`the start is only ${b1} s behind live`);
+  await key('End'); await until('live again', '!document.querySelector("#livePlayer").classList.contains("behind")', 10); await until('and it plays', playing, 10);
   const first = await from(), second = first === 'Alpha' ? 'Beta' : 'Alpha';
   mocks[first].kill();
   await until(`${first} dies: on to ${second}`, `new RegExp("Now on ${second}").test(document.querySelector("#lpMoved").innerText) && !document.querySelector("#lpMoved").hidden`, 60); await sleep(1200); await shot('moved');
@@ -105,6 +117,13 @@ async function main() {
   mocks[fourth] = both[fourth]();
   await until(`only ${fourth} is back: it plays that one`, playing, 60);
   if (await from() !== fourth) throw new Error(`it plays ${await from()}`);
+  // closed: nothing of what was kept for rewinding stays behind
+  const tape = path.join(tmp, 'home', 'rewind'), kept = () => { try { return fs.readdirSync(tape).filter((n) => { try { return fs.readdirSync(path.join(tape, n)).length; } catch { return false; } }).length; } catch { return 0; } };
+  if (!kept()) throw new Error('nothing was kept for rewinding');
+  await run('Diag.flush && Diag.flush(); 1'); send('Browser.close');
+  for (let i = 0; i < 40 && kept(); i++) await sleep(250);
+  if (kept()) throw new Error('what was kept for rewinding is still there after closing');
+  console.log('ok   closed: the rewind files are gone');
   if (errors.length) throw new Error('script errors in the window:\n' + errors.slice(0, 5).join('\n'));
   console.log('LIVE OK');
 }

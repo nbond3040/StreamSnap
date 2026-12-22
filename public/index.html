@@ -79,9 +79,25 @@
   <div class="lp-moved low" id="lpWarn" role="status" hidden></div>
   <div class="lp-bar">
     <button class="lp-chan" id="lpName" title="Channel guide (G)"></button>
-    <button class="lp-prog" id="lpInfo" title="Channel guide (G)"></button>
-    <div class="menuwrap"><button class="lp-health" id="lpSrc" title="This stream" aria-haspopup="true"></button><div class="menu" id="lpSrcMenu" hidden></div></div>
-    <div class="lp-btns">
+    <div class="lp-main">
+      <div class="lp-top">
+        <button class="lp-what" id="lpInfo" title="Channel guide (G)"></button>
+        <div class="menuwrap"><button class="lp-health" id="lpSrc" title="This stream" aria-haspopup="true"></button><div class="menu" id="lpSrcMenu" hidden></div></div>
+      </div>
+      <div class="lp-row">
+        <div class="lp-play">
+          <button class="pbtn tape" id="lpOver" title="Start over (Home)" aria-label="Start over"><span data-icon="restart"></span></button>
+          <button class="pbtn tape" id="lpBack15" title="Back 15 seconds (J)" aria-label="Back 15 seconds"><span data-icon="back15"></span></button>
+          <button class="pbtn" id="lpPlay" title="Pause (Space)" aria-label="Pause"><span data-icon="pause"></span></button>
+          <button class="pbtn tape" id="lpFwd15" title="Forward 15 seconds (L)" aria-label="Forward 15 seconds"><span data-icon="fwd15"></span></button>
+        </div>
+        <div class="lp-when">
+          <span id="lpFrom"></span>
+          <div class="lp-seek" id="lpSeek" role="slider" tabindex="0" aria-label="Position in the programme"><i class="has"></i><i class="fill"></i><i class="thumb"></i><span class="tip" hidden></span></div>
+          <span id="lpTo"></span>
+          <button class="lp-live" id="lpLive" title="Go live (End)"><i></i>Live</button>
+        </div>
+        <div class="lp-btns">
       <button class="pbtn" id="lpPrev" title="Channel up (↑)" aria-label="Channel up"><span data-icon="up"></span></button>
       <button class="pbtn" id="lpNext" title="Channel down (↓)" aria-label="Channel down"><span data-icon="down"></span></button>
       <div class="menuwrap"><button class="pbtn" id="lpRec" title="Record" aria-label="Record"><span data-icon="rec"></span></button><div class="menu" id="lpRecMenu" hidden></div></div>
@@ -91,6 +107,8 @@
         <input id="lpVol" type="range" min="0" max="1" step="0.05" value="1" title="Volume (← →)" aria-label="Volume"></div>
       <button class="pbtn" id="lpPip" title="Picture in picture (P): keep watching in a small window while you browse" aria-label="Picture in picture"><span data-icon="pip"></span></button>
       <button class="pbtn" id="lpFull" title="Full screen (F)" aria-label="Full screen"><span data-icon="fullscreen"></span></button>
+        </div>
+      </div>
     </div>
   </div>
   <div id="lpGuide" hidden>

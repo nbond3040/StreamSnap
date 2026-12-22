@@ -135,3 +135,4 @@ input[type=range]::-moz-range-thumb { width: 24px; height: 24px; border-radius: 
 .pair input { width: 100%; text-align: center; font-size: 34px; letter-spacing: .25em; font-variant-numeric: tabular-nums; padding: 14px; margin-top: 18px; border-radius: 16px; border: 1px solid var(--line); background: var(--s1); color: var(--fg); outline: 0; }
 .pair input:focus { border-color: var(--accent); }
 .err { color: #fca5a5; }
+.row2[hidden] { display: none; }

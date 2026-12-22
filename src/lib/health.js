@@ -101,6 +101,7 @@ function inKbps(e) {
 /** 'ok' | 'provider' | 'local' | 'unknown' */
 function verdict(e, cores = os.cpus().length, load = cpuload.load()) {
   if (Date.now() - e.startedAt < 5000) return 'unknown';
+  if (e.past) return 'ok';   // (from the tape: as fast as the player takes it, and it stops reading when it has enough)
   if (e.mode === 'direct') {
     const k = inKbps(e);
     return e.needKbps && k != null && k < e.needKbps * 1.1 ? 'provider' : 'ok';

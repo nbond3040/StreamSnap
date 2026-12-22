@@ -110,6 +110,7 @@ async function unlock() {
 }
 
 async function serve() {
+  for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => process.exit(0));   // (so that what's kept for rewinding goes with it: lib/livetape.js)
   await unlock();
   const server = createServer(port);
   server.listen(port, '127.0.0.1', () => {

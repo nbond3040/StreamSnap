@@ -85,6 +85,7 @@ function paintNow() {
   const e = nowEls;
   e.art.src = s.poster || '/icon.svg'; e.title.textContent = s.title || ''; e.sub.textContent = s.sub || '';
   e.playBtn.replaceChildren(icon(s.paused ? 'play' : 'pause'));
+  if (e.past) { e.past.hidden = !s.rewind; e.badge.textContent = s.behind ? `${fmt(s.behind)} BEHIND LIVE` : 'LIVE'; }
   e.muteBtn.replaceChildren(icon(s.muted || !s.volume ? 'mute' : 'vol'));
   if (!e.volDrag) e.vol.value = s.muted ? 0 : s.volume;
   if (e.seek && !dragging) { e.seek.max = String(Math.max(1, s.dur || 1)); e.seek.value = String(s.pos || 0); e.pos.textContent = fmt(s.pos); e.dur.textContent = s.dur ? fmt(s.dur) : '--:--'; }
@@ -124,11 +125,16 @@ function buildLive() {
   const e = { kind: 'live' };
   e.art = h('img', { class: 'np-art logo', alt: '' }); e.title = h('div', { class: 'np-title' }); e.sub = h('div', { class: 'np-sub' });
   e.playBtn = h('button', { class: 'main', 'aria-label': 'Play or pause', onclick: () => cmd({ type: 'ctl', action: 'toggle' }) });
-  e.root = h('div', { class: 'np' }, e.art, h('span', { class: 'np-badge' }, 'LIVE'), e.title, e.sub,
+  e.badge = h('span', { class: 'np-badge' }, 'LIVE');
+  e.root = h('div', { class: 'np' }, e.art, e.badge, e.title, e.sub,
     h('div', { class: 'ctl' },
       h('button', { 'aria-label': 'Previous channel', onclick: () => cmd({ type: 'ctl', action: 'channel', value: -1 }) }, icon('up'), h('small', {}, 'CH')),
       e.playBtn,
       h('button', { 'aria-label': 'Next channel', onclick: () => cmd({ type: 'ctl', action: 'channel', value: 1 }) }, icon('down'), h('small', {}, 'CH'))),
+    e.past = h('div', { class: 'row2' },
+      h('button', { onclick: () => cmd({ type: 'ctl', action: 'skip', value: -30 }) }, '−30 s'),
+      h('button', { onclick: () => cmd({ type: 'ctl', action: 'skip', value: 30 }) }, '+30 s'),
+      h('button', { onclick: () => cmd({ type: 'ctl', action: 'live' }, 'Going live') }, 'Go live')),
     volumeRow(e),
     h('div', { class: 'row2' },
       h('button', { onclick: () => show('live') }, icon('search'), 'Channels'),

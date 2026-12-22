@@ -761,7 +761,7 @@ async function diagEnvironment() {
     display: { session: process.env.XDG_SESSION_TYPE || null, desktop: process.env.XDG_CURRENT_DESKTOP || null },
     players: player.available(), throughputKbps: Math.round(health.throughput()) || null, gpu: await gpuReport(), encoder: (await gpuenc.detect(), gpuenc.report()), vsr: vsr.report(),
     settings: { player: cfg.player, preferredResolution: cfg.preferredResolution, resolutions: cfg.resolutions, verifyAudio: cfg.verifyAudio, allowUncached: cfg.allowUncached, hdrPolicy: cfg.hdrPolicy, liveTv: !!cfg.xtreamUrl, animeAudio: cfg.animeAudio, customTorrentio: !!cfg.torrentioUrl, logins: secrets.report().status, videoEncoder: cfg.videoEncoder,
-      live: { providers: providers.list(cfg).length, backup: cfg.liveBackup, format: cfg.liveFormat, delay: cfg.liveDelay, fps: cfg.liveFps, fpsCut: cfg.liveFpsCut, ai: cfg.liveVsr ? cfg.liveVsrMode : 'off' },
+      live: { providers: providers.list(cfg).length, backup: cfg.liveBackup, format: cfg.liveFormat, delay: cfg.liveDelay, rewind: cfg.liveRewind, fps: cfg.liveFps, fpsCut: cfg.liveFpsCut, ai: cfg.liveVsr ? cfg.liveVsrMode : 'off' },
       drawing: { videoDecode: cfg.windowVideoDecode, compositing: cfg.windowCompositing, windowSystem: cfg.windowSystem } },
   };
 }
@@ -936,6 +936,7 @@ function createServer(port) {
     // The playing tune's providers: which one is playing, and what's standing by (the player shows it)
     async 'GET /api/live/session'(req, q) {
       const ss = livesession.get(q.get('sid') || '');
+      if (ss && q.get('behind') === '1') ss.keepUntil = Date.now() + 25000;   // paused, or in the past: the player may not be reading, and still be there
       if (ss && q.get('ahead') != null) ss.noteBuffer(Math.max(0, Math.min(300, Number(q.get('ahead')) || 0)));   // the player's buffer
       return ss ? ss.status() : { provider: '', standby: null };
     },
@@ -1414,7 +1415,9 @@ function createServer(port) {
         const sid = /^[\w-]{6,40}$/.test(sp.get('sid') || '') ? sp.get('sid') : `t${crypto.randomBytes(8).toString('hex')}`;
         const alts = (sp.get('alts') || '').split(',').map(Number).filter((x) => Number.isInteger(x) && x > 0).slice(0, 12);
         // ahead: the seconds the player still has buffered (a reconnect): how long a join may search
-        return await livesession.serve(res, cfg, Number(m[1]), sid, { ...opts, alts, reencode: sp.get('reencode') === '1' }, { ahead: Math.max(0, Math.min(120, Number(sp.get('ahead')) || 0)) });
+        return await livesession.serve(res, cfg, Number(m[1]), sid, { ...opts, alts, reencode: sp.get('reencode') === '1' }, { ahead: Math.max(0, Math.min(120, Number(sp.get('ahead')) || 0)),
+          // from: a moment on the tape (ms); carry: on from where the last response ended, in the past; live: back to live
+          from: Number(sp.get('from')) > 0 ? Number(sp.get('from')) : null, carry: sp.get('carry') === '1', live: sp.get('live') === '1' });
       }
       if ((m = /^\/api\/compat\/([0-9a-f]{20})$/.exec(url.pathname)) && req.method === 'GET') return await compatStream(req, res, m[1], parseFloat(url.searchParams.get('t')) || 0, parseFloat(url.searchParams.get('a')) || 0, [1080, 720, 480].includes(Number(url.searchParams.get('q'))) ? Number(url.searchParams.get('q')) : 1080, /^[a-z]{2,3}$/.test(url.searchParams.get('al') || '') ? url.searchParams.get('al') : undefined, url.searchParams.get('tx') === '1');
       if ((m = /^\/api\/embsub\/([0-9a-f]{20})\/(\d{1,2})\.vtt$/.exec(url.pathname)) && req.method === 'GET') {

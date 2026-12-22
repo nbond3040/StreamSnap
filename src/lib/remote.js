@@ -100,7 +100,7 @@ const COMMANDS = {
   channel: (b) => b.ch && Number.isInteger(Number(b.ch.id)),
   game: (b) => /^\d{1,12}$/.test(String(b.id)) && Number.isFinite(Number(b.start)),
   event: (b) => Array.isArray(b.feeds) && b.feeds.length > 0 && b.feeds.length <= 40 && b.feeds.every((x) => Number.isInteger(x) && x > 0),
-  ctl: (b) => ['toggle', 'skip', 'seek', 'volume', 'mute', 'fullscreen', 'stop', 'channel', 'captions', 'subdelay'].includes(b.action) && (b.value === undefined || Number.isFinite(Number(b.value))),
+  ctl: (b) => ['toggle', 'skip', 'seek', 'volume', 'mute', 'fullscreen', 'stop', 'live', 'channel', 'captions', 'subdelay'].includes(b.action) && (b.value === undefined || Number.isFinite(Number(b.value))),
 };
 function cleanCommand(b) {
   if (!b || typeof b !== 'object' || !COMMANDS[b.type] || !COMMANDS[b.type](b)) return null;

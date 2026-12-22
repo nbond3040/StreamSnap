@@ -4,7 +4,8 @@
                L1/R1 switch tabs, L2/R2 page up/down, right stick scrolls, Options toggles fullscreen
      Player    ✕ play/pause, d-pad seek and volume, L1/R1 ±30 s, △ episodes,
                □ captions, Create quality menu, Options fullscreen, ○ back
-     Live TV   d-pad up/down or L1/R1 change channel, d-pad left/right volume, ✕ / △ channel guide, □ mute, Create record menu, R3 favorite
+     Live TV   d-pad up/down or L1/R1 change channel, d-pad left/right volume, ✕ play/pause, L2/R2 back/forward 15 s, △ channel guide,
+               □ mute, Create record menu, R3 favorite
    Pressing ✕ on a text field opens an on-screen keyboard. Uses PadNav (padnav.js) and toast()/goBack() from app.js. */
 (() => {
   const $ = (s) => document.querySelector(s);
@@ -278,7 +279,10 @@
     if (b === B.DOWN || b === B.R1) return key('ArrowDown', document.body);
     if (b === B.LEFT) return key('ArrowLeft', document.body);
     if (b === B.RIGHT) return key('ArrowRight', document.body);
-    if (b === B.X || b === B.TRI) return key('g', document.body);
+    if (b === B.X) return key(' ', document.body);
+    if (b === B.L2) return key('j', document.body);
+    if (b === B.R2) return key('l', document.body);
+    if (b === B.TRI) return key('g', document.body);
     if (b === B.SQ) return key('m', document.body);
     if (b === B.OPT) return key('f', document.body);
     if (b === B.L3) return key('r', document.body);

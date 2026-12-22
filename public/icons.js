@@ -3,6 +3,9 @@
 const ICONS = {
   play: '<polygon points="7 4 20 12 7 20 7 4" fill="currentColor" stroke="none"/>',
   pause: '<rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor" stroke="none"/><rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor" stroke="none"/>',
+  back15: '<path d="M4.5 13a7.5 7.5 0 1 0 2.6-5.7"/><path d="M8.2 3.2L6.6 7.6l4.5 1"/><path d="M9.3 11.6l1.3-.8v5M15.3 10.8h-2.2l-.2 2.2c1.5-.6 2.7.1 2.7 1.3 0 1.4-1.6 2-2.8 1.2" stroke-width="1.4"/>',
+  fwd15: '<path d="M19.5 13a7.5 7.5 0 1 1-2.6-5.7"/><path d="M15.8 3.2l1.6 4.4-4.5 1"/><path d="M9 11.6l1.3-.8v5M15 10.8h-2.2l-.2 2.2c1.5-.6 2.7.1 2.7 1.3 0 1.4-1.6 2-2.8 1.2" stroke-width="1.4"/>',
+  restart: '<path d="M6 5v14"/><polygon points="19 5 9 12 19 19 19 5" fill="currentColor" stroke-linejoin="round"/>',
   volume: '<polygon points="11 5 6 9 3 9 3 15 6 15 11 19 11 5" fill="currentColor"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/>',
   volumeLow: '<polygon points="11 5 6 9 3 9 3 15 6 15 11 19 11 5" fill="currentColor"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/>',
   mute: '<polygon points="11 5 6 9 3 9 3 15 6 15 11 19 11 5" fill="currentColor"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/>',

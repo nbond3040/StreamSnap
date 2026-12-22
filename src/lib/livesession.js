@@ -42,6 +42,7 @@ const vsr = require('./vsr');
 const livehistory = require('./livehistory');
 const livecopies = require('./livecopies');
 const lines = require('./lines');
+const livetape = require('./livetape');
 const { PROVIDER_UA } = require('./xtream');
 
 // what each source keeps of what it received (the join is searched in this): 45 s, at most 150 MB. (Cut to 64 MB once while looking
@@ -68,9 +69,10 @@ const SLOW_LAG = 6, SLOW_FOR_MS = 20000;
 
 // ---------------------------------------------------------------------------------------------------------------------------
 /** One connection to a provider for one channel, read into a ring of what arrived lately. */
+let connections = 0;
 class Source {
   constructor(cfg, id, { backlog = 0, extra = 0, role = 'active' } = {}) {
-    this.cfg = cfg; this.id = Number(id); this.key = String(id); this.p = providers.providerOf(id);
+    this.cfg = cfg; this.id = Number(id); this.key = String(id); this.p = providers.providerOf(id); this.uid = ++connections;
     this.label = (providers.list(cfg).find((x) => x.idx === this.p) || {}).label || `Provider ${this.p + 1}`;
     this.backlog = backlog; this.extra = extra; this.role = role;
     this.ring = []; this.ringBytes = 0; this.n = 0;   // entries { n, t, buf, epoch }
@@ -131,8 +133,10 @@ class Source {
     }
     this.lastData = now; this.quietWaitLogged = false;
     this.pushed += buf.length;
-    this.ring.push({ n: this.n++, t: now, mt: Number.isFinite(mt) ? mt : now, buf, epoch: this.epoch, end: this.pushed }); this.ringBytes += buf.length;
+    const e = { n: this.n++, t: now, mt: Number.isFinite(mt) ? mt : now, buf, epoch: this.epoch, end: this.pushed };
+    this.ring.push(e); this.ringBytes += buf.length;
     while (this.ring.length > 2 && (now - this.ring[0].t > RING_MS || this.ringBytes > RING_MAX)) this.ringBytes -= this.ring.shift().buf.length;
+    if (this.onData) this.onData(this, e);
     this.wake();
   }
   /** Sending lately: data within a segment's length (plus a little) of now. */
@@ -305,8 +309,15 @@ class Session {
     this.leftFor = new Map();        // channel id -> when playing moved off it because it was in trouble (not "better" back onto it)
     this.upgrades = 0; this.upgradeTried = 0; this.detachedAt = 0; this.closed = false; this.standbyAt = 0;
     this.dryFrom = 0;                // when playing last had nothing it was allowed to move to (0: it has been receiving since)
+    this.tape = livetape.open(cfg, [this.primary, ...this.alts]);   // null: rewinding is off, or there's no room for it
     this.seedLineups();
     this.timer = setInterval(() => this.tick().catch(() => {}), 1000);
+  }
+  /** A connection to one of the copies. What the one being watched sends goes on the tape too (lib/livetape.js). */
+  source(id, role = 'active') {
+    const s = new Source(this.cfg, id, { backlog: this.opts.backlog, extra: this.extra, role });
+    s.onData = (src, e) => { if (src === this.active && this.tape && !this.closed) { this.tape.add(src, e); if (this.tape.failed) this.tape = null; } };
+    return s;
   }
   /** What earlier tunes found by sound about these copies (the last 3 hours). */
   seedLineups() {
@@ -353,6 +364,7 @@ class Session {
     this.closed = true; clearInterval(this.timer);
     if (this.pipe) this.pipe.kill();
     for (const s of [this.active, this.standby]) if (s) s.close();
+    if (this.tape) this.tape.close();
     sessions.delete(this.sid);
     const busy = new Set([...sessions.values()].flatMap((x) => [x.active, x.standby]).filter(Boolean).map((x) => x.p));
     for (const p of providers.list(this.cfg)) if (!busy.has(p.idx)) lines.letGo(p.idx);
@@ -363,6 +375,7 @@ class Session {
     const recording = providers.list(this.cfg).filter((p) => recs.has(p.idx)).map((p) => p.label);
     return { provider: a ? a.label : '', providerIdx: a ? a.p : 0, channel: a ? a.id : this.primary, via: a ? a.via : '', recording,
       standby: s ? { label: s.label, channel: s.id, state: s.healthy() ? 'ready' : s.state, same: this.sameAsActive(s.id) } : null, providers: providers.list(this.cfg).length,
+      tape: this.tape && this.tape.start != null ? { start: Math.round(this.tape.start), end: Math.round(this.tape.end) } : null,   // how far back it goes, and up to when
       lag: a ? a.lag : 0, cushion: this.extra, audioDelay: a ? this.effectiveDelay(a.id) : 0, audioDelayAuto: !!a && !livehistory.hasAudioDelay(a.id) && this.autoDelay.has(a.id) };
   }
 
@@ -380,6 +393,7 @@ class Session {
   noteBuffer(s) {
     if (!(s >= 0)) return;
     const p = this.pipe, a = this.active;
+    if (this.past) { this.buffered = null; return; }   // (watching the tape: what's in hand there says nothing about the connection)
     this.buffered = { s, at: Date.now(), src: a, epoch: a && a.epoch, sent: p && p.src === a && p.epoch === a.epoch ? p.sentTo : null };
   }
   /** What it has left now (s): what it said, less the time since, plus what was on its way to it then or has arrived since. (Without
@@ -410,6 +424,7 @@ class Session {
   }
   /** The player asks for (more of) this tune's stream. */
   async serve(res, req = {}) {
+    // (req.from: a moment on the tape to go to; req.carry: the viewer is in the past and wants what comes next there; req.live: back to live)
     // Track disconnects before awaiting provider startup, probing or audio alignment.
     // A late close from the previous response must never expire its replacement.
     this.response = res;
@@ -418,12 +433,21 @@ class Session {
       if (this.response === res) { this.response = null; this.detachedAt = Date.now(); }
     });
     if (this.pipe) { this.pipe.kill(); this.pipe = null; }
+    if (this.tape && (req.from != null || req.carry)) {
+      const at = req.from != null ? this.tape.find(req.from) : await this.carryOn(req.ahead);
+      if (this.closed || this.response !== res) return res.destroy();
+      if (at) {
+        if (!this.active) this.startSource().catch(() => {});   // (a new tune that starts in the past: the channel itself is opened meanwhile)
+        return this.startPipe(res, at.run, at, null);
+      }
+    }
+    if (this.past || req.from != null) { this.past = false; this.switchNote = null; this.quick = 0; req.live = true; }
     // first request: connect the channel the player picked
     if (!this.active) {
       const start = await this.pickStart();
       if (this.closed || this.response !== res) return res.destroy();
       if (start !== this.primary) diag.log('live.avoid', { key: `live:${this.primary}`, using: `live:${start}`, why: (livecopies.failing(this.primary) || {}).kind || 'recording' });
-      this.active = new Source(this.cfg, start, { backlog: this.opts.backlog, extra: this.extra });
+      this.active = this.source(start);
       const ok = await this.connect();
       if (this.closed) return res.destroy();
       if (!ok) return this.refuse(res, this.error);
@@ -461,9 +485,45 @@ class Session {
       if (this.active === src) return this.startPipe(res, src, { n: src.epochStart, off: 0, overlap: 0, how: 'fresh' });
       src = this.active;   // (another copy took over: joined onto like any switch)
     }
-    const at = await this.joinAt(src, req.ahead);
+    const at = (req.live && this.liveEdge(src)) || await this.joinAt(src, req.ahead);
     if (this.closed) return res.destroy();
     return this.startPipe(res, src, at);
+  }
+  /** The channel's connection for a tune that starts on the tape. */
+  async startSource() {
+    const start = await this.pickStart();
+    if (this.closed || this.active) return;
+    this.active = this.source(start); this.switchNote = null;
+    await this.connect();
+  }
+  /** Back to live: from a cushion before the newest of what the connection sent (the player starts further on if that's more than it wants). */
+  liveEdge(src) {
+    const r = src.ring.filter((x) => x.epoch === src.epoch); if (!r.length || src.state !== 'live') return null;
+    const back = Math.max(this.opts.backlog, src.via === 'hls' && src.target ? src.target * 2 + 4 : 0) + this.extra, run = this.tape && this.tape.runOf(src, src.epoch, src.pushed);
+    if (run && run.t1 != null) { const pos = run.posAt(run.t1 - back * 1000), e = r.find((x) => x.end > pos) || r[0]; return { n: e.n, off: Math.max(0, pos - (e.end - e.buf.length)), overlap: 0, how: 'live' }; }
+    const e = r.find((x) => x.mt >= r[r.length - 1].mt - back * 1000) || r[0];
+    return { n: e.n, off: 0, overlap: 0, how: 'live' };
+  }
+  /** The viewer is in the past and the response ended: what comes next on the tape. The same connection goes on at the next byte; at
+   *  its end the next one is joined where its sound matches what the viewer got last, else at the moment that comes next. */
+  async carryOn(ahead) {
+    const prev = this.lastPipe, tape = this.tape; if (!prev || !prev.firstAt) return null;
+    const run = prev.run || (prev.sentTo != null ? tape.runOf(prev.src, prev.epoch, prev.sentTo) : null), t = prev.lastMt;
+    if (run && tape.runs.includes(run) && prev.sentTo != null && (prev.sentTo < run.end || !run.over)) return { run, pos: prev.sentTo, how: 'continue' };
+    let next = run && tape.runs.includes(run) ? tape.after(run) : null;
+    if (!next && run === tape.runs[tape.runs.length - 1]) {   // (nothing after it yet: the channel is being reconnected)
+      const t0 = Date.now();
+      while (!this.closed && !next && Date.now() - t0 < 20000) { await sleep(300); next = tape.after(run); }
+    }
+    if (!next) return t != null ? tape.find(t) : null;
+    const tail = prev.tailBytes(), wait = Date.now();
+    while (next.t1 != null && !next.over && next.t1 < (t || 0) && Date.now() - wait < Math.min(15000, Math.max(1500, (ahead - 4) * 1000 || 0))) await next.wait(500);
+    if (tail && tail.length > 200_000) {
+      const buf = await next.read(next.start, 40e6), t0 = Date.now(), j = buf && buf.length > 400_000 ? await align.joinPoint(tail, buf).catch(() => null) : null;
+      if (j && j.aheadBy >= 0.5) { diag.log('live.join', { key: next.key, how: 'sound', tape: true, overlap: j.overlap, score: j.score, ms: Date.now() - t0 }); return { run: next, pos: next.start + j.pos, overlap: j.overlap, how: 'sound' }; }
+    }
+    diag.log('live.join', { key: next.key, how: 'clock', tape: true });
+    return { run: next, pos: t != null && next.t0 != null && next.t0 < t ? next.posAt(t) : next.start, how: 'clock' };
   }
   /** The copy playing has been quiet for a segment and 2 s, the player's cushion is getting short, and the standby is receiving
    *  the same broadcast now: move to it while there's still picture in hand. Waiting for the full silence (a segment and 6 s) left
@@ -479,7 +539,7 @@ class Session {
   }
   /** A response ended: one that lasted under 3 s after its first byte counts towards a fresh start (serve). */
   pipeEnded(p) {
-    if (!p.firstAt) return;
+    if (!p.firstAt || p.run) return;
     const life = Date.now() - p.firstAt;
     this.quick = life < 3000 ? (this.quick || 0) + 1 : 0;
     if (life >= 3000) return;
@@ -504,7 +564,11 @@ class Session {
    * @param ahead  the seconds of picture the player still has. A channel the provider closed is often back within the minute: with
    *               plenty in hand the player asks again (public/msefeed.js) rather than moving off it at once.
    */
-  async connect(ahead = 0) {
+  connect(ahead = 0) {   // (one at a time: the player asking, and the tick reopening it for the tape)
+    if (!this.connecting) this.connecting = this.connectOne(ahead).finally(() => { this.connecting = null; });
+    return this.connecting;
+  }
+  async connectOne(ahead) {
     const tried = new Map();   // channel id -> how it failed
     let again = false;
     this.error = null;
@@ -532,7 +596,7 @@ class Session {
       if (sb && sb.id === next && sb.fresh()) { this.promote(e.kind); return true; }
       if (sb && (sb.id === next || sb.p === providers.providerOf(next))) { sb.close(); this.standby = null; }   // (its connection is wanted)
       src.close(); this.shun(src.id, e.kind === 'placeholder' ? 'placeholder' : 'failed');
-      this.active = new Source(this.cfg, next, { backlog: this.opts.backlog, extra: this.extra });
+      this.active = this.source(next);
       this.switchedAt = Date.now(); this.leftId = src.id;
       // (said only when a picture was lost: a copy that never started is nobody's business)
       if (this.lastPipe && this.lastPipe.firstAt) this.switchNote = { reason: e.kind, from: this.lastPipe.src.label, to: this.active.label };
@@ -616,6 +680,7 @@ class Session {
   startPipe(res, src, at, carried) {
     if (this.closed || res.destroyed || this.response !== res) return res.destroy();
     const note = carried !== undefined ? carried : this.switchNote; this.switchNote = null;
+    this.past = !!at.run;
     this.pipe = new Pipe(this, res, src, at, note);
     this.lastPipe = this.pipe;
   }
@@ -638,10 +703,18 @@ class Session {
     if (!this.standby || !this.standby.healthy()) return false;
     if (reason === 'stalls') livehistory.incident(this.active.p, 'stalls');
     this.promote(reason, keepOld);
-    if (this.pipe) this.pipe.finish();
+    this.endPipe();
     return true;
   }
+  /** The player is to ask again (and be joined onto what plays now). Not when the viewer is in the past: the tape goes on. */
+  endPipe() { if (this.pipe && !this.past) this.pipe.finish(); }
 
+  /** When a place in a connection's ring was broadcast (by the tape's reading of the stream's clock, else by its arrival). */
+  timeOf(src, n, off = 0) {
+    const e = src.ring && (src.ring.find((x) => x.n >= n) || src.ring[src.ring.length - 1]); if (!e) return null;
+    const pos = e.end - e.buf.length + off, run = this.tape && this.tape.runOf(src, e.epoch, pos), t = run ? run.timeAt(pos) : null;
+    return t != null ? t : e.mt;
+  }
   /** Where to start: the channel asked for, unless a recording holds its provider's connections, or it couldn't be had a moment ago,
    *  and another copy is free. */
   async pickStart() {
@@ -687,7 +760,7 @@ class Session {
     const id = await this.pickStandby();
     if (id == null || this.closed || this.standby) return;
     this.differs.delete(id);
-    const s = this.standby = new Source(this.cfg, id, { backlog: this.opts.backlog, extra: this.extra, role: 'standby' });
+    const s = this.standby = this.source(id, 'standby');
     const t0 = Date.now();
     const ok = await s.open();
     if (this.closed) { s.close(); return; }
@@ -699,11 +772,20 @@ class Session {
   async tick() {
     if (this.closed) return;
     const now = Date.now();
-    if (this.detachedAt && now - this.detachedAt > 10000) { diag.log('live.session.end', { key: `live:${this.primary}`, why: 'player gone' }); return this.close(); }
+    if (this.detachedAt && now - this.detachedAt > 10000 && now > (this.keepUntil || 0)) { diag.log('live.session.end', { key: `live:${this.primary}`, why: 'player gone' }); return this.close(); }
     const a = this.active;
-    if (!a || !this.pipe || this.busy) return;
+    if (!a || !(this.pipe || this.past || now < (this.keepUntil || 0)) || this.busy) return;
     this.busy = true;
     try {
+      // the viewer is in the past (or paused), so nobody asks for the channel when its connection ends: it's opened again here, for the tape
+      const alone = this.past || (now < (this.keepUntil || 0) && (!this.pipe || this.pipe.finishing));
+      if (alone && ['ended', 'failed'].includes(a.state) && !(this.standby && this.standby.fresh() && this.canTake(this.standby.id))) {
+        if (now < (this.reopenAt || 0)) return;
+        this.reopens = now - (this.reopenAt || 0) < 60000 ? (this.reopens || 0) + 1 : 0; this.reopenAt = now + Math.min(30000, 3000 * 2 ** this.reopens);
+        diag.log('live.reopen', { key: a.key, was: a.state, tape: true });
+        await this.connect(); this.switchNote = null;
+        return;
+      }
       // the active source stopped sending, or ended: move to the standby if it's ready; else end the response, and the player's
       // next request reconnects this one (and joins on where it left off)
       if (a.state === 'live') livehistory.watched(a.p, 1000);
@@ -714,13 +796,13 @@ class Session {
         diag.log('live.source.silent', { key: a.key, secs: Math.round((now - a.lastData) / 1000), via: a.via, standby: sb ? (fresh ? 'receiving' : sb.healthy() ? 'quiet too' : sb.state) : null });
         livehistory.incident(a.p, 'silent');
         if (fresh && this.canTake(sb.id)) this.switchTo('silent');
-        else if (!(await this.rescue(a))) { if (fresh) this.hold(a, 'standby not known to carry this broadcast'); a.drop(); this.pipe.finish(); }
+        else if (!(await this.rescue(a))) { if (fresh) this.hold(a, 'standby not known to carry this broadcast'); a.drop(); this.endPipe(); }
       } else if (a.state === 'live' && this.earlySwitch(a, now)) {
         // switched before the player's cushion ran low (earlySwitch)
-      } else if ((a.state === 'ended' || a.state === 'failed') && this.pipe && !this.pipe.finishing) {
+      } else if ((a.state === 'ended' || a.state === 'failed') && (this.past || (this.pipe && !this.pipe.finishing))) {
         if (a.state === 'ended') livehistory.incident(a.p, 'silent');
         const sb = this.standby;
-        if (!(sb && this.canTake(sb.id) && this.switchTo(a.state))) { if (sb) this.hold(a, 'standby not known to carry this broadcast'); this.pipe.finish(); }
+        if (!(sb && this.canTake(sb.id) && this.switchTo(a.state))) { if (sb) this.hold(a, 'standby not known to carry this broadcast'); this.endPipe(); }
       } else if (a.slow() && (now - this.slowAt > 90000 || (this.slowSoon && now - this.slowLook > 5000))) {
         // still sending, but slower than the broadcast plays: move to a standby that keeps up (the slow one stays as the standby).
         // A standby known to carry a different broadcast only once it's getting serious (the jump in the game is worth it then).
@@ -758,7 +840,7 @@ class Session {
       // A minute apart at most, four times a tune.
       const sb = this.standby, left = this.leftFor.get(sb ? sb.id : -1) || 0;
       const steady = sb && sb.goodSince ? now - sb.goodSince : 0;
-      if (sb && (this.upgrades || 0) < 4 && now - (this.upgradeTried || 0) > 60000 && now - this.switchedAt > 60000 && sb.healthy()
+      if (sb && this.pipe && !this.past && (this.upgrades || 0) < 4 && now - (this.upgradeTried || 0) > 60000 && now - this.switchedAt > 60000 && sb.healthy()
         && (left ? now - left > 3 * 60000 && steady > 120000 : steady > 20000)) {
         const qa = chanquality.get(a.id), qs = chanquality.get(sb.id);
         if (qa && qs && chanquality.points(qs) - chanquality.points(qa) >= 15 && this.sameAsActive(sb.id) !== false) {
@@ -796,14 +878,14 @@ class Session {
     this.rescuedAt = Date.now();
     diag.log('live.rescue', { from: a.key, to: String(id), standby: this.standby ? this.standby.key : null, same: this.sameAs(id, a.id), name: providers.nameOf(id).slice(0, 80) });
         a.close(); this.shun(a.id, 'silent'); this.leftFor.set(a.id, Date.now());
-    const next = this.active = new Source(this.cfg, id, { backlog: this.opts.backlog, extra: this.extra });
+    const next = this.active = this.source(id);
     this.switchedAt = Date.now();
     this.switchNote = { reason: 'rescue', from: a.label, to: next.label };
     diag.log('live.switch', { reason: 'rescue', from: `live:${a.id}`, to: `live:${id}`, fromProvider: a.p + 1, toProvider: next.p + 1, oldWas: 'closed' });
     // opened at once, before anything can wait: the player's reconnect found it not yet opened and opened it too. (A provider still
     // counting the just-closed connection is ridden out by the connect's own retries.)
     next.open().catch(() => {});      // the player's next request waits for it to connect (serve)
-    if (this.pipe) this.pipe.finish();
+    this.endPipe();
     return true;
   }
 
@@ -832,7 +914,7 @@ class Session {
    *  standby found twice in a row to carry a different one is swapped for another copy (one not known to differ), if there is one. */
   async checkLineup() {
     const a = this.active, s = this.standby, pipe = this.pipe, now = Date.now();
-    if (!a || !s || !pipe || !s.healthy() || now - s.firstData < 15000 || pipe.src !== a) return;
+    if (!a || !s || !pipe || this.past || !s.healthy() || now - s.firstData < 15000 || pipe.src !== a) return;
     const ln = this.lines.get(s.id);
     if (ln && ln.vs === a.id && now - ln.at < (ln.same === null ? 20000 : 60000)) return;
     const tail = pipe.tailBytes();
@@ -882,6 +964,10 @@ class Pipe {
     this.session = session; this.res = res; this.src = src; this.epoch = src.epoch;
     this.cursor = { n: at.n, off: at.off }; this.tail = []; this.tailSize = 0; this.lastSentAt = 0; this.how = at.how || 'start';
     this.stopped = false; this.finishing = false; this.sentTo = null;   // bytes of the connection handed to the converter so far
+    // from the tape: src is one of its runs then, read from `sentTo` on. A pipe that started live goes over to it when the player stops
+    // reading for longer than the ring lasts (paused)
+    this.run = at.run || null; if (this.run) this.sentTo = at.pos;
+    this.at = at.run ? at.run.timeAt(at.pos) : session.timeOf(src, at.n, at.off);   // when what it starts with was broadcast
     res.once('close', () => { session.pipeEnded(this); this.kill(); });
     this.start(at, note).catch(() => {
       this.kill();
@@ -907,6 +993,7 @@ class Pipe {
     const copy = !up && live.copiesVideo(info, maxFps);
     const encoder = up || (!copy && gpuenc.useGpu()) ? 'nvenc' : 'cpu';
     const entry = this.entry = health.track(`live:${src.id}`, { kind: 'live', mode: up ? 'vsr' : copy ? 'copy' : encoder === 'nvenc' ? 'gpu' : 'transcode' });
+    if (this.run) entry.past = true;
     if (up) diag.log('vsr.start', { key: src.key, from: `${info.width}x${info.height}`, to: `${up.outW}x${up.outH}`, rate: up.rate, mode: up.mode, video: info.video, interlaced: info.interlaced });
     const ff = this.ff = up
       ? vsr.chain((io) => live.vsrArgs('pipe:0', info, delayMs, up, io), up, (ev) => {
@@ -942,6 +1029,7 @@ class Pipe {
       if (this.stopped || res.destroyed) return;
       const st = session.status();
       res.writeHead(200, { 'content-type': 'video/mp4', 'cache-control': 'no-store',
+        'x-at': this.at != null ? String(Math.round(this.at)) : '', 'x-tape': session.tape ? (this.run ? 'past' : '1') : '',
         'x-segment-seconds': src.via === 'hls' && src.target ? String(src.target) : '',
         'x-source-fps': String(info.fps || ''), 'x-fps-capped': maxFps && !copy && info.fps > maxFps + 1 ? '1' : '',
         'x-join-overlap': at.overlap ? String(at.overlap) : '', 'x-join': at.how || '',
@@ -976,8 +1064,24 @@ class Pipe {
       health.blocked(entry, Date.now() - tw);
     };
     try {
+      if (this.run) { const t = this.run.tables(at.pos); if (t) await write(t); }
       while (!this.stopped) {
-        if (this.cursor.n < src.base) this.cursor = { n: src.base, off: 0 };   // fell more than the ring behind: skip ahead
+        if (this.run) {
+          const run = this.run;
+          if (this.sentTo < run.start) this.sentTo = run.start;   // (paused for longer than the tape is)
+          const buf = await run.read(this.sentTo, 512 * 1024);
+          if (this.stopped) break;
+          if (!buf) { if (run.over) break; await run.wait(1000); continue; }
+          this.sentTo += buf.length; this.lastMt = run.timeAt(this.sentTo);
+          health.countIn(entry, buf.length); this.remember(buf);
+          await write(buf);
+          continue;
+        }
+        if (this.cursor.n < src.base) {   // fell more than the ring behind: on from the tape, else skip ahead
+          this.run = session.tape && this.sentTo != null ? session.tape.runOf(src, this.epoch, this.sentTo) : null;
+          if (this.run) { entry.past = true; if (session.pipe === this) session.past = true; diag.log('live.tape', { key: src.key, behindS: Math.round((Date.now() - this.lastMt) / 1000) }); continue; }
+          this.cursor = { n: src.base, off: 0 };
+        }
         const i = this.cursor.n - src.base;
         if (i < src.ring.length) {
           const e = src.ring[i];
@@ -1006,7 +1110,7 @@ class Pipe {
     this.replaced = true;
     this.kill();
     if (session.closed || this.res.destroyed) return;
-    session.startPipe(this.res, this.src, at, note);
+    session.startPipe(this.res, this.src, at, note);   // (`at` says whether it's on the tape)
   }
   /** End cleanly: ffmpeg gets the end of its input, sends what it has, and the response ends. */
   finish() { this.finishing = true; this.stopped = true; this.src.wake(); }

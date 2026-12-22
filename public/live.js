@@ -535,11 +535,13 @@ const Live = (() => {
     const el = $('#lpSrc'), p = provLabel(playingFrom()) || 'Your provider';
     const h0 = video.videoHeight, fps = conv && conv.fps ? Math.round(conv.capped ? 30 : conv.fps) : 0;
     const pic = h0 ? `${h0}p${fps ? ` at ${fps}` : ''}` : '';
+    const late = feed && feed.behind ? Math.max(0, edge() - feed.at) : 0;
     let kind = 'good', head, sub = pic ? `${p}, ${pic}` : p;
     if (phase === 'err') { kind = 'bad'; head = 'No picture'; sub = `${p}, not playing`; }
     else if (phase === 'out') { kind = 'bad'; head = 'No picture'; sub = `${p}, not answering`; }
     else if (phase === 'wait') { kind = 'warn'; head = 'Buffering'; }
     else if (phase === 'spin') { kind = 'warn'; head = 'Starting'; sub = p; }
+    else if (late) { kind = 'past'; head = feed.paused ? 'Paused' : 'Behind live'; sub = `by ${span(late)}`; }
     else {
       head = vsrActive() ? 'AI upscaling' : 'Playing';
       const st = conv && (conv.standby || (sess && sess.standby && sess.standby.state === 'ready' ? sess.standby.label : ''));
@@ -584,7 +586,7 @@ const Live = (() => {
     if (!sid || !isOn()) return;
     const mine = sid;
     const v = $('#liveVideo'), ahead = v && v.buffered.length ? Math.max(0, v.buffered.end(v.buffered.length - 1) - v.currentTime) : 0;
-    try { const st = await api(`/live/session?sid=${mine}&ahead=${ahead.toFixed(1)}`); if (mine === sid) { sess = st; showSource({ provider: st.provider, providerIdx: st.providerIdx }); } } catch { /* next time */ }
+    try { const st = await api(`/live/session?sid=${mine}&ahead=${ahead.toFixed(1)}${feed && (feed.behind || feed.paused) ? '&behind=1' : ''}`); if (mine === sid) { sess = st; if (st.tape) kept = { ...st.tape, seen: Date.now() }; paintTime(); showSource({ provider: st.provider, providerIdx: st.providerIdx }); } } catch { /* next time */ }
   }
   setInterval(pollSession, 8000);
   // Audio delay for the channel playing ([ earlier, ] later, \ back to 0): remembered per channel (copies of a channel carry the
@@ -615,7 +617,7 @@ const Live = (() => {
     generation++;
     clearTimeout(retryTimer); clearTimeout(delayTimer); clearTimeout(waitTimer);
     delayNow = 0;
-    sid = null; sess = null; conv = null;
+    sid = null; sess = null; conv = null; kept = null; pausedAt = 0;
     if (feed) { feed.stop(); feed = null; }
   }
   /** A channel is on: in the player, or in picture in picture (the player is hidden then, and everything that keeps a channel going
@@ -703,11 +705,15 @@ const Live = (() => {
     sid = Math.random().toString(36).slice(2, 12) + Date.now().toString(36); sess = null;
     health();
     feed = LiveFeed(video, {
-      cushion: cushion(),
-      url: (x = {}) => streamUrl() + `&sid=${sid}` + (alts.length ? `&alts=${alts.join(',')}` : '') + (x.ahead ? `&ahead=${x.ahead.toFixed(1)}` : ''),
+      cushion: cushion(), from: resumeAt,
+      url: (x = {}) => streamUrl() + `&sid=${sid}` + (alts.length ? `&alts=${alts.join(',')}` : '') + (x.ahead ? `&ahead=${x.ahead.toFixed(1)}` : '') + (x.from ? `&from=${x.from}` : x.live ? '&live=1' : x.carry ? '&carry=1' : ''),
+      // going somewhere that isn't loaded: the last picture stays, with a word if it takes a moment
+      onSeek: () => { clearTimeout(seekTimer); seekTimer = setTimeout(() => { if (current === mine && !phase) status('wait', 'One moment…'); }, 900); paintTime(); },
+      onReady: () => { if (current === mine) playingAgain(); },   // (there, and paused: nothing will start by itself)
       onReconnect: (n) => { watch.reset(false); Diag.log('live.reconnected', { key: `live:${mine.id}`, attempt: n }); },
       onInfo: (i) => {
         if (current !== mine) return;
+        resumeAt = 0; if (!kept) setTimeout(pollSession, 1500);
         if (i.switched || i.channel !== (sess && sess.channel)) { sess = null; setTimeout(pollSession, 1500); }   // what stood by has changed
         const was = conv && conv.provider;
         srcInfo = i; showSource(i);
@@ -831,6 +837,7 @@ const Live = (() => {
     else if (!ch && gameList && !gameList.some((c) => c.id === (next && next.id))) gameList = null;   // stepped to another channel
     if (!keep) { liveMaxH = 1080; reencode = false; localStrikes = 0; waits = { n: 0 }; }
     if (!keep && !ch) outage = null;   // (another channel picked)
+    resumeAt = keep && feed && feed.behind ? feed.at : 0;   // (started again by itself while the viewer is in the past: back to where they were)
     if (!retryFor || !next || retryFor !== next.id) { autoRetries = 0; retryFor = next && next.id; }
     current = next;
     if (!current) return;
@@ -874,10 +881,78 @@ const Live = (() => {
     }).catch(() => {});
   }
   function info() {
-    const list = (epg.get(station.id) || {}).list, now = nowOf(list), next = nextOf(list), name = disp(station), game = gameList && !rowOf(station);   // (a game's own feed: its slot number says nothing)
+    const list = (epg.get(station.id) || {}).list, at = whenShown(), now = nowOf(list, at), next = now ? (list || []).find((p) => p.start >= now.end - 60000) : nextOf(list), name = disp(station), game = gameList && !rowOf(station);   // (a game's own feed: its slot number says nothing)
     $('#lpName').replaceChildren(...[!game && h('b', { class: String(station.num).length > 3 ? 'long' : '' }, String(station.num)), h('span', {}, name)].filter(Boolean));
-    $('#lpInfo').replaceChildren(h('span', { class: 'lp-what' }, h('b', {}, now ? now.title : game ? 'Live' : 'No programme details'), next && h('span', {}, `then ${next.title} at ${clock(next.start)}`)),
-      now ? h('span', { class: 'lp-when' }, h('span', {}, clock(now.start)), h('i', { class: 'bar' }, h('u', { style: `width:${Math.min(100, ((Date.now() - now.start) / (now.end - now.start)) * 100)}%` })), h('span', {}, clock(now.end))) : h('span', { class: 'lp-when none' }, 'Open the guide'));
+    $('#lpInfo').replaceChildren(h('b', {}, now ? now.title : game ? 'Live' : 'No programme details'), next ? h('span', {}, `then ${next.title} at ${clock(next.start)}`) : '');
+    shown = now || null; paintTime();
+  }
+  // ---- where in the programme, and going back in it (the server keeps the last hours on disk: lib/livetape.js) ----
+  let shown = null;                // the programme on screen
+  let kept = null;                 // what of the channel is on disk: { start, end } (ms), as the server said at `seen`
+  let resumeAt = 0;                // the moment a restarted stream goes back to
+  let dragging = null, seekTimer = null, pausedAt = 0;
+  const canRewind = () => !!(feed && feed.tape);
+  /** The newest there is of the channel (ms). */
+  const edge = () => Math.max((feed && feed.newest) || 0, kept ? kept.end + Date.now() - kept.seen : 0) || Date.now();
+  const whenShown = () => (feed && feed.behind && feed.at > 1e12 ? feed.at : Date.now());
+  const span = (ms) => { const m = Math.floor(ms / 60000); return m >= 60 ? `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}` : mmss(ms); };
+  /** What the line stands for: the programme on screen; without listings, what's on disk. */
+  function line() {
+    const end = edge(), from = kept ? kept.start : end;
+    return shown && shown.end > shown.start ? { a: shown.start, b: shown.end } : { a: Math.min(from, end - 60000), b: end };
+  }
+  function paintTime() {
+    const root = $('#livePlayer'), past = !!(feed && feed.behind);
+    root.classList.toggle('notape', !canRewind()); root.classList.toggle('behind', past);
+    const halted = feed ? feed.paused : false, btn = $('#lpPlay');
+    if (btn.dataset.is !== String(halted)) { btn.dataset.is = String(halted); setIcon(btn.firstElementChild, halted ? 'play' : 'pause'); btn.title = `${halted ? 'Play' : 'Pause'} (Space)`; btn.setAttribute('aria-label', halted ? 'Play' : 'Pause'); }
+    if (root.hidden || !current) return;
+    const { a, b } = line(), pc = (t) => Math.max(0, Math.min(100, ((t - a) / (b - a)) * 100)), at = dragging != null ? dragging : past ? feed.at : Date.now(), bar = $('#lpSeek');
+    const from = kept ? pc(kept.start) : 100, to = pc(edge());
+    bar.querySelector('.has').style.cssText = canRewind() && kept ? `left:${from}%;width:${Math.max(0, to - from)}%` : 'width:0';
+    bar.querySelector('.fill').style.width = `${pc(at)}%`; bar.querySelector('.thumb').style.left = `${pc(at)}%`;
+    bar.setAttribute('aria-valuetext', past ? `${span(edge() - at)} behind live` : 'Live');
+    $('#lpFrom').textContent = shown || canRewind() ? clock(a) : ''; $('#lpTo').textContent = shown ? clock(b) : '';
+    if (past || $('#lpSrc').classList.contains('past')) health();
+  }
+  setInterval(() => { if (isOn()) { if (feed && feed.behind && shown && (feed.at >= shown.end || feed.at < shown.start - 1000)) info(); else paintTime(); } }, 500);
+  /** Go to a moment (ms), or to live (null). Near live is live; before the oldest there is, is the oldest there is. */
+  function goTo(t) {
+    if (!canRewind()) return;
+    wake();
+    if (t == null || t > edge() - (feed.cushion + 4) * 1000) { if (feed.behind || t == null) feed.go(null); }
+    else feed.go(Math.max(t, kept ? kept.start + 500 : 0));
+    pausedAt = feed.paused ? pausedAt || Date.now() : 0;
+    info(); setTimeout(pollSession, 300);
+  }
+  const skip = (secs) => { if (canRewind() && !(secs > 0 && !feed.behind)) goTo((feed.at || Date.now()) + secs * 1000); };
+  /** The start of the programme on screen, or as far back as there is. */
+  function startOver() {
+    if (!canRewind() || !kept) return;
+    const from = shown ? shown.start : 0;
+    if (kept.start > from + 60000) toast(`From ${clock(kept.start)}: that’s as far back as StreamSnap has this channel.`);
+    goTo(Math.max(from, kept.start + 500));
+  }
+  function togglePlay() {
+    if (!feed) return;
+    if (feed.paused) feed.play(); else feed.pause();
+    pausedAt = feed.paused ? Date.now() : 0;
+    wake(); paintTime(); setTimeout(pollSession, 200);
+  }
+  // (paused some other way: a media key, the small window)
+  for (const ev of ['pause', 'play']) video.addEventListener(ev, () => { pausedAt = feed && feed.paused ? pausedAt || Date.now() : 0; paintTime(); if (pausedAt) { wake(); pollSession(); } });
+  $('#lpPlay').onclick = togglePlay;
+  $('#lpBack15').onclick = () => skip(-15); $('#lpFwd15').onclick = () => skip(15);
+  $('#lpOver').onclick = startOver; $('#lpLive').onclick = () => { if (feed && feed.behind) goTo(null); };
+  {
+    const bar = $('#lpSeek'), tip = bar.querySelector('.tip');
+    const under = (e) => { const r = bar.getBoundingClientRect(), { a, b } = line(), t = a + Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * (b - a); return Math.max(kept ? kept.start : a, Math.min(edge(), t)); };
+    const tell = (t) => { const { a, b } = line(); tip.hidden = !canRewind(); tip.textContent = t > edge() - (feed ? feed.cushion + 4 : 10) * 1000 ? 'Live' : new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' }); tip.style.left = `${((t - a) / (b - a)) * 100}%`; };
+    bar.addEventListener('pointermove', (e) => { const t = under(e); tell(t); if (dragging != null) { dragging = t; paintTime(); } });
+    bar.addEventListener('pointerleave', () => { if (dragging == null) tip.hidden = true; });
+    bar.addEventListener('pointerdown', (e) => { if (!canRewind() || e.button) return; bar.setPointerCapture(e.pointerId); dragging = under(e); bar.classList.add('drag'); tell(dragging); paintTime(); });
+    bar.addEventListener('pointerup', () => { if (dragging == null) return; const t = dragging; dragging = null; bar.classList.remove('drag'); tip.hidden = true; goTo(t); });
+    bar.addEventListener('pointercancel', () => { dragging = null; bar.classList.remove('drag'); tip.hidden = true; });
   }
   const nowTitle = () => (nowOf((epg.get(station && station.id) || {}).list || []) || {}).title || '';
 
@@ -1056,8 +1131,8 @@ const Live = (() => {
   // playback health: restart the channel once on its own, then explain and offer the options
   const warn = $('#lpWarn');
   // (minStallMs: only stalls of 1.5 s or more count towards "keeps stalling"; the feed steps over shorter hitches itself, msefeed.js)
-  const watch = PlaybackWatch(video, { minStallMs: 1500, diag: () => ({ key: current ? `live:${current.id}` : '', kind: 'live' }), onBehind: (reason, n) => {
-    if (!isOn()) return;
+  const watch = PlaybackWatch(video, { minStallMs: 1500, diag: () => ({ key: current ? `live:${current.id}` : '', kind: feed && feed.behind ? 'rewind' : 'live' }), onBehind: (reason, n) => {
+    if (!isOn() || (feed && feed.behind && reason !== 'dropped')) return;   // (in the past: nothing the provider could do about it)
     if (reason === 'dropped') {
       // Restarting never helped here: the same channel dropped as many frames after every restart, and each one cost a few seconds
       // of black. What does help is fewer frames: a 60 fps channel converted to an even 30 plays smoothly on a computer that can't.
@@ -1107,7 +1182,15 @@ const Live = (() => {
   let beat = Date.now();
   setInterval(() => {
     const gap = Date.now() - beat; beat = Date.now();
-    if (gap < 100000 || !isOn() || video.paused) return;
+    if (gap < 100000 || !isOn() || video.paused) {
+      // paused for longer than what's kept: the picture it stopped at is gone from the disk, and the channel needn't be received for nobody
+      const most = { '30m': 0.5, '1h': 1, '2h': 2, '4h': 4 }[cfg && cfg.liveRewind];
+      if (most && pausedAt && isOn() && !phase && Date.now() - pausedAt > most * 3600000 + 60000) {
+        Diag.log('live.paused.long', { key: `live:${current.id}`, hours: most }); const since = pausedAt; halt();
+        status('card', `StreamSnap keeps ${most === 0.5 ? '30 minutes' : most === 1 ? 'an hour' : `${most} hours`} of a channel, so it stopped receiving ${disp(station)}.`, { id: 'long', title: 'Paused for a long time', since, go: ['Go live', again] });
+      }
+      return;
+    }
     Diag.log('live.woke', { key: `live:${current.id}`, asleepS: Math.round(gap / 1000) });
     status('spin', 'Reconnecting…'); setTimeout(() => { if (isOn()) tune(true, current); }, 1500);
   }, 5000);
@@ -1128,7 +1211,7 @@ const Live = (() => {
       tune(true, current);
     } else if (r.verdict === 'local') bufferNote(r.text);
   });
-  const playingAgain = () => { waits = { n: 0 }; if (outage) { Diag.log('live.outage.end', { secs: Math.round((Date.now() - outage.since) / 1000), back: true }); outage = null; } autoRetries = 0; clearTimeout(startTimer); BufferInfo.stop(); localStrikes = 0; resume.stop(); stillOf = null; shownOf = station; status(null); };
+  const playingAgain = () => { clearTimeout(seekTimer); waits = { n: 0 }; if (outage) { Diag.log('live.outage.end', { secs: Math.round((Date.now() - outage.since) / 1000), back: true }); outage = null; } autoRetries = 0; clearTimeout(startTimer); BufferInfo.stop(); localStrikes = 0; resume.stop(); stillOf = null; shownOf = station; status(null); };
   const resume = ResumeWatch(video, playingAgain);   // (when 'playing' never comes: watch.js)
   video.addEventListener('playing', playingAgain);
   // (a channel still starting keeps its card: it hasn't stopped, it hasn't begun)
@@ -1139,7 +1222,7 @@ const Live = (() => {
   function wake() {
     const root = $('#livePlayer');
     root.classList.remove('idle');
-    clearTimeout(idle); idle = setTimeout(() => { if ($('#lpStatus').hidden && guideEl.hidden && menus.every((m) => $(m).hidden)) root.classList.add('idle'); }, 4000);
+    clearTimeout(idle); idle = setTimeout(() => { if ($('#lpStatus').hidden && guideEl.hidden && !(feed && feed.paused) && !dragging && menus.every((m) => $(m).hidden)) root.classList.add('idle'); }, 4000);
   }
   const fullscreen = () => (document.fullscreenElement ? document.exitFullscreen() : $('#livePlayer').requestFullscreen().catch(() => {}));
 
@@ -1206,7 +1289,13 @@ const Live = (() => {
     }
     if (e.key === 'Escape' && menus.some((x) => !$(x).hidden)) { e.preventDefault(); menus.forEach((x) => { $(x).hidden = true; }); return; }   // (an open menu closes first, not the channel)
     wake();
+    if (e.target === $('#lpSeek') && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); return skip(e.key === 'ArrowLeft' ? -15 : 15); }
     if (e.key.toLowerCase() === 'g') openGuide();
+    else if (e.key === ' ' || e.key.toLowerCase() === 'k') { e.preventDefault(); togglePlay(); }
+    else if (e.key.toLowerCase() === 'j') skip(-15);
+    else if (e.key.toLowerCase() === 'l') skip(15);
+    else if (e.key === 'Home') { e.preventDefault(); startOver(); }
+    else if (e.key === 'End') { e.preventDefault(); goTo(null); }
     else if (e.key === 'ArrowUp' || e.key === 'PageUp') { e.preventDefault(); zap(-1); }
     else if (e.key === 'ArrowDown' || e.key === 'PageDown') { e.preventDefault(); zap(1); }
     else if (e.key.toLowerCase() === 'f') fullscreen();
@@ -1262,10 +1351,12 @@ const Live = (() => {
   // what the phone remote (remotectl.js) sees and can do while a channel plays
   const remote = {
     active: isOn,
-    status: () => ({ kind: 'live', title: station ? disp(station) : '', sub: nowTitle(), poster: (current && current.logo) || '',
-      paused: video.paused, volume: Math.round(video.volume * 100) / 100, muted: video.muted, fullscreen: !!document.fullscreenElement }),
+    status: () => ({ kind: 'live', behind: feed && feed.behind ? Math.max(1, Math.round((edge() - feed.at) / 1000)) : 0, rewind: !!(feed && feed.tape), title: station ? disp(station) : '', sub: nowTitle(), poster: (current && current.logo) || '',
+      paused: feed ? feed.paused : video.paused, volume: Math.round(video.volume * 100) / 100, muted: video.muted, fullscreen: !!document.fullscreenElement }),
     ctl(action, v) {
-      if (action === 'toggle') video.paused ? video.play().catch(() => {}) : video.pause();
+      if (action === 'toggle') togglePlay();
+      else if (action === 'skip') skip(v);
+      else if (action === 'live') goTo(null);
       else if (action === 'channel') zap(v > 0 ? 1 : -1, 'remote');
       else if (action === 'volume') setVol(v);
       else if (action === 'mute') $('#lpMute').click();
