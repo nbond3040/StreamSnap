@@ -1,6 +1,6 @@
 'use strict';
-/* What plays when a live channel is picked, and what happens when it stops. The same rules as the desktop app's simple mode
-   (public/live.js, src/lib/livedirect.js), without a screen: LivePlayer.js draws what this says, and test/mobile-live.test.js runs it.
+/* What plays when a live channel is picked, and what happens when it stops. The desktop app's rules (src/lib/livesession.js) for a player
+   with no backup running behind it, without a screen: LivePlayer.js draws what this says, and test/mobile-live.test.js runs it.
 
    A channel is a list of copies: a network's copies in the Lineup, or a game's feeds, from both providers. The best one plays, by
    what each was seen to send and how its provider has been doing; neither provider is "the main one". When it dies:

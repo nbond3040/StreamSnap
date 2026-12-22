@@ -37,10 +37,10 @@ async function settings(sectionId, focusId) {
     draw();
     return el;
   };
-  const toggle = (key, label, { on = (v) => v === true, to = (b) => b } = {}) => {
+  const toggle = (key, label, { on = (v) => v === true, to = (b) => b, onSet } = {}) => {
     const b = h('button', { type: 'button', class: 'switch', 'aria-label': label });
     const draw = () => b.setAttribute('aria-pressed', String(on(cfg[key])));
-    b.onclick = async () => { await save({ [key]: to(!on(cfg[key])) }); draw(); };
+    b.onclick = async () => { await save({ [key]: to(!on(cfg[key])) }); draw(); if (onSet) onSet(); };
     draw();
     return b;
   };
@@ -187,12 +187,12 @@ async function settings(sectionId, focusId) {
     connTimer = setInterval(() => { if (!box.isConnected) return clearInterval(connTimer); if (!document.hidden && !document.body.classList.contains('playing')) paint(); }, 20000);
     return box;
   }
-  /** What the choices below come to: do channels play as they're sent, or does this computer convert them first? */
+  /** What the choices below come to: do channels play as they're sent, or does this computer convert some first? */
   function playSummary() {
-    const why = cfg.livePlayback === 'full' ? 'Because Playback is set to Full.' : cfg.liveFps === '30' ? 'Because Frame rate is set to 30.' : cfg.liveFormat === 'ts' ? 'Because Stream format is set to continuous.' : '';
-    const ai = cfg.liveVsr && !!(vsr && vsr.available);
-    return h('div', { class: 'set-sum' + (why ? ' conv' : ''), role: 'status' }, h('strong', {}, why ? 'Every channel is converted first' : 'Channels play directly'),
-      h('span', {}, why || (ai ? 'Only channels under 1080p go through the AI.' : 'Straight from the provider, nothing in between.')));
+    const why = cfg.liveFps === '30' ? 'Because Frame rate is set to 30.' : cfg.liveFps === 'auto' && cfg.liveFpsCut ? 'This computer was dropping frames at 60.' : '';
+    const ai = cfg.liveVsr && !!(vsr && vsr.available), two = nProv() > 1;
+    return h('div', { class: 'set-sum' + (why ? ' conv' : ''), role: 'status' }, h('strong', {}, why ? '60 fps channels are converted to 30' : 'The picture plays exactly as it’s sent'),
+      h('span', {}, why || (ai ? 'Only channels under 1080p go through the AI.' : two && cfg.liveBackup !== 'off' ? 'The better provider plays, with the other one ready behind it.' : two ? 'The better provider plays, and the other one takes over if it fails.' : 'Only a format this window can’t show is converted.')));
   }
 
   // ---- Help & diagnostics: what the log says about the last day, and the report to send ----
@@ -320,9 +320,6 @@ async function settings(sectionId, focusId) {
       render: () => seg('hdrPolicy', [['allow', 'Allow'], ['avoid', 'Avoid'], ['only', 'HDR only']]) },
     // Live TV
     { id: 'providers', sec: 'live', group: 'Providers', label: 'Providers', bare: true, loose: true, keys: 'xtream iptv provider server url username password login second backup connection test', render: connections },
-    { id: 'livePlayback', sec: 'live', group: 'Watching', label: 'Playback', keys: 'simple full mode direct backup conversion stutter smooth stalls buffering hls',
-      hint: 'Simple plays one stream and moves to another copy only if it dies. Full keeps a second copy running all the time and converts every channel.',
-      render: () => seg('livePlayback', [['simple', 'Simple'], ['full', 'Full']], { onSet: async (v) => { await save({ livePlayback: v }); render(); } }) },
     { id: 'liveFps', sec: 'live', group: 'Watching', label: 'Frame rate', hint: fpsNote, keys: 'fps 60fps 30fps frames smooth stutter dropped frame rate picture quality original automatic',
       render: () => seg('liveFps', [['auto', 'Automatic'], ['original', 'As sent'], ['30', '30']], { onSet: async (v) => { await save({ liveFps: v, liveFpsCut: false }); render(); } }) },
     { id: 'liveDelay', sec: 'live', group: 'Watching', label: 'Distance from live', hint: 'Further back rides out longer hiccups at the provider: 4, 8 or 20 seconds.', keys: 'delay buffer behind live latency stutter buffering',
@@ -343,8 +340,8 @@ async function settings(sectionId, focusId) {
       render: () => seg('liveTextSize', [['standard', 'Standard'], ['large', 'Large'], ['xlarge', 'Extra large']], { onSet: async (v) => { document.documentElement.dataset.livesize = v; await save({ liveTextSize: v }); } }) },
     { id: 'liveFormat', sec: 'live', adv: true, short: 'stream format', label: 'Stream format', hint: 'Segmented (HLS) streams pick up exactly where a dropped connection left off.', keys: 'hls ts format segmented continuous stream',
       render: () => seg('liveFormat', [['auto', 'Automatic (HLS)'], ['ts', 'Continuous .ts']], { onSet: async (v) => { await save({ liveFormat: v }); render(); } }) },
-    { id: 'liveBackup', sec: 'live', adv: true, short: 'backup stream', label: 'Backup stream', hint: 'With two providers: keeps the other provider’s copy ready for an instant switch at the same moment. Uses twice the data.', keys: 'backup standby failover switch second provider data',
-      when: () => nProv() > 1 && cfg.livePlayback === 'full', render: () => toggle('liveBackup', 'Backup stream', { on: (v) => v !== 'off', to: (b) => (b ? 'on' : 'off') }) },
+    { id: 'liveBackup', sec: 'live', adv: true, short: 'backup stream', label: 'Backup stream', hint: 'Keeps the other provider’s copy running behind the one you watch, for a switch you hardly see. Uses twice the data. Off, the other copy is only opened once this one fails, which takes a few seconds.', keys: 'backup standby failover switch second provider data',
+      when: () => nProv() > 1, render: () => toggle('liveBackup', 'Backup stream', { onSet: () => render(), on: (v) => v !== 'off', to: (b) => (b ? 'on' : 'off') }) },
     { id: 'providerNames', sec: 'live', adv: true, short: 'provider names', label: 'Provider names', hint: 'Shown on categories and in the player, to tell the two apart.', keys: 'name label provider rename',
       when: () => nProv() > 1, render: () => h('div', { class: 'set-inline' }, text('xtreamName', 'Provider 1 name', 'Provider 1'), text('xtream2Name', 'Provider 2 name', 'Provider 2')) },
     { id: 'liveTidyNames', sec: 'live', adv: true, short: 'tidy names', label: 'Tidy channel names', hint: 'Remove country prefixes like “US|” (the category already shows the country).', keys: 'channel names prefix tidy clean us',

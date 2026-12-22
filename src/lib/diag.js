@@ -266,7 +266,7 @@ function context(key, from, to) {
   return { busy: [...overlapping], verdict, inKbps: last ? last.inKbps : undefined, needKbps: last ? last.needKbps : undefined };
 }
 const LIVE_CAUSES = [
-  ['switch', ['live.switch', 'live.rescue']],
+  ['switch', ['live.switch', 'live.rescue', 'live.failover']],
   ['provider', ['live.source.silent', 'live.slow', 'live.source.ended', 'live.quiet.wait', 'live.silent']],
   ['reconnect', ['live.mse.reconnect', 'live.mse.retry', 'live.reopen', 'live.fresh']],
   ['join', ['live.join', 'live.short']],

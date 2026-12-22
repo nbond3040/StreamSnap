@@ -74,11 +74,9 @@ test('Live TV end to end against a mock Xtream server', { skip: !haveFfmpeg && '
   { let n = 0; for await (const c of viaHls.body) { n += c.length; if (n > 100000) break; } }
   assert.equal(require('../src/lib/live')._hlsState.worked, true, 'played over HLS');
 
-  // a channel whose HLS segments never come: that try fails, and the next one (the player retries by itself) uses the .ts stream
-  const badHls = await fetch(base + '/api/live/stream/112');
-  assert.notEqual(badHls.status, 200); await badHls.text();
+  // a channel whose HLS segments never come: the same request goes on to the .ts stream
   const viaTs = await fetch(base + '/api/live/stream/112');
-  assert.equal(viaTs.status, 200, 'the retry played, over the continuous stream');
+  assert.equal(viaTs.status, 200, 'played, over the continuous stream');
   await viaTs.body.cancel();
 
   // HLS that plays but keeps dropping out: two connections in three minutes that each lasted 5-90 s send the channel's next
@@ -100,8 +98,8 @@ test('Live TV end to end against a mock Xtream server', { skip: !haveFfmpeg && '
   const gone = await fetch(base + '/api/live/stream/116');
   assert.equal(gone.status, 502); assert.match((await gone.json()).error, /isn't available/);
   const quiet = await fetch(base + '/api/live/stream/115');         // connects but never sends data
-  assert.equal(quiet.status, 504); assert.match((await quiet.json()).error, /isn't broadcasting/);
-  assert.match((await (await fetch(base + '/api/live/why?id=115')).json()).reason, /isn't broadcasting/);
+  assert.equal(quiet.status, 504); const said = await quiet.json();
+  assert.match(said.error, /isn't broadcasting/); assert.deepEqual([said.kind, said.channel], ['off', 115]);
 
   // a provider that refuses at first (still counting an earlier connection) is tried again by itself, and the channel plays
   const t0 = Date.now();

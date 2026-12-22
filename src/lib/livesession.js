@@ -25,7 +25,10 @@
    different broadcast (the other team's feed, another commentary) is swapped for another copy that carries the same one, where
    there is one, and a switch to one known not to line up joins by the clock straight away instead of searching first.
    A copy that let the viewer down is passed over for a while, how long depending on what happened: 20 s after a moment of silence
-   (often the whole broadcast, not the copy), 3 min after a failed connection, an hour for a placeholder. */
+   (often the whole broadcast, not the copy), 3 min after a failed connection, an hour for a placeholder.
+
+   A copy that can't be had at all (refused, gone, a "coming up" card, no answer) gives way to the next one, at the start of a tune as
+   in the middle of it, each asked once (connect()): the player only hears of it when every copy has said no, and why. */
 const { spawn } = require('child_process');
 const live = require('./live');
 const hls = require('./hls');
@@ -37,6 +40,8 @@ const diag = require('./diag');
 const gpuenc = require('./gpu');
 const vsr = require('./vsr');
 const livehistory = require('./livehistory');
+const livecopies = require('./livecopies');
+const lines = require('./lines');
 const { PROVIDER_UA } = require('./xtream');
 
 // what each source keeps of what it received (the join is searched in this): 45 s, at most 150 MB. (Cut to 64 MB once while looking
@@ -72,6 +77,7 @@ class Source {
     this.epoch = 0; this.state = 'idle'; this.lastData = 0; this.firstData = 0; this.via = ''; this.target = 0;
     this.waiters = new Set(); this.ac = null; this.release = null; this.error = null; this.closed = false; this.since = Date.now();
     this.media = null; this.lag = 0; this.pushed = 0;   // pushed: bytes of this connection so far
+    this.patience = 3;   // how often a refusal is asked again (providers count a just-closed connection for a moment); 1 with other copies to go to
   }
   /** A segment of `dur` seconds arrived (HLS). Keeps `lag`: how many seconds of broadcast the provider has fallen behind the clock
    *  over the last 2 minutes (what the player's cushion has lost). Measured right after each arrival, against the best moment of
@@ -163,60 +169,78 @@ class Source {
     chanquality.cancelChecks();
     const tc = Date.now(), key = this.key;
     let resolveReady; const ready = new Promise((r) => { resolveReady = r; });
-    const fail = (code, reason, closed) => {
+    const fail = (kind, reason, status) => {
       if (this.state === 'failed' || !mine()) { resolveReady(false); return; }
-      this.state = 'failed'; this.error = { code, reason, closed };
+      this.state = 'failed'; this.error = { code: ['off', 'placeholder'].includes(kind) ? 504 : 502, reason, kind, id: this.id };
       if (!this.firstData) chanquality.failed(this.id, reason);
-      diag.log('live.fail', { key, code, reason: String(reason || '').slice(0, 160), role: this.role, provider: this.p + 1 });
-      if (this.role === 'active') { live.failures.set(this.id, { reason, at: Date.now() }); if (code !== 504 || this.firstData) livehistory.incident(this.p, 'fail'); }
+      livecopies.note(this.id, { kind, status });
+      diag.log('live.fail', { key, kind, status, reason: String(reason || '').slice(0, 160), role: this.role, provider: this.p + 1 });
+      // (no answer at all may as well be this computer's internet: the provider is only blamed once another one plays, see connect())
+      if (this.role === 'active' && kind !== 'network' && (!['off', 'placeholder'].includes(kind) || this.firstData)) livehistory.incident(this.p, 'fail');
       ac.abort(); this.dropConnection(); resolveReady(false); this.wake();
     };
+    // It answered, and then sent nothing. A playlist whose segments never come: the continuous stream next (at once, with no other
+    // copy to go to), so a problem with a provider's HLS costs a slower start, never the channel.
+    const nothing = () => {
+      if (this.via !== 'hls' || !mine()) return fail('off', live.reasonFrom(''));
+      live.hlsState.bad.set(key, Date.now()); diag.log('hls.fellback', { key, reason: 'no segments' });
+      if (this.patience < 3) return fail('off', live.reasonFrom(''));
+      resolveReady(this.open());
+    };
     (async () => {
-      let reader = null, silent = false;
+      let reader = null, silent = false, noHls = false;
       const hlsUrl = this.cfg.liveFormat === 'ts' ? '' : providers.liveUrl(this.cfg, this.id, 'm3u8');
       if (hlsUrl && live.hlsWorth(key)) {
-        try { reader = await hls.open(hlsUrl, { signal: ac.signal, backlog: this.backlog, extra: this.extra, key, ua: PROVIDER_UA, onSegment: (d) => { if (mine()) this.noteMedia(d); } }); this.via = 'hls'; this.target = reader.target || 0; diag.log('live.connect', { key, ms: Date.now() - tc, via: 'hls', role: this.role }); }
+        try { reader = await hls.open(hlsUrl, { signal: ac.signal, backlog: this.backlog, extra: this.extra, key, tries: this.patience, get: (u, signal) => lines.get(this.p, u, { signal }), onSegment: (d) => { if (mine()) this.noteMedia(d); } }); this.via = 'hls'; this.target = reader.target || 0; diag.log('live.connect', { key, ms: Date.now() - tc, via: 'hls', role: this.role }); if (mine()) livehistory.answered(this.p, Date.now() - tc); }
         catch (e) {
           if (!mine() || ac.signal.aborted) return resolveReady(false);
-          live.hlsState.bad.set(key, Date.now()); if (!live.hlsState.worked) live.hlsState.failedChannels++;
           diag.log('hls.unavailable', { key, status: e.status || null, error: String(e.message || e).slice(0, 100) });
+          // every connection in use, or no answer at all: the continuous stream would get the same, and it says nothing about this
+          // channel's HLS (an outage used to put every channel tried during it on the continuous stream for six hours)
+          if (livecopies.LIMIT.has(e.status)) return fail('refused', live.reasonFrom(String(e.status)), e.status);
+          if (!e.status && !e.notHls && (this.patience < 3 || !/timeout|aborted/i.test(`${e.name} ${e.message}`))) return fail('network', live.reasonFrom('fetch failed'));
+          noHls = true;
         }
       }
       // a finished playlist is a placeholder clip, not the channel (it played, ended and was reconnected every 2 s, for good)
       if (!mine()) { if (reader) reader.cancel(); return resolveReady(false); }
       // (one that had been playing isn't: the provider closed it, now and then by mistake, and is back a minute later. It was called an
       // event that hadn't started, on a news channel)
-      if (reader && reader.complete && livedLately(this.id)) { reader.cancel(); diag.log('live.closed', { key, role: this.role }); fail(502, CLOSED, true); return; }
-      if (reader && reader.complete) { reader.cancel(); this.placeholder = true; diag.log('live.placeholder', { key, role: this.role, how: 'finished playlist' }); fail(504, PLACEHOLDER); return; }
+      if (reader && reader.complete && livedLately(this.id)) { reader.cancel(); diag.log('live.closed', { key, role: this.role }); return fail('closed', CLOSED); }
+      if (reader && reader.complete) { reader.cancel(); this.placeholder = true; diag.log('live.placeholder', { key, role: this.role, how: 'finished playlist' }); return fail('placeholder', PLACEHOLDER); }
       if (!reader) {
         this.via = 'ts'; this.target = 0;
         let resp;
         for (let attempt = 0; ; attempt++) {
-          const timer = setTimeout(() => { silent = true; ac.abort(); }, live.FIRST_BYTE_MS());
+          const timer = setTimeout(() => { silent = true; ac.abort(); }, this.firstByteMs());
           try { resp = await fetch(providers.liveUrl(this.cfg, this.id), { signal: ac.signal, headers: { 'user-agent': PROVIDER_UA } }); clearTimeout(timer); diag.log('live.connect', { key, ms: Date.now() - tc, status: resp.status, attempt, via: 'ts', role: this.role }); }
-          catch (e) { clearTimeout(timer); if (!this.closed) fail(silent ? 504 : 502, silent ? live.reasonFrom('') : live.reasonFrom(String(e.cause?.code || e.message))); return; }
-          if (resp.ok || attempt >= 3 || this.closed || resp.status === 404) break;
+          catch (e) { clearTimeout(timer); if (!this.closed) fail(silent ? 'off' : 'network', live.reasonFrom(silent ? '' : 'fetch failed')); return; }
+          if (resp.ok || attempt >= this.patience || this.closed || resp.status === 404) break;
           resp.body && resp.body.cancel().catch(() => {});
           await sleep(1500 * (attempt + 1));
           if (!mine()) return resolveReady(false);
         }
-        if (!resp.ok) { fail(502, live.reasonFrom(String(resp.status))); return; }
+        if (!resp.ok) return fail(livecopies.kindOf(resp.status), live.reasonFrom(String(resp.status)), resp.status);
         reader = resp.body.getReader();
       }
       // first data within the deadline, or the channel is off air
       let got = false;
       try {
         for (;;) {
-          const r = got ? await reader.read() : await Promise.race([reader.read(), sleep(live.FIRST_BYTE_MS()).then(() => ({ timeout: true }))]);
-          if (r.timeout) { fail(504, "This channel isn't broadcasting right now. Event and pay-per-view channels only work while the event is on."); return; }
+          const r = got ? await reader.read() : await Promise.race([reader.read(), sleep(this.firstByteMs()).then(() => ({ timeout: true }))]);
+          if (r.timeout) return nothing();
           if (r.done) break;
           if (!mine()) { try { reader.cancel(); } catch { /* gone */ } return resolveReady(false); }
-          if (!got) { got = true; this.state = 'live'; resolveReady(true); }
+          if (!got) {
+            got = true; this.state = 'live'; livecopies.note(this.id, null); resolveReady(true);
+            // (the continuous stream works where the playlist didn't: remembered. A channel that is gone altogether proves nothing about HLS)
+            if (noHls) { live.hlsState.bad.set(key, Date.now()); if (!live.hlsState.worked) live.hlsState.failedChannels++; }
+          }
           this.push(Buffer.from(r.value), r.mt);
         }
       } catch { /* dropped */ }
       if (!mine()) return resolveReady(false);
-      if (!got) { fail(504, live.reasonFrom('')); return; }
+      if (!got) return nothing();
       if (this.via === 'hls') live.noteHlsEnd(key, Date.now() - tc);
       // ended within seconds of connecting, again and again: a short clip on a loop (a placeholder), not a live channel
       this.quickEnds = Date.now() - tc < 15000 ? (this.quickEnds || 0) + 1 : 0;
@@ -225,9 +249,11 @@ class Source {
       this.state = 'ended'; this.dropConnection();
       diag.log('live.source.ended', { key, role: this.role, via: this.via, secs: Math.round((Date.now() - tc) / 1000) });
       this.wake();
-    })().catch((e) => fail(502, live.reasonFrom(String(e.message || e))));
+    })().catch((e) => fail('stopped', live.reasonFrom(String(e.message || e))));
     return ready;
   }
+  /** How long the channel may stay silent before it's called off air (less with other copies waiting to be asked). */
+  firstByteMs() { return this.patience < 3 ? Math.min(7000, live.FIRST_BYTE_MS()) : live.FIRST_BYTE_MS(); }
   dropConnection() { if (this.release) { this.release(); this.release = null; } }
   /** Hang up this connection (it stopped sending); open() connects again. */
   drop() { if (this.ac) this.ac.abort(); this.dropConnection(); if (this.state !== 'failed') this.state = 'ended'; this.wake(); }
@@ -261,11 +287,11 @@ class Source {
 
 // ---------------------------------------------------------------------------------------------------------------------------
 class Session {
-  constructor(sid, cfg, id, { alts = [], backlog = 0, delayMs = 0, maxH = 1080, maxFps = 0, vsr = '', vsrSkip = [] } = {}) {
+  constructor(sid, cfg, id, { alts = [], backlog = 0, delayMs = 0, maxH = 1080, maxFps = 0, vsr = '', vsrSkip = [], reencode = false } = {}) {
     this.sid = sid; this.cfg = cfg; this.primary = Number(id); this.alts = alts.filter((x) => x !== this.primary);
     // a channel that has stalled again and again this week starts further behind live (lib/livehistory.js)
     this.extra = livehistory.cushion(this.primary);
-    this.opts = { backlog, delayMs, maxH, maxFps, vsr, vsrSkip };   // vsr: '' | 'ultra' | 'streaming' (RTX Video Super Resolution, lib/vsr.js)
+    this.opts = { backlog, delayMs, maxH, maxFps, vsr, vsrSkip, reencode };   // vsr: '' | 'ultra' | 'streaming' (RTX Video Super Resolution, lib/vsr.js)
     this.active = null; this.standby = null; this.pipe = null; this.lastPipe = null; this.switchNote = null;
     this.bad = new Map();            // channel id -> until when it's passed over here (SHUN_MS)
     // which copies carry the broadcast being watched (compared by sound while both play): channel id -> group (true: the one the
@@ -328,6 +354,8 @@ class Session {
     if (this.pipe) this.pipe.kill();
     for (const s of [this.active, this.standby]) if (s) s.close();
     sessions.delete(this.sid);
+    const busy = new Set([...sessions.values()].flatMap((x) => [x.active, x.standby]).filter(Boolean).map((x) => x.p));
+    for (const p of providers.list(this.cfg)) if (!busy.has(p.idx)) lines.letGo(p.idx);
   }
   status() {
     const a = this.active, s = this.standby;
@@ -394,11 +422,11 @@ class Session {
     if (!this.active) {
       const start = await this.pickStart();
       if (this.closed || this.response !== res) return res.destroy();
-      if (start !== this.primary) diag.log('live.avoid', { key: `live:${this.primary}`, using: `live:${start}`, why: 'recording' });
+      if (start !== this.primary) diag.log('live.avoid', { key: `live:${this.primary}`, using: `live:${start}`, why: (livecopies.failing(this.primary) || {}).kind || 'recording' });
       this.active = new Source(this.cfg, start, { backlog: this.opts.backlog, extra: this.extra });
-      const ok = await this.active.open();
+      const ok = await this.connect();
       if (this.closed) return res.destroy();
-      if (!ok) return this.refuse(res, this.active.error);
+      if (!ok) return this.refuse(res, this.error);
       return this.startPipe(res, this.active, { n: this.active.epochStart, off: 0, overlap: 0 });
     }
     // a later request: the player carrying on after a response ended (a switch, the provider dropping the connection, a hiccup)
@@ -410,10 +438,10 @@ class Session {
       // (only onto a copy known to carry this broadcast: else this one is reconnected, and the standby waits for DRY_MS)
       if (this.standby && (this.standby.fresh() || (src.placeholder && this.standby.healthy())) && (src.placeholder || this.canTake(this.standby.id))) this.promote(src.placeholder ? 'placeholder' : 'ended');
       // only a placeholder here, and nothing else ready: say so (the player moves on to the game's next feed)
-      else if (src.placeholder) { diag.log('live.placeholder.giveup', { key: src.key }); return this.refuse(res, { code: 504, reason: PLACEHOLDER }); }
       else {
         if (this.standby && this.standby.fresh()) this.hold(src, 'standby not known to carry this broadcast');
-        diag.log('live.reopen', { key: src.key, was: src.state }); if (!(await src.open())) return this.refuse(res, src.error);
+        diag.log('live.reopen', { key: src.key, was: src.state });
+        if (!(await this.connect(req.ahead))) return this.closed ? res.destroy() : this.refuse(res, this.error);
       }
       src = this.active;
     }
@@ -427,9 +455,11 @@ class Session {
     if (this.quick >= 2 && src.state === 'live') {
       diag.log('live.fresh', { key: src.key, quick: this.quick });
       this.quick = 0;
-      if (!(await src.open())) return this.refuse(res, src.error);
+      const ok = await this.connect(req.ahead);
       if (this.closed) return res.destroy();
-      return this.startPipe(res, src, { n: src.epochStart, off: 0, overlap: 0, how: 'fresh' });
+      if (!ok) return this.refuse(res, this.error);
+      if (this.active === src) return this.startPipe(res, src, { n: src.epochStart, off: 0, overlap: 0, how: 'fresh' });
+      src = this.active;   // (another copy took over: joined onto like any switch)
     }
     const at = await this.joinAt(src, req.ahead);
     if (this.closed) return res.destroy();
@@ -461,9 +491,70 @@ class Session {
     if (p.src === this.active && this.switchedAt && Date.now() - this.switchedAt < 20000 && sb && sb.id === this.leftId && sb.fresh()) this.revert = true;
   }
   refuse(res, err) {
-    const { code = 502, reason = 'Couldn’t play this channel.', closed } = err || {};
-    // retry: the player tunes again at once (e.g. without RTX Video Super Resolution after it failed to start)
-    if (!res.headersSent) { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: reason, ...(err && err.retry ? { retry: true } : {}), ...(closed ? { closed: true } : {}) })); } else res.end();
+    const { code = 502, reason = 'Couldn’t play this channel.', kind = 'stopped', id, down, retry } = err || {};
+    // kind: what the player can do about it (lib/livecopies.js); channel: the copy it's about; down: one copy on each provider that
+    // doesn't answer at all; retry: tune again at once (e.g. without RTX Video Super Resolution after it failed to start)
+    if (!res.headersSent) { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: reason, kind, ...(id ? { channel: id } : {}), ...(down && down.length ? { down } : {}), ...(retry ? { retry: true } : {}) })); } else res.end();
+  }
+
+  /**
+   * Connect what's to play. A copy that can't be had gives way to the next, each asked once, until one sends (true) or none is left
+   * (false, with this.error: the reason worth telling). When all it came to was refusals, they're asked once more: that is mostly the
+   * provider still counting the channel watched a moment ago.
+   * @param ahead  the seconds of picture the player still has. A channel the provider closed is often back within the minute: with
+   *               plenty in hand the player asks again (public/msefeed.js) rather than moving off it at once.
+   */
+  async connect(ahead = 0) {
+    const tried = new Map();   // channel id -> how it failed
+    let again = false;
+    this.error = null;
+    for (;;) {
+      const src = this.active;
+      src.patience = again || !(await this.nextCopies(src, tried)).length ? 3 : 1;
+      if (again) src.patience = 2;
+      if (await src.open()) {
+        for (const e of tried.values()) if (e.kind === 'network' && providers.providerOf(e.id) !== src.p) livehistory.incident(providers.providerOf(e.id), 'fail');
+        return true;
+      }
+      if (this.closed) return false;
+      tried.set(src.id, src.error || { kind: 'stopped', id: src.id, code: 502, reason: live.reasonFrom('') });
+      const errors = [...tried.values()], e = tried.get(src.id);
+      let next = e.kind === 'closed' && ahead > 8 ? undefined : (await this.nextCopies(src, tried))[0];
+      if (this.closed) return false;
+      if (next == null && !again && errors.length > 1 && errors.every((x) => x.kind === 'refused')) { again = true; tried.clear(); next = errors[0].id; }
+      if (next == null) {
+        const down = errors.filter((x) => x.kind === 'network').map((x) => x.id);
+        this.error = { ...livecopies.worst(errors), down: down.filter((id, i) => down.findIndex((x) => providers.providerOf(x) === providers.providerOf(id)) === i) };
+        return false;
+      }
+      const sb = this.standby;
+      diag.log('live.failover', { from: `live:${src.id}`, to: `live:${next}`, why: e.kind, standby: !!sb && sb.id === next, played: !!(this.lastPipe && this.lastPipe.firstAt), same: this.sameAs(next, src.id), otherProvider: providers.providerOf(next) !== src.p });
+      if (sb && sb.id === next && sb.fresh()) { this.promote(e.kind); return true; }
+      if (sb && (sb.id === next || sb.p === providers.providerOf(next))) { sb.close(); this.standby = null; }   // (its connection is wanted)
+      src.close(); this.shun(src.id, e.kind === 'placeholder' ? 'placeholder' : 'failed');
+      this.active = new Source(this.cfg, next, { backlog: this.opts.backlog, extra: this.extra });
+      this.switchedAt = Date.now(); this.leftId = src.id;
+      // (said only when a picture was lost: a copy that never started is nobody's business)
+      if (this.lastPipe && this.lastPipe.firstAt) this.switchNote = { reason: e.kind, from: this.lastPipe.src.label, to: this.active.label };
+    }
+  }
+  /** The copies to go to when `from` can't be had, best first: one standing by and receiving, then what's known to carry the same
+   *  broadcast, then the other provider's; those that failed lately after the rest, one known to carry something else last of all. */
+  async nextCopies(from, tried) {
+    const busy = await this.recordingLoad(), rooms = new Map();
+    const room = async (p) => {   // (this tune's own connections are free to take: nothing is playing)
+      if (!rooms.has(p)) { const ours = [this.active, this.standby].filter((s) => s && s.p === p && s.release).length; rooms.set(p, (await providers.maxConnections(this.cfg, p)) - (busy.get(p) || 0) - providers.holding(p) + ours); }
+      return rooms.get(p);
+    };
+    const out = [];
+    for (const [i, id] of [this.primary, ...this.alts].entries()) {
+      if (id === from.id || tried.has(id) || !providers.forId(this.cfg, id) || out.some((x) => x.id === id) || chanquality.placeholderSince(id, 600000)) continue;
+      const p = providers.providerOf(id), ready = !!this.standby && this.standby.id === id && this.standby.fresh();
+      if (!ready && (await room(p)) < 1) continue;
+      const same = this.sameAs(id, this.primary) ?? this.sameAs(id, from.id);
+      out.push({ id, k: [same === false, !ready && !!livecopies.failing(id), !ready, same !== true, p === from.p, i].map(Number) });
+    }
+    return out.sort((a, b) => { const j = a.k.findIndex((x, n) => x !== b.k[n]); return j < 0 ? 0 : a.k[j] - b.k[j]; }).map((x) => x.id);
   }
 
   /** Where in `src` the next response should start: lined up by sound with what the player got last, else by the clock. */
@@ -551,12 +642,14 @@ class Session {
     return true;
   }
 
-  /** Where to start: the channel asked for, unless a recording holds its provider's connections and another copy's provider has one. */
+  /** Where to start: the channel asked for, unless a recording holds its provider's connections, or it couldn't be had a moment ago,
+   *  and another copy is free. */
   async pickStart() {
     const busy = await this.recordingLoad();
     const room = async (p) => (await providers.maxConnections(this.cfg, p)) - (busy.get(p) || 0) - providers.holding(p);
-    if ((await room(providers.providerOf(this.primary))) >= 1) return this.primary;
-    for (const id of this.alts) if (providers.forId(this.cfg, id) && (await room(providers.providerOf(id))) >= 1) return id;
+    const ok = (await room(providers.providerOf(this.primary))) >= 1, failed = !!livecopies.failing(this.primary);
+    if (ok && !failed) return this.primary;
+    for (const id of this.alts) if (providers.forId(this.cfg, id) && (!failed || (!livecopies.failing(id) && this.sameAs(id, this.primary) !== false && !chanquality.placeholderSince(id, 600000))) && (await room(providers.providerOf(id))) >= 1) return id;
     return this.primary;
   }
   async recordingLoad() {
@@ -567,8 +660,7 @@ class Session {
   /** The best copy to keep ready: the player's alternatives in its order (then this channel again), on a provider with a
    *  connection to spare, the other provider first. */
   async pickStandby({ instead = null } = {}) {
-    // (simple mode: a channel the window can't play itself comes here to be converted, and plays alone like the rest)
-    if (this.cfg.liveBackup === 'off' || this.cfg.livePlayback === 'simple') return null;
+    if (this.cfg.liveBackup === 'off') return null;
     const offline = require('./offline');
     const recs = [...offline.active.values()].filter((a) => a.kind === 'rec' && a.channelId != null).map((a) => providers.providerOf(a.channelId));
     // (replacing a standby: its connection is about to be free)
@@ -687,7 +779,7 @@ class Session {
    *  a different broadcast first, as it doesn't share the stalled source: on Dec 18 that was another channel); others only once
    *  there has been nothing to play for DRY_MS. */
   async rescue(a) {
-    if (Date.now() - (this.rescuedAt || 0) < 60000 || this.cfg.liveBackup === 'off' || this.cfg.livePlayback === 'simple') return false;
+    if (Date.now() - (this.rescuedAt || 0) < 60000) return false;
     const configured = new Set(providers.list(this.cfg).map((p) => p.idx));
     const offline = require('./offline');
     const recs = [...offline.active.values()].filter((x) => x.kind === 'rec' && x.channelId != null).map((x) => providers.providerOf(x.channelId));
@@ -805,7 +897,7 @@ class Pipe {
   async start(at, note) {
     const { src, res, session } = this, { maxH, maxFps, vsr: vsrMode, vsrSkip } = session.opts;
     const delayMs = (session.opts.delayMs || 0) + session.effectiveDelay(src.id);   // (the viewer's audio delay for this channel, or the switch's)
-    const info = await src.info();
+    const seen = await src.info(), info = session.opts.reencode ? { ...seen, noCopy: true } : seen;   // (reencode: the window can't show it as it's sent)
     if (this.stopped) return;
     await gpuenc.detect();
     if (vsrMode) await vsr.detect();
@@ -853,7 +945,7 @@ class Pipe {
         'x-segment-seconds': src.via === 'hls' && src.target ? String(src.target) : '',
         'x-source-fps': String(info.fps || ''), 'x-fps-capped': maxFps && !copy && info.fps > maxFps + 1 ? '1' : '',
         'x-join-overlap': at.overlap ? String(at.overlap) : '', 'x-join': at.how || '',
-        'x-provider': encodeURIComponent(src.label), 'x-provider-idx': String(src.p), 'x-channel': String(src.id),
+        'x-provider': encodeURIComponent(src.label), 'x-provider-idx': String(src.p), 'x-channel': String(src.id), 'x-mode': entry.mode,
         'x-switched': note ? encodeURIComponent(note.reason) : '', 'x-standby': st.standby ? encodeURIComponent(st.standby.label) : '',
         'x-cushion': session.extra ? String(session.extra) : '',
         // RTX Video Super Resolution: what it does with this channel ("720>1080"), or "no" when it was asked for and the channel doesn't need it
@@ -934,6 +1026,7 @@ async function serve(res, cfg, id, sid, opts, req = {}) {
       // how dependable each provider has been lately: trouble per hour watched (lib/livehistory.js)
       reliability: providers.list(cfg).map((p) => { const r = livehistory.reliability(p.idx); return `${p.label}: ${r.perHour == null ? 'new' : `${r.perHour}/h over ${r.hours} h`}${livehistory.penalty(p.idx, providers.list(cfg).map((x) => x.idx)) ? ' (ranked lower)' : ''}`; }).join('; ') });
   }
+  else { const { vsr, vsrSkip, maxFps, maxH } = opts; Object.assign(s.opts, { vsr, vsrSkip, maxFps, maxH }); }   // (changed in the player since)
   return s.serve(res, req);
 }
 const get = (sid) => sessions.get(sid) || null;

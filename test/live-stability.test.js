@@ -294,7 +294,7 @@ test('a channel that had been playing and whose playlist is then finished was cl
   assert.equal(await b.open(), false);
   assert.ok(!b.placeholder);
   assert.match(b.error.reason, /closed this stream/);
-  assert.equal(b.error.closed, true);
+  assert.equal(b.error.kind, 'closed');
 });
 
 test('a stream still arriving, but slower than it plays, says so before the player runs dry', async () => {

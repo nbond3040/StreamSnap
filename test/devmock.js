@@ -322,7 +322,7 @@ http.createServer((req, res) => {
   if (u.pathname === '/live/u/p/117.ts') { // a provider that can't keep up: about 30 kB/s, far below the stream's own bitrate
     res.writeHead(200, { 'content-type': 'video/mp2t' });
     const buf = fs.readFileSync(path.join(dir, 'live.ts')); let pos = 0;
-    const iv = setInterval(() => { if (pos >= buf.length) { clearInterval(iv); return res.end(); } res.write(buf.subarray(pos, pos + 3000)); pos += 3000; }, 100);
+    const iv = setInterval(() => { if (pos >= buf.length) pos = 0; res.write(buf.subarray(pos, pos + 3000)); pos += 3000; }, 100);
     res.on('close', () => clearInterval(iv)); return;
   }
   if (u.pathname === '/live/u/p/118.ts') { // sent at the stream's own pace, then the provider drops the connection (after MOCK_DROP_S seconds)

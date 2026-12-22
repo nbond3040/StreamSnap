@@ -1,7 +1,7 @@
 'use strict';
 /* The packaged app, watched playing Live TV: two stand-in providers (test/devmock.js) with a generated channel, StreamSnap started
-   for real, and its window driven over its debugging port. It has to play a channel directly, move to the other provider when the
-   one playing dies, say so when neither answers, and start again by itself when one is back. Screenshots of the main pages go to <out>.
+   for real, and its window driven over its debugging port. It has to play a channel's picture untouched, move to the other provider when
+   the one playing dies, say so when neither answers, and start again by itself when one is back. Screenshots of the main pages go to <out>.
 
      node packaging/live-check.js <out folder> <StreamSnap.exe, or electron and its arguments…>
 
@@ -88,7 +88,8 @@ async function main() {
   await run('[...document.querySelectorAll(".ch")].find((c) => /FS1/.test(c.title || c.textContent)).click(); 1');
   await until('a channel plays', playing, 40); await sleep(2500); await shot('playing');
   const how = await run('document.querySelector("#lpSrc").innerText'); console.log('     ' + how.replace(/\s+/g, ' '));
-  if (!/directly/i.test(how)) throw new Error('it is not played directly');
+  const made = await run(`document.querySelector("#lpSrc").click(), document.querySelector("#lpSrcMenu .note").innerText`); await run('document.body.click(); 1');
+  if (!/exactly as the provider sends it/.test(made)) throw new Error(`the picture isn’t played as it’s sent: ${made}`);
   const first = await from(), second = first === 'Alpha' ? 'Beta' : 'Alpha';
   mocks[first].kill();
   await until(`${first} dies: on to ${second}`, `new RegExp("Now on ${second}").test(document.querySelector("#lpMoved").innerText) && !document.querySelector("#lpMoved").hidden`, 60); await sleep(1200); await shot('moved');

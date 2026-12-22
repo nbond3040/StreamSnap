@@ -50,14 +50,17 @@ function parse(text, base) {
  * when the provider refused it.
  * @param backlog  seconds of the provider's backlog to start with (0: the usual 2-3 segments from the live edge)
  * @param extra    seconds more than that (a channel that keeps stalling starts further back)
+ * @param tries    how often a refused first playlist is asked for again
+ * @param get(url, signal)  fetches for it (the provider's kept line, lib/lines.js; plain fetch otherwise)
  * @param onSegment(seconds)  called as each segment is handed on, with its length: how fast the provider delivers, in broadcast time
  */
-async function open(url, { signal, backlog = 0, key = '', ua = '', giveUpMs = 20000, onSegment = null, extra = 0 } = {}) {
+async function open(url, { signal, backlog = 0, key = '', ua = '', giveUpMs = 20000, onSegment = null, extra = 0, tries = 3, get: ask = null } = {}) {
   const controller = new AbortController();
   signal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
   let media = null;   // the media playlist's address (after redirects and the master playlist)
   // (whole milliseconds: segment lengths are fractional, like 10.0101 s, and a fractional timeout threw for every segment)
-  const get = (u, ms) => fetch(u, { signal: AbortSignal.any([signal || new AbortController().signal, AbortSignal.timeout(Math.ceil(ms))]), headers: { 'user-agent': ua }, redirect: 'follow' });
+  const until = (ms) => AbortSignal.any([signal || new AbortController().signal, AbortSignal.timeout(Math.ceil(ms))]);
+  const get = (u, ms) => (ask ? ask(u, until(ms)) : fetch(u, { signal: until(ms), headers: { 'user-agent': ua }, redirect: 'follow' }));
 
   async function playlist() {
     let u = media || url;
@@ -84,7 +87,7 @@ async function open(url, { signal, backlog = 0, key = '', ua = '', giveUpMs = 20
   for (let attempt = 0; ; attempt++) {
     try { first = await playlist(); break; }
     catch (e) {
-      if (e.notHls || !e.status || e.status === 404 || attempt >= 3 || (signal && signal.aborted)) throw e;
+      if (e.notHls || !e.status || e.status === 404 || attempt >= tries || (signal && signal.aborted)) throw e;
       await sleep(1500 * (attempt + 1), signal);
     }
   }

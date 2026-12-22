@@ -20,9 +20,8 @@ const subtitles = require('./lib/subtitles');
 const tmdb = require('./lib/tmdb');
 const xtream = require('./lib/xtream');
 const providers = require('./lib/providers');
-const live = require('./lib/live');
 const livesession = require('./lib/livesession');
-const livedirect = require('./lib/livedirect');
+const livecopies = require('./lib/livecopies');
 const livehistory = require('./lib/livehistory');
 const qualitySweep = require('./lib/qualitysweep');
 const health = require('./lib/health');
@@ -70,16 +69,21 @@ function recordingPicker(cfg) {
   return async (rec) => {
     const cands = [rec.channelId, ...(rec.alts || [])].map(Number).filter((id, i, a) => a.indexOf(id) === i && providers.forId(cfg, id));
     if (!cands.length) return null;
-    const live = new Set([...livesession.activeProviders(), ...livedirect.activeProviders()]);   // (either player)
+    const live = livesession.activeProviders();
     const recs = [...offline.active.values()].filter((a) => a.kind === 'rec' && a.channelId != null).map((a) => providers.providerOf(a.channelId));
     const room = async (p) => (await providers.maxConnections(cfg, p)) - recs.filter((x) => x === p).length - (live.has(p) ? 1 : 0);
     const use = (id, why) => { const p = providers.providerOf(id); livesession.reserve(p); return { url: providers.liveUrl(cfg, id), channelId: id, why }; };
     for (const id of cands) if ((await room(providers.providerOf(id))) >= 1) return use(id, live.size ? 'free provider' : '');
-    // (simple mode keeps no copy ready to move to: a stream cut off by the recording finds its own next copy, see live.js)
-    if (!livedirect._sessions.size) for (const id of cands) if (await livesession.moveOff(providers.providerOf(id))) return use(id, 'moved the stream being watched');
+    for (const id of cands) if (await livesession.moveOff(providers.providerOf(id))) return use(id, 'moved the stream being watched');
     diag.log('recording.conflict', { channel: rec.channelId, copies: cands.length });
     return use(cands[0], 'conflict');
   };
+}
+/** A channel id from a request, of a provider that is set up. */
+function liveId(cfg, raw) {
+  const id = Number(raw);
+  if (!Number.isInteger(id) || !providers.forId(cfg, id)) throw new HttpError(404, 'That channel’s provider isn’t set up any more.');
+  return id;
 }
 const checkQueue = new Map();   // channel id -> true: waiting for a check
 const checkFailed = new Map();  // channel id -> when a check got nothing (off air): not retried for 10 minutes
@@ -757,8 +761,7 @@ async function diagEnvironment() {
     display: { session: process.env.XDG_SESSION_TYPE || null, desktop: process.env.XDG_CURRENT_DESKTOP || null },
     players: player.available(), throughputKbps: Math.round(health.throughput()) || null, gpu: await gpuReport(), encoder: (await gpuenc.detect(), gpuenc.report()), vsr: vsr.report(),
     settings: { player: cfg.player, preferredResolution: cfg.preferredResolution, resolutions: cfg.resolutions, verifyAudio: cfg.verifyAudio, allowUncached: cfg.allowUncached, hdrPolicy: cfg.hdrPolicy, liveTv: !!cfg.xtreamUrl, animeAudio: cfg.animeAudio, customTorrentio: !!cfg.torrentioUrl, logins: secrets.report().status, videoEncoder: cfg.videoEncoder,
-      // (which way Live TV plays: a report from an evening in "simple mode" that wasn't couldn't say why, Dec 21)
-      live: { playback: cfg.livePlayback, providers: providers.list(cfg).length, backup: cfg.liveBackup, format: cfg.liveFormat, delay: cfg.liveDelay, fps: cfg.liveFps, fpsCut: cfg.liveFpsCut, ai: cfg.liveVsr ? cfg.liveVsrMode : 'off' },
+      live: { providers: providers.list(cfg).length, backup: cfg.liveBackup, format: cfg.liveFormat, delay: cfg.liveDelay, fps: cfg.liveFps, fpsCut: cfg.liveFpsCut, ai: cfg.liveVsr ? cfg.liveVsrMode : 'off' },
       drawing: { videoDecode: cfg.windowVideoDecode, compositing: cfg.windowCompositing, windowSystem: cfg.windowSystem } },
   };
 }
@@ -856,7 +859,7 @@ function createServer(port) {
         const base = { idx: p.idx, label: p.label };
         let acc; try { acc = await p.client.account(); } catch (e) { return { ...base, error: e.message }; }
         const recs = [...offline.active.values()].filter((a) => a.kind === 'rec' && a.channelId != null && providers.providerOf(a.channelId) === p.idx);
-        const playing = [...[...livedirect._sessions.values()].map((s) => s.id), ...[...livesession._sessions.values()].filter((s) => s.active && !s.active.closed).map((s) => s.active.id)]
+        const playing = [...livesession._sessions.values()].filter((s) => s.active && !s.active.closed).map((s) => s.active.id)
           .find((id) => providers.providerOf(id) === p.idx);
         const ours = providers.holding(p.idx) + recs.length;
         return { ...base, status: acc.status, expires: acc.expires, max: acc.maxConnections, ours, used: Math.max(ours, acc.active || 0), playing: playing == null ? '' : providers.nameOf(playing), recording: recs.length };
@@ -942,31 +945,14 @@ function createServer(port) {
       if (!ss) throw new HttpError(404, 'Nothing is playing.');
       return { ms: ss.setAudioDelay(b.ms === null ? null : Number(b.ms) || 0) };
     },
-    // Simple mode (lib/livedirect.js): the window's player stopped, and why it gave up on a channel
-    async 'POST /api/live/direct/stop'(req) { livedirect.stop(String((await readBody(req)).sid || '')); return NO_CONTENT; },
-    // which copy of a network, or feed of a game, to start with right now, and what each sends (lib/livedirect.js rank())
+    // which copy of a network, or feed of a game, to start with right now, and what each sends (lib/livecopies.js rank())
     async 'GET /api/live/rank'(req, q) {
       const ids = String(q.get('ids') || '').split(',').map(Number).filter((x) => Number.isInteger(x) && x > 0).slice(0, 24);
-      return { copies: livedirect.rank(config.loadConfig(), ids) };
+      return { copies: livecopies.rank(config.loadConfig(), ids) };
     },
-    async 'POST /api/live/direct/seen'(req) { const b = await readBody(req); livedirect.seen(Number(b.id), { height: Number(b.height), fps: Number(b.fps) }); return NO_CONTENT; },
-    async 'GET /api/live/direct/reachable'(req, q) {
-      const cfg = config.loadConfig(), id = Number(q.get('id'));
-      if (!Number.isInteger(id) || !providers.forId(cfg, id)) throw new HttpError(404, 'That channel’s provider isn’t set up any more.');
-      return livedirect.reachable(cfg, id);
-    },
-    async 'GET /api/live/direct/state'(req, q) { return livedirect.state(String(q.get('sid') || '')); },
-    // cold failover: the copy to tune to when the one playing died (lib/livedirect.js backup())
-    async 'POST /api/live/direct/backup'(req) {
-      const b = await readBody(req), cfg = config.loadConfig();
-      const ids = (v) => (Array.isArray(v) ? v : []).map(Number).filter((x) => Number.isInteger(x) && x > 0).slice(0, 20);
-      return livedirect.backup(cfg, { id: Number(b.id), origin: Number(b.origin) || Number(b.id), alts: ids(b.alts), other: b.other === true, why: typeof b.why === 'string' ? b.why.slice(0, 12) : '' });
-    },
-    async 'GET /api/live/direct/why'(req, q) {
-      const cfg = config.loadConfig(), id = Number(q.get('id'));
-      if (!Number.isInteger(id) || !providers.forId(cfg, id)) throw new HttpError(404, 'That channel’s provider isn’t set up any more.');
-      return livedirect.why(cfg, id);
-    },
+    // While nothing can play: does the provider answer at all, and is one of its connections free? (Neither question takes one.)
+    async 'GET /api/live/reachable'(req, q) { const cfg = config.loadConfig(); return { reachable: await livecopies.reachable(cfg, liveId(cfg, q.get('id'))) }; },
+    async 'GET /api/live/free'(req, q) { const cfg = config.loadConfig(); return livecopies.connections(cfg, liveId(cfg, q.get('id'))); },
     // Switch to the stand-by now: the viewer's button, or the player seeing the stream stall over and over
     async 'POST /api/live/switch'(req) {
       const b = await readBody(req), ss = livesession.get(String(b.sid || ''));
@@ -990,7 +976,6 @@ function createServer(port) {
     },
     // Is a running stream limited by the provider or by this computer? (see lib/health.js)
     async 'GET /api/health'(req, q) { return health.snapshot(q.get('key') || ''); },
-    async 'GET /api/live/why'(req, q) { return { reason: live.why(q.get('id')) }; },
     async 'POST /api/live/favorite'(req) {
       const id = Number((await readBody(req)).id);
       if (!Number.isInteger(id)) throw new HttpError(400, 'bad channel');
@@ -1205,7 +1190,7 @@ function createServer(port) {
         // waiting at the very start (the cushion filling as a stream opens) when nothing else explains it
         if (e.type === 'stall' && f.atStart && (!f.verdict || f.verdict === 'unknown' || f.verdict === 'ok')) f.verdict = 'start';
         // a real stall on a live channel (not the start, not after a seek): that channel starts with a deeper cushion next time
-        if (e.type === 'stall' && f.kind === 'live' && f.ms >= 1500 && !f.atStart && !f.afterSeek && /^live:\d+$/.test(f.key || '')) { const ch = livesession.playing(Number(f.key.slice(5))); livehistory.stall(ch); if (livedirect._sessions.size) livehistory.incident(providers.providerOf(ch), 'stalls'); }
+        if (e.type === 'stall' && f.kind === 'live' && f.ms >= 1500 && !f.atStart && !f.afterSeek && /^live:\d+$/.test(f.key || '')) { const ch = livesession.playing(Number(f.key.slice(5))); livehistory.stall(ch); }
         diag.log(e.type, { src: 'player', ...f });
       }
       return { ok: true };
@@ -1413,18 +1398,7 @@ function createServer(port) {
         return await proxyStream(req, res, m[1], { track: false });   // the provider doesn't do ranges: pass it through
       }
       if ((m = /^\/api\/file\/([0-9a-f]{16})$/.exec(url.pathname)) && req.method === 'GET') return offline.serveFile(req, res, m[1]);
-      // Simple mode: the provider's own playlists and segments, passed on to the window's HLS player (lib/livedirect.js)
-      if ((m = /^\/api\/live\/direct\/ch\/(\d+)\.m3u8$/.exec(url.pathname)) && req.method === 'GET') {
-        const cfg = config.loadConfig(), sid = url.searchParams.get('sid') || '';
-        if (!providers.configured(cfg)) throw new HttpError(400, 'Live TV isn\'t set up.');
-        if (!providers.forId(cfg, m[1])) throw new HttpError(404, 'That channel’s provider isn’t set up any more.');
-        if (!/^[\w-]{6,40}$/.test(sid)) throw new HttpError(400, 'bad sid');
-        livesession.closeAll();   // (the full player's session, if one was still open: one connection at a time)
-        return await livedirect.channel(res, cfg, Number(m[1]), sid);
-      }
-      if ((m = /^\/api\/live\/direct\/s\/([\w-]{6,40})\/(\d+)\.(m3u8|ts)$/.exec(url.pathname)) && req.method === 'GET') return await livedirect.piece(res, m[1], Number(m[2]));
       if ((m = /^\/api\/live\/stream\/(\d+)$/.exec(url.pathname)) && req.method === 'GET') {
-        livedirect.closeAll();
         const cfg = config.loadConfig();
         if (!providers.configured(cfg) || !player.available().ffmpeg) throw new HttpError(400, player.available().ffmpeg ? 'Live TV isn\'t set up.' : 'Live TV needs ffmpeg (sudo dnf/apt install ffmpeg).');
         if (!providers.forId(cfg, m[1])) throw new HttpError(404, 'That channel’s provider isn’t set up any more.');
@@ -1435,18 +1409,12 @@ function createServer(port) {
           vsr: ['ultra', 'streaming'].includes(sp.get('vsr')) ? sp.get('vsr') : '',   // RTX Video Super Resolution (lib/vsr.js), the buffered player only
           // channel formats ("720p60") the player found the card can't enlarge in real time: those play as they are
           vsrSkip: String(sp.get('vsrskip') || '').split(',').filter((k) => /^\d{3,4}[ip]\d{0,3}$/.test(k)).slice(0, 30) };
-        // The buffered player: a session per tune (lib/livesession.js), with the same channel or game kept ready on the other provider
-        // (`alts`: the other copies of a network, the other feeds of a game, the game card's other channels, best first)
-        if (sp.get('mse') === '1' && /^[\w-]{6,40}$/.test(sp.get('sid') || '')) {
-          const alts = (sp.get('alts') || '').split(',').map(Number).filter((x) => Number.isInteger(x) && x > 0).slice(0, 12);
-          // ahead: the seconds the player still has buffered (a reconnect): how long a join may search
-          return await livesession.serve(res, cfg, Number(m[1]), sp.get('sid'), { ...opts, alts }, { ahead: Math.max(0, Math.min(120, Number(sp.get('ahead')) || 0)) });
-        }
-        livesession.closeAll();
-        return await live.streamLive(res, providers.liveUrl(cfg, m[1]), m[1], opts.delayMs, opts.maxH,
-          { clientJoins: sp.get('mse') === '1',   // the buffered player reconnects (and joins the streams) itself
-            hlsUrl: cfg.liveFormat === 'ts' ? '' : providers.liveUrl(cfg, m[1], 'm3u8'),   // segmented HLS first, unless set to the continuous stream
-            backlog: opts.backlog, maxFps: opts.maxFps });
+        // A session per tune (lib/livesession.js), with the same channel or game kept ready on the other provider (`alts`: the other
+        // copies of a network, the other feeds of a game, the game card's other channels, best first)
+        const sid = /^[\w-]{6,40}$/.test(sp.get('sid') || '') ? sp.get('sid') : `t${crypto.randomBytes(8).toString('hex')}`;
+        const alts = (sp.get('alts') || '').split(',').map(Number).filter((x) => Number.isInteger(x) && x > 0).slice(0, 12);
+        // ahead: the seconds the player still has buffered (a reconnect): how long a join may search
+        return await livesession.serve(res, cfg, Number(m[1]), sid, { ...opts, alts, reencode: sp.get('reencode') === '1' }, { ahead: Math.max(0, Math.min(120, Number(sp.get('ahead')) || 0)) });
       }
       if ((m = /^\/api\/compat\/([0-9a-f]{20})$/.exec(url.pathname)) && req.method === 'GET') return await compatStream(req, res, m[1], parseFloat(url.searchParams.get('t')) || 0, parseFloat(url.searchParams.get('a')) || 0, [1080, 720, 480].includes(Number(url.searchParams.get('q'))) ? Number(url.searchParams.get('q')) : 1080, /^[a-z]{2,3}$/.test(url.searchParams.get('al') || '') ? url.searchParams.get('al') : undefined, url.searchParams.get('tx') === '1');
       if ((m = /^\/api\/embsub\/([0-9a-f]{20})\/(\d{1,2})\.vtt$/.exec(url.pathname)) && req.method === 'GET') {

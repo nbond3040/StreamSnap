@@ -248,7 +248,7 @@ function LiveFeed(video, o) {
     o.onInfo && o.onInfo({ fps: Number(res.headers.get('x-source-fps')) || 0, capped: res.headers.get('x-fps-capped') === '1',
       provider: hd('x-provider'), providerIdx: Number(res.headers.get('x-provider-idx')) || 0, channel: Number(res.headers.get('x-channel')) || 0,
       standby: hd('x-standby'), switched: join.switched, join: join.how,
-      vsr: hd('x-vsr'), source: hd('x-source') });   // RTX Video Super Resolution: "720>1080" when enlarging, "no" when asked but not needed
+      mode: hd('x-mode'), vsr: hd('x-vsr'), source: hd('x-source') });   // RTX Video Super Resolution: "720>1080" when enlarging, "no" when asked but not needed
     const seg = Number(res.headers.get('x-segment-seconds'));
     segSecs = seg > 0 ? seg : 0;
     if (seg > 0 && CUSHION < seg * 2 + 3) { dlog('live.cushion', { segment: seg, from: CUSHION, to: Math.ceil(seg * 2 + 3) }); setCushion(Math.ceil(seg * 2 + 3)); holdMax = HOLD_MAX_MS; }
@@ -269,10 +269,11 @@ function LiveFeed(video, o) {
       try { reader = await connect(); if (stopped) return; }
       catch (e) {
         if (stopped) return;
-        // the provider closed the stream under us: now and then by mistake, and then it's back within the minute. Asked again every 3 s
-        // while there's picture in hand (carrying on without a hitch if it is), and left for another copy, where there is one, when that gets short
+        // No copy can be had right now (the server has asked them all), for a reason that can pass: a stream the provider closed, now
+        // and then by mistake, a line that dropped, a connection still counted. Asked again every 3 s while there's picture in hand:
+        // what comes back in time carries on without a hitch.
         const ahead = sb ? bufEnd() - video.currentTime : 0;
-        if (e.body && e.body.closed && ahead > (o.alone && o.alone() ? 1 : 8)) { dlog('live.mse.closed', { ahead: Math.round(ahead) }); await sleep(3000); continue; }
+        if (e.body && ['closed', 'network', 'refused'].includes(e.body.kind) && ahead > 1) { dlog('live.mse.waiting', { kind: e.body.kind, ahead: Math.round(ahead) }); await sleep(Math.max(500, Math.min(3000, (ahead - 1) * 1000))); continue; }
         // nothing played yet, or the server says to tune again differently : the player handles it.
         // Otherwise it's a reconnect: the provider may refuse for a moment after dropping us, so keep trying while there's picture left.
         // the server answering with an error twice running means the channel is gone at the provider: let the player move on

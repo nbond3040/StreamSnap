@@ -37,8 +37,6 @@ const DEFAULTS = {
   xtream2Pass: '',
   xtream2Name: '',
   liveBackup: 'on',            // on (with two providers: keep the same channel on the other one connected, to switch to) | off
-  livePlayback: 'simple',      // simple (the window plays the provider's HLS itself, like the phone: no conversion, no backup copy, no switching) | full
-  livePlaybackSet: false,      // chosen in Settings since the picture starts fast and the better provider plays first (Dec 21): until then, simple
   liveTextSize: 'large',       // Live TV text: standard | large | xlarge
   liveTidyNames: true,         // drop country prefixes like "US| " from channel names
   tmdbKey: '',                 // optional: enables "More in this collection" (sequels) on movie pages
@@ -103,7 +101,7 @@ function writeJson(file, value) {
 function loadConfig() {
   const cfg = { ...DEFAULTS, ...secrets.reveal(readJson(configFile, {})) };
   if (!cfg.windowSystemSet) cfg.windowSystem = DEFAULTS.windowSystem;   // never chosen: the current default, not one saved along the way
-  if (!cfg.livePlaybackSet) cfg.livePlayback = DEFAULTS.livePlayback;
+  delete cfg.livePlayback; delete cfg.livePlaybackSet;   // (Simple and Full, until December 2026: one way to play now)
   // 60 fps channels at 30, noted by an earlier rule (one burst was enough, also one from a window that was only out of sight): measured afresh
   if (cfg.liveFpsCut && cfg.liveFpsCutRule < 2) cfg.liveFpsCut = false;
   return cfg;
@@ -111,7 +109,6 @@ function loadConfig() {
 
 function saveConfig(patch) {
   const next = { ...loadConfig() };
-  if ('livePlayback' in patch) patch = { livePlaybackSet: true, ...patch };
   if ('liveFpsCut' in patch) patch = { liveFpsCutAt: patch.liveFpsCut ? Date.now() : 0, liveFpsCutRule: 2, ...patch };
   for (const key of Object.keys(DEFAULTS)) {
     if (!(key in patch)) continue;
