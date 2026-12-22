@@ -10,6 +10,8 @@ const net = require('node:net');
 const path = require('node:path');
 
 const SMOKE = process.argv.includes('--smoke-test');
+// asked by bin/streamsnap.js for a run without a window: open the vault (vault.cjs), hand the key over on fd 3 and leave
+const UNLOCK = process.argv.includes('--unlock-vault');
 const ICO = path.join(__dirname, '..', 'public', 'icons', 'streamsnap.ico');
 // (Windows: the .ico, with each size drawn for itself, so the taskbar and Alt+Tab icons aren't a scaled-down 512 px picture)
 const ICON = process.platform === 'win32' ? ICO : path.join(__dirname, '..', 'public', 'icons', '512.png');
@@ -37,7 +39,7 @@ const stripped = drawPlan.strip.map((k) => { const v = process.env[k]; delete pr
 // Wayland by itself. It has to be given before Chromium starts, so the launchers pass it; a start without it restarts once with it.
 const ozoneArgs = (cfg) => (process.platform === 'linux' && process.env.WAYLAND_DISPLAY ? [`--ozone-platform=${cfg.windowSystem === 'wayland' ? 'wayland' : 'x11'}`] : []);
 const relaunchArgs = (cfg) => [...process.argv.slice(1).filter((a) => !a.startsWith('--ozone-platform')), ...ozoneArgs(cfg)];
-if (!SMOKE && ozoneArgs(startCfg).length && !process.argv.some((a) => a.startsWith('--ozone-platform'))) { app.relaunch({ args: relaunchArgs(startCfg) }); app.exit(0); }
+if (!SMOKE && !UNLOCK && ozoneArgs(startCfg).length && !process.argv.some((a) => a.startsWith('--ozone-platform'))) { app.relaunch({ args: relaunchArgs(startCfg) }); app.exit(0); }
 /** Settings' "Restart now", and after an update: StreamSnap again, with the settings (and the files) as they are now. From a source
  *  checkout its launcher does it (bin/streamsnap.js), which also puts a new Electron in place. */
 let markClean = () => {};   // (app.exit skips 'will-quit': without this the next start reported that this run had crashed)
@@ -47,7 +49,7 @@ global.streamsnapRestart = () => {
   app.relaunch({ args: relaunchArgs(require('../src/lib/config').loadConfig()) }); app.exit(0);
 };
 
-if (!SMOKE && !app.requestSingleInstanceLock()) app.quit();
+if (!SMOKE && !UNLOCK && !app.requestSingleInstanceLock()) app.quit();
 // Crash reports stay on this computer (nothing is uploaded): the diagnostics only count new ones, so a crash that takes the
 // whole app down still shows up in the next report.
 try { crashReporter.start({ uploadToServer: false }); } catch { /* not available */ }
@@ -58,6 +60,28 @@ function freePort(preferred) {
     s.once('error', () => { const t = net.createServer(); t.listen(0, '127.0.0.1', () => { const p = t.address().port; t.close(() => resolve(p)); }); });
     s.listen(preferred, '127.0.0.1', () => s.close(() => resolve(preferred)));
   });
+}
+
+/**
+ * The logins' key, from the system's password storage (vault.cjs). With logins already sealed the server waits for it, up to 2.5 s:
+ * normally it takes a few hundredths; a wallet asking for its own password can take as long as the person does, and then the window
+ * opens meanwhile and says what it's waiting for. A start with nothing sealed yet doesn't wait at all.
+ */
+const vault = { value: null, tell: new Set(), opening: null };
+function openVault() {
+  if (vault.opening) return vault.opening;
+  const { openVault: open, exists, storeName } = require('./vault.cjs'), dir = require('../src/lib/config').dir, t0 = Date.now();
+  const had = exists(dir);
+  vault.value = { status: had ? 'opening' : 'file', store: storeName(), keys: [] };
+  vault.opening = open(dir, { safe: require('electron').safeStorage }).catch((e) => ({ status: had ? 'locked' : 'file', store: storeName(), reason: String(e.message || e).slice(0, 120), keys: [] })).then((v) => {
+    vault.value = v;
+    require('../src/lib/diag').log('vault', { status: v.status, store: v.store, ms: Date.now() - t0, first: !had, reason: v.reason, fresh: v.fresh });
+    for (const tell of vault.tell) tell(v);
+    return v;
+  });
+  const wait = had ? 2500 : 0;
+  vault.ready = Promise.race([vault.opening, new Promise((r) => setTimeout(r, wait))]);
+  return vault.opening;
 }
 
 let win = null;
@@ -72,6 +96,8 @@ let serverStatus = { live: 0 };
  */
 function startServer(port) {
   if (process.env.STREAMSNAP_SERVER_IN_MAIN) {
+    const secrets = require('../src/lib/secrets'), take = (v) => { secrets.unlock(v); require('../src/lib/config').sealSecrets(); };
+    if (vault.value) take(vault.value); vault.tell.add(take);
     const server = require('../src/server').createServer(port);
     return new Promise((r) => server.listen(port, '127.0.0.1', r));
   }
@@ -82,6 +108,10 @@ function startServer(port) {
   const launch = () => new Promise((resolve, reject) => {
     const child = utilityProcess.fork(path.join(__dirname, 'server-host.cjs'), [String(port)], { serviceName: 'StreamSnap server', stdio: 'inherit', env: process.env });
     let ready = false;
+    // the logins' key: with the first message, and again when a wallet that was still asking for its password opens
+    const tellVault = (v) => { try { child.postMessage({ vault: v }); } catch { /* gone */ } };
+    child.once('spawn', () => tellVault(vault.value || { status: 'file' })); vault.tell.add(tellVault);
+    child.once('exit', () => vault.tell.delete(tellVault));
     child.on('message', async (m) => {
       if (!m || typeof m !== 'object') return;
       if (m.ready) { ready = true; resolve(child); }
@@ -126,7 +156,9 @@ function watchMainThread() {
 }
 
 async function start() {
+  if (!SMOKE) openVault();
   const port = await freePort(Number(process.env.STREAMSNAP_PORT || 7878));
+  await vault.ready;
   await startServer(port);
   watchMainThread();
   const url = `http://127.0.0.1:${port}/`;
@@ -149,6 +181,8 @@ async function start() {
   win.on('page-title-updated', (e) => e.preventDefault());
   watchNetErrors(url);
   watchForCrashes(url);
+  // (the wallet opened after the window did: the pages that said "waiting" are read afresh, now with the logins)
+  if (vault.value && vault.value.status === 'opening') vault.tell.add(() => setTimeout(() => { if (win && !win.isDestroyed()) win.webContents.reload(); }, 300));
   await win.loadURL(url);
   if (SMOKE) {
     const ok = await win.webContents.executeJavaScript("!!document.querySelector('#top') && typeof Player === 'object' && !!document.querySelector('#view')");
@@ -426,4 +460,5 @@ function ensureStartMenu() {
 // opened again: bring the window up (show it too: one that never appeared stayed hidden when StreamSnap was opened again)
 app.on('second-instance', () => { if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); if (!win.isVisible()) win.show(); win.focus(); } });
 app.on('window-all-closed', () => app.quit());
-app.whenReady().then(() => { ensureStartMenu(); return start(); });
+if (UNLOCK) app.whenReady().then(openVault).then((v) => { fs.writeSync(3, JSON.stringify(v)); app.exit(0); }).catch(() => app.exit(1));
+else app.whenReady().then(() => { ensureStartMenu(); return start(); });

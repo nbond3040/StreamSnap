@@ -306,6 +306,8 @@ details.alts summary { cursor:pointer; color:var(--dim); font-size:15px; font-we
 .lp-moved > span, .warnbar > span { flex:1 1 240px; padding-right:6px; } .lp-moved > span { flex-basis:auto; }
 .lp-moved.low, .warnbar { top:auto; bottom:136px; }
 /* after a crash: offer to carry on with what was playing */
+.locknote { display:flex; align-items:center; justify-content:space-between; gap:10px 20px; flex-wrap:wrap; max-width:calc(var(--page) - 2 * var(--gutter)); margin:18px auto 0; padding:14px 16px 14px 22px; border-radius:16px; background:var(--s2); font-size:16px; }
+.locknote b { font-weight:700; } @media (max-width:1500px) { .locknote { margin-inline:var(--gutter); } } body[data-page="live"] .locknote { margin-top:84px; }
 .recover { position:fixed; bottom:24px; left:50%; transform:translateX(-50%); z-index:69; display:flex; align-items:center; gap:14px; flex-wrap:wrap; justify-content:center; max-width:calc(100vw - 32px); padding:10px 10px 10px 22px; border-radius:16px; background:var(--s3); font-size:16px; }
 #toast { position:fixed; bottom:28px; left:50%; transform:translateX(-50%); z-index:70; max-width:min(680px, calc(100vw - 40px)); padding:14px 24px; border-radius:14px; background:var(--s3); color:var(--fg); font-size:16px; font-weight:500; }
 body:has(#livePlayer:not([hidden])) #toast, body:has(#player:not([hidden])) #toast { bottom:auto; top:32px; }

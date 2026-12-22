@@ -17,6 +17,8 @@ finish-args:
   - --socket=pulseaudio
   - --device=dri
   - --filesystem=xdg-videos      # downloads and recordings (default folder ~/Videos/StreamSnap)
+  - --talk-name=org.freedesktop.secrets   # the logins' key (desktop/vault.cjs)
+  - --talk-name=org.kde.kwalletd6
   - --env=STREAMSNAP_NO_DESKTOP=1
 
 modules:

@@ -13,6 +13,7 @@ const NO_CONTENT = Symbol('no content');
 const netlogos = require('./lib/netlogos');
 const epgHas = new Map();   // channel id -> whether its provider had listings for it last time (lineup rows ask their copies in that order)
 const config = require('./lib/config');
+const secrets = require('./lib/secrets');
 const cinemeta = require('./lib/cinemeta');
 const torrentio = require('./lib/torrentio');
 const subtitles = require('./lib/subtitles');
@@ -294,8 +295,10 @@ async function resolveDirectInner(url, attempts) {
 }
 
 function redacted(cfg) {
-  const { realDebridKey, tmdbKey, xtreamPass, xtream2Pass, ...rest } = cfg;
-  return { ...rest, hasXtreamPass: !!xtreamPass, hasXtream2Pass: !!xtream2Pass, hasRealDebridKey: !!realDebridKey, realDebridKeyHint: realDebridKey ? `…${realDebridKey.slice(-4)}` : '', hasTmdbKey: !!tmdbKey };
+  const { realDebridKey, tmdbKey, xtreamPass, xtream2Pass, locked = [], ...rest } = cfg, has = (k, v) => !!v || locked.includes(k);
+  // (locked: saved, but the system's password storage hasn't opened: lib/secrets.js)
+  return { ...rest, hasXtreamPass: has('xtreamPass', xtreamPass), hasXtream2Pass: has('xtream2Pass', xtream2Pass), hasRealDebridKey: has('realDebridKey', realDebridKey), realDebridKeyHint: realDebridKey ? `…${realDebridKey.slice(-4)}` : '', hasTmdbKey: has('tmdbKey', tmdbKey),
+    vault: { ...secrets.report(), locked } };
 }
 
 const rankOpts = (type) => ({ ffmpeg: player.available().ffmpeg, throughputKbps: health.throughput() || 0, runtimeMin: type === 'movie' ? 110 : 45 });
@@ -753,7 +756,7 @@ async function diagEnvironment() {
     os: `${os.type()} ${os.release()} ${os.arch()}`, cpus: os.cpus().length, cpuModel: (os.cpus()[0] || {}).model, ramGB: Math.round(os.totalmem() / 1e9), ffmpeg: ffmpegVersion,
     display: { session: process.env.XDG_SESSION_TYPE || null, desktop: process.env.XDG_CURRENT_DESKTOP || null },
     players: player.available(), throughputKbps: Math.round(health.throughput()) || null, gpu: await gpuReport(), encoder: (await gpuenc.detect(), gpuenc.report()), vsr: vsr.report(),
-    settings: { player: cfg.player, preferredResolution: cfg.preferredResolution, resolutions: cfg.resolutions, verifyAudio: cfg.verifyAudio, allowUncached: cfg.allowUncached, hdrPolicy: cfg.hdrPolicy, liveTv: !!cfg.xtreamUrl, animeAudio: cfg.animeAudio, customTorrentio: !!cfg.torrentioUrl, videoEncoder: cfg.videoEncoder,
+    settings: { player: cfg.player, preferredResolution: cfg.preferredResolution, resolutions: cfg.resolutions, verifyAudio: cfg.verifyAudio, allowUncached: cfg.allowUncached, hdrPolicy: cfg.hdrPolicy, liveTv: !!cfg.xtreamUrl, animeAudio: cfg.animeAudio, customTorrentio: !!cfg.torrentioUrl, logins: secrets.report().status, videoEncoder: cfg.videoEncoder,
       // (which way Live TV plays: a report from an evening in "simple mode" that wasn't couldn't say why, Dec 21)
       live: { playback: cfg.livePlayback, providers: providers.list(cfg).length, backup: cfg.liveBackup, format: cfg.liveFormat, delay: cfg.liveDelay, fps: cfg.liveFps, fpsCut: cfg.liveFpsCut, ai: cfg.liveVsr ? cfg.liveVsrMode : 'off' },
       drawing: { videoDecode: cfg.windowVideoDecode, compositing: cfg.windowCompositing, windowSystem: cfg.windowSystem } },
@@ -779,6 +782,9 @@ function createServer(port) {
       if (body.xtream2Url === '') body.xtream2Pass = '';                        // the same for the second provider
       else if (body.xtream2Pass === '') delete body.xtream2Pass;
       delete body.keepKey; delete body.clearTmdbKey;
+      // (a saved username that can't be read now shows as blank: saving the form then must not erase it)
+      const locked = config.loadConfig().locked || [];
+      for (const [k, url] of [['xtreamUser', 'xtreamUrl'], ['xtream2User', 'xtream2Url'], ['torrentioUrl', '']]) if (body[k] === '' && locked.includes(k) && body[url] !== '') delete body[k];
       return redacted(config.saveConfig(body));
     },
     // RTX Video Super Resolution for Live TV: waits for the startup test (the player asks once, in the background)

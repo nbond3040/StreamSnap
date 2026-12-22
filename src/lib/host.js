@@ -7,10 +7,11 @@
    without the window going down. The few things the server asked Electron for directly now come over the parent port:
    - the processes' metrics (CPU), pushed every 5 s by the main process;
    - the graphics status and info, asked for when a report is made;
-   - "restart StreamSnap" (Settings' Restart now).
+   - "restart StreamSnap" (Settings' Restart now);
+   - the key that opens the logins (lib/secrets.js), sent by the main process as the server starts.
    Outside the desktop app (the command line server) there is no host: these answer null. */
 
-let parent = null, metrics = null, seq = 0;
+let parent = null, metrics = null, seq = 0, vaultTo = null;
 const waiting = new Map();
 
 function attach(port) {
@@ -19,9 +20,12 @@ function attach(port) {
     const m = e && e.data !== undefined ? e.data : e;
     if (!m || typeof m !== 'object') return;
     if (m.metrics) metrics = m.metrics;
+    if (m.vault && vaultTo) vaultTo(m.vault);
     if (m.reply) { const done = waiting.get(m.reply); if (done) { waiting.delete(m.reply); done(m.value); } }
   });
 }
+/** Who takes the logins' key when the main process sends it (desktop/server-host.cjs, before attach). */
+const onVault = (fn) => { vaultTo = fn; };
 const attached = () => !!parent;
 /** In the desktop app (in its own process, or in the main process as before). */
 const desktop = () => attached() || (!!process.versions.electron && process.type === 'browser');
@@ -61,4 +65,4 @@ function restart() {
 /** Tell the main process something (no answer): the number of streams playing, for its crash breadcrumbs. */
 function tell(msg) { if (parent) parent.postMessage(msg); }
 
-module.exports = { attach, attached, desktop, appMetrics, gpu, restart, tell };
+module.exports = { attach, onVault, attached, desktop, appMetrics, gpu, restart, tell };

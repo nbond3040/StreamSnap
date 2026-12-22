@@ -878,9 +878,21 @@ Promise.allSettled([api('/info'), api('/library'), api('/config')]).then(([info,
   if (info.status === 'fulfilled') APPINFO = info.value;
   if (lib.status === 'fulfilled') lib.value.library.forEach((m) => libraryIds.add(m.id));
   if (cfg.status === 'fulfilled') applyAppearance({ color: cfg.value.themeColor, mode: cfg.value.themeMode, black: cfg.value.pureBlack, hue: cfg.value.themeCustomHue, tint: cfg.value.themeCustomTint, second: cfg.value.themeSecond, hue2: cfg.value.themeSecondHue });
-  if (cfg.status === 'fulfilled') Rail.use(cfg.value.railOrder);
+  if (cfg.status === 'fulfilled') { Rail.use(cfg.value.railOrder); lockNotice(cfg.value.vault); }
   SportsView.renderNav(cfg.status === 'fulfilled' ? cfg.value.sportsTabs : ['nba']);
 }).finally(() => { route(); offerRecovery(); });
+
+/** The logins are sealed (src/lib/secrets.js) and the system's password storage hasn't opened: said on every page until it has, as
+ *  Live TV and streams look "not set up" meanwhile. */
+function lockNotice(v) {
+  const old = document.getElementById('lockNote'); if (old) old.remove();
+  if (!v || (v.status !== 'locked' && v.status !== 'opening') || (v.status === 'locked' && !v.locked.length)) return;
+  const app = APPINFO.desktop && APPINFO.desktop.app;
+  document.getElementById('bar').after(h('div', { class: 'locknote', id: 'lockNote', role: 'status' },
+    h('span', {}, h('b', {}, v.status === 'opening' ? `Waiting for ${v.store}. ` : 'Your saved logins are locked. '),
+      v.status === 'opening' ? 'If it’s asking for a password, enter it there. Your logins come back by themselves.' : `${v.reason ? `${v.reason[0].toUpperCase()}${v.reason.slice(1)}. ` : ''}Nothing is lost: they come back when it opens.`),
+    v.status === 'locked' && app && h('button', { class: 'btn sm', onclick: () => api('/app/restart', {}).then(() => toast('Restarting StreamSnap…'), (e) => toast(e.message)) }, 'Try again')));
+}
 
 /**
  * The app stopped while something was playing (a crash: closing the window on purpose clears this). After the window reloads

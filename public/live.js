@@ -104,6 +104,9 @@ const Live = (() => {
     root.replaceChildren(h('div', { class: 'tv' }, h('div', { class: 'skel tv-skel-pre' }), h('div', { class: 'skel tv-skel-grid' })));
     try { [data, cfg] = await Promise.all([api('/live/browse'), api('/config')]); }
     catch (e) { return root.replaceChildren(h('div', { class: 'live-empty' }, h('h2', {}, 'Couldn’t load Live TV'), h('p', { class: 'subtle' }, e.message), h('div', { class: 'row2', style: 'justify-content:center' }, h('button', { class: 'btn', onclick: view }, 'Try again'), h('a', { class: 'btn ghost', href: '#/settings/live' }, 'Settings')))); }
+    if (!data.configured && cfg.vault && cfg.vault.locked.length) {   // (the note above says why, and what brings them back)
+      return root.replaceChildren(h('div', { class: 'live-empty' }, h('h2', {}, 'Live TV is waiting for your login'), h('p', { class: 'subtle' }, 'Your provider’s username and password are saved, but locked right now.')));
+    }
     if (!data.configured) {
       return root.replaceChildren(h('div', { class: 'live-empty' }, h('h2', {}, 'Live TV isn’t set up yet'),
         h('p', { class: 'subtle' }, 'Add your Xtream server, username and password in Settings to watch live channels.'), h('a', { class: 'btn', href: '#/settings/live/providers' }, 'Open Settings')));

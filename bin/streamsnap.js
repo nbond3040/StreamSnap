@@ -94,7 +94,23 @@ async function currentElectron() {
 if (args.includes('--no-open') || args.includes('--browser')) serve();
 else currentElectron().then(() => { if (!runElectron()) serve(); });
 
-function serve() {
+/** Without the window there is no Electron to ask the password storage for the logins' key: a short one is started just for that. */
+async function unlock() {
+  const secrets = require('../src/lib/secrets'), { exists } = require('../desktop/vault.cjs');
+  if (!exists(config.dir)) return;
+  let electron = ''; try { electron = require('electron'); } catch { /* not installed */ }
+  const v = typeof electron !== 'string' || !electron ? null : await new Promise((resolve) => {
+    const child = spawn(electron, [...(process.platform === 'linux' ? ['--ozone-platform=headless', '--no-sandbox'] : []), path.join(ROOT, 'desktop', 'main.cjs'), '--unlock-vault'], { stdio: ['ignore', 'ignore', 'ignore', 'pipe'] });
+    let out = ''; child.stdio[3].on('data', (d) => { out += d; });
+    const t = setTimeout(() => { console.log('Waiting for the password storage (it may be asking for its password)…'); }, 4000), stop = setTimeout(() => child.kill('SIGKILL'), 120000);
+    child.on('error', () => resolve(null)); child.on('close', () => { clearTimeout(t); clearTimeout(stop); try { resolve(JSON.parse(out)); } catch { resolve(null); } });
+  });
+  secrets.unlock(v || { status: 'locked', reason: electron ? 'the password storage didn’t answer' : 'opening them needs Electron (npm install)' });
+  if (secrets.report().status !== 'sealed') console.error(`StreamSnap: your saved logins stay locked: ${secrets.report().reason}`);
+}
+
+async function serve() {
+  await unlock();
   const server = createServer(port);
   server.listen(port, '127.0.0.1', () => {
     const url = `http://127.0.0.1:${port}/`;

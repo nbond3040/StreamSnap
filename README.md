@@ -67,7 +67,7 @@ The Flatpak builds its own ffmpeg; for the RPM and AppImage install `ffmpeg` (Fe
 - Audio verification: with ffmpeg installed, candidates whose audio tracks are all in another language are dropped
 - Movie pages list the rest of their franchise (sequels, prequels, spin-offs) when you add a free TMDB API key in Settings
 - Subtitles in your language (OpenSubtitles addon), library, continue-watching with resume, watched marks
-- Keys stay on the server and in `~/.config/streamsnap/config.json` (mode 0600); the browser never sees them
+- Keys, usernames and passwords are encrypted: the key to them is held by the system's password storage (KWallet or GNOME Keyring on Linux, the Windows account on Windows), so `~/.config/streamsnap/config.json` or a copy of it shows none of them. On a computer without password storage they stay in that file, readable only by your account, and Settings → Accounts says so. The window never sees them either way
 
 ## Third-party
 - `public/vendor/qrcode.js`: QR Code Generator for JavaScript by Kazuhiko Arase, MIT licence (header kept in the file).

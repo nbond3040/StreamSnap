@@ -9,6 +9,7 @@ const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { Readable } = require('stream');
 const config = require('./config');
+const secrets = require('./secrets');
 const diag = require('./diag');
 
 const PAD_BEFORE = 30 * 1000, PAD_AFTER = 2 * 60 * 1000;   // programme recordings start a little early and end a little late
@@ -51,7 +52,7 @@ function freeBytes(dir) {
 
 // ---------- shared: what the browser sees ----------
 function publicJob(j, kind) {
-  const { src, file, ...rest } = j;
+  const { src, sealedSrc, file, ...rest } = j;
   const live = rates.get(j.id);
   let kbps = 0;
   if (live && live.length > 1) { const [t0, b0] = live[0], [t1, b1] = live[live.length - 1]; if (t1 > t0) kbps = Math.round(((b1 - b0) * 8) / (t1 - t0)); }
@@ -77,13 +78,24 @@ function find(id) {
 }
 
 // ---------- downloads ----------
+// A download's address can hold the Real-Debrid key (Torrentio's do): sealed like the logins (lib/secrets.js), and forgotten once the
+// file is here.
+const hide = (id, src) => { const s = src && secrets.seal(`download:${id}`, src); return s ? { sealedSrc: s } : { src }; };
+const srcOf = (j) => { const s = j.src || secrets.open(`download:${j.id}`, j.sealedSrc); if (!s) throw Object.assign(new Error('This download’s link is locked. It continues once your logins are unlocked.'), { fatal: true }); return s; };
+/** The ones written down before that. */
+function sealSources() {
+  const todo = (j) => j.src && (j.status === 'done' || secrets.report().status === 'sealed');
+  if (!load().downloads.some(todo)) return;
+  mutate((d) => { for (const j of d.downloads.filter(todo)) { const src = j.src; delete j.src; if (j.status !== 'done') Object.assign(j, hide(j.id, src)); } });
+}
+
 /** Queue a download. `src` is the stream's URL on the provider; `resolve(src)` turns it into the direct link when needed. */
 function addDownload({ title, subtitle, resolution, size, meta, src, filename }) {
   const id = newId();
   const ext = (/\.(mkv|mp4|avi|webm|mov|m4v|ts)$/i.exec(filename || '') || [, 'mkv'])[1].toLowerCase();
   const base = safeName(subtitle ? `${title} - ${subtitle}` : title);
   const file = path.join(sub('Downloads'), `${base} [${resolution}] ${id.slice(0, 4)}.${ext}`);
-  const job = { id, title, subtitle: subtitle || '', resolution, total: size || 0, bytes: 0, meta: meta || {}, src, file, status: 'queued', error: '', at: Date.now() };
+  const job = { id, title, subtitle: subtitle || '', resolution, total: size || 0, bytes: 0, meta: meta || {}, ...hide(id, src), file, status: 'queued', error: '', at: Date.now() };
   mutate((d) => { d.downloads.unshift(job); });
   return publicJob(job, 'dl');
 }
@@ -100,7 +112,7 @@ async function downloadOne(job, resolve) {
       let have = 0;
       try { have = fs.statSync(part).size; } catch { /* fresh */ }
       try {
-        const url = await resolve(job.src);
+        const url = await resolve(srcOf(job));
         const r = await fetch(url, { headers: have ? { range: `bytes=${have}-` } : {}, signal: ac.signal });
         if (!r.ok || !r.body) throw new Error(`The provider answered ${r.status}`);
         if (have && r.status !== 206) have = 0;                                        // server ignored Range: start over
@@ -117,7 +129,7 @@ async function downloadOne(job, resolve) {
         await new Promise((ok, bad) => { body.on('error', bad); out.on('error', bad); out.on('finish', ok); body.pipe(out); });
         if (job.total && got < job.total) throw new Error('The connection dropped before the file finished.');
         fs.renameSync(part, job.file);
-        patch('downloads', job.id, { status: 'done', bytes: got, total: job.total || got, error: '' });
+        patch('downloads', job.id, { status: 'done', bytes: got, total: job.total || got, error: '', src: undefined, sealedSrc: undefined });
         return;
       } catch (e) {
         if (ac.signal.aborted || e.fatal || ++attempt > 4) throw e;
@@ -309,4 +321,4 @@ function serveFile(req, res, id) {
   rs.pipe(res);
 }
 
-module.exports = { remux, list, find, addDownload, pumpDownloads, pauseDownload, resumeDownload, schedule, tick, stopRecording, remove, serveFile, rootDir, active };
+module.exports = { sealSources, remux, list, find, addDownload, pumpDownloads, pauseDownload, resumeDownload, schedule, tick, stopRecording, remove, serveFile, rootDir, active };

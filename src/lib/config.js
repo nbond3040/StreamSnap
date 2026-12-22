@@ -4,6 +4,7 @@ const os = require('os');
 const path = require('path');
 const HomePlan = require('../../public/homeplan');
 const Rail = require('../../public/rail');
+const secrets = require('./secrets');
 
 /** Where settings and data live: ~/.config/streamsnap; on Windows %APPDATA%\StreamSnap, unless an earlier version already made
  *  ~/.config/streamsnap there (that one keeps being used, so nothing is lost). */
@@ -100,7 +101,7 @@ function writeJson(file, value) {
 }
 
 function loadConfig() {
-  const cfg = { ...DEFAULTS, ...readJson(configFile, {}) };
+  const cfg = { ...DEFAULTS, ...secrets.reveal(readJson(configFile, {})) };
   if (!cfg.windowSystemSet) cfg.windowSystem = DEFAULTS.windowSystem;   // never chosen: the current default, not one saved along the way
   if (!cfg.livePlaybackSet) cfg.livePlayback = DEFAULTS.livePlayback;
   // 60 fps channels at 30, noted by an earlier rule (one burst was enough, also one from a window that was only out of sight): measured afresh
@@ -122,9 +123,11 @@ function saveConfig(patch) {
   // (only leagues there are, each once, in the order the viewer put them)
   if (Array.isArray(next.sportsTabs)) { const known = require('./leagues'); next.sportsTabs = next.sportsTabs.map(String).filter((k, i, a) => known.get(k) && a.indexOf(k) === i).slice(0, 8); }
   next.homeSections = HomePlan.clean(next.homeSections); next.railOrder = Rail.clean(next.railOrder);
-  writeJson(configFile, next);
+  writeJson(configFile, secrets.conceal(next, readJson(configFile, {}), Object.keys(patch).filter((k) => typeof patch[k] === 'string')));
   return next;
 }
+/** The password storage opened: logins still readable in the file are sealed now. */
+function sealSecrets() { if (!secrets.loose(readJson(configFile, {}))) return false; saveConfig({}); return true; }
 
 const DATA_DEFAULTS = { library: [], progress: {}, watched: {}, pinned: [], liveFavorites: [], liveHiddenCats: [], skips: {} };
 // Timed: data.json grows with watch history, and reading or writing it holds up every stream for that long (logged when slow).
@@ -132,4 +135,4 @@ const timed = (name, fn) => require('./diag').timeSync(name, fn, 15);
 function loadData() { return timed('read data.json', () => ({ ...DATA_DEFAULTS, ...readJson(dataFile, {}) })); }
 function saveData(data) { timed('write data.json', () => writeJson(dataFile, data)); }
 
-module.exports = { DEFAULTS, loadConfig, saveConfig, loadData, saveData, dir, homeDir, systemLanguage };
+module.exports = { DEFAULTS, loadConfig, saveConfig, sealSecrets, loadData, saveData, dir, homeDir, systemLanguage };

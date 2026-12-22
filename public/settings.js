@@ -242,6 +242,16 @@ async function settings(sectionId, focusId) {
     }, (e) => el.replaceChildren(h('span', { class: 'subtle' }, e.message)));
     return el;
   }
+  // ---- how the logins are kept (src/lib/secrets.js) ----
+  const vault = () => cfg.vault || { status: 'file', locked: [] };
+  const kept = () => ({ sealed: `Encrypted with ${vault().store}.`, opening: 'Waiting to be unlocked.', locked: 'Locked right now.' }[vault().status] || 'Kept on this computer only.');
+  const vaultHint = () => {
+    const v = vault(), here = info.desktop && info.desktop.app;
+    if (v.status === 'sealed') return `Keys, usernames and passwords are encrypted, and ${v.store} holds the key. The settings file, or a copy of it, shows none of them.`;
+    if (v.status === 'opening') return `Waiting for ${v.store}: it may be asking for its own password in another window.`;
+    if (v.status === 'locked') return `They’re saved, but couldn’t be unlocked: ${v.reason}. Try again once it’s open. A login you type in now is used, and encrypted later.`;
+    return here ? `Not encrypted: ${v.reason || 'this computer has no password storage running'}. They’re in a file only your account can read. With KWallet or GNOME Keyring running, StreamSnap encrypts them by itself at its next start.` : 'In a file only your account can read. The desktop app encrypts them with the system’s password storage.';
+  };
   const nProv = () => ['xtreamUrl', 'xtream2Url'].filter((k) => cfg[k]).length;
   const S = [
     // General
@@ -277,12 +287,14 @@ async function settings(sectionId, focusId) {
       render: () => HomeEdit.render(cfg, save) },
     // Accounts
     { id: 'realDebridKey', sec: 'accounts', group: 'Streaming', label: 'Real-Debrid API key', keys: 'rd token api key debrid account login',
-      hint: () => (cfg.hasRealDebridKey ? `Saved (ends ${cfg.realDebridKeyHint}). Stored only on this computer.` : 'From real-debrid.com/apitoken. Stored only on this computer.'),
+      hint: () => (cfg.hasRealDebridKey ? `Saved${cfg.realDebridKeyHint ? ` (ends ${cfg.realDebridKeyHint})` : ''}. ${kept()}` : 'From real-debrid.com/apitoken.'),
       render: () => secret('realDebridKey', 'Real-Debrid API key', 'Paste your API token', cfg.hasRealDebridKey) },
     { id: 'tmdbKey', sec: 'accounts', group: 'Streaming', label: 'TMDB API key (optional)', keys: 'tmdb movie database collection sequels filmography key',
       hint: 'Adds a collection row (sequels, prequels, spin-offs) to movie pages and full filmographies. A free TMDB account gives you a key.',
       render: () => secret('tmdbKey', 'TMDB API key', 'themoviedb.org/settings/api', cfg.hasTmdbKey,
         cfg.hasTmdbKey && h('button', { type: 'button', class: 'btn ghost sm', onclick: async () => { if (await save({ tmdbKey: '', clearTmdbKey: true })) render(); } }, 'Remove')) },
+    { id: 'vault', sec: 'accounts', group: 'Your logins', label: { sealed: 'Your logins are encrypted', opening: 'Your logins are waiting to be unlocked', locked: 'Your logins are locked' }[vault().status] || 'How your logins are kept', hint: vaultHint, keys: 'password security encryption encrypted keyring kwallet gnome keyring wallet safe secret login lock',
+      render: () => (vault().status === 'locked' && info.desktop && info.desktop.app ? h('button', { type: 'button', class: 'btn ghost sm', onclick: async () => { try { await api('/app/restart', {}); toast('Restarting StreamSnap…'); } catch (e) { toast(e.message); } } }, 'Try again') : null) },
     { id: 'torrentioUrl', sec: 'accounts', adv: true, short: 'Torrentio config', label: 'Torrentio config URL', keys: 'torrentio manifest addon providers sources',
       hint: 'Torrentio has no API key. Leave blank to use the defaults.', render: () => text('torrentioUrl', 'Torrentio config URL', 'https://torrentio.strem.fun/…/manifest.json') },
     // Movies & Shows
@@ -360,7 +372,7 @@ async function settings(sectionId, focusId) {
   const live = () => S.filter((it) => !it.when || it.when());
   const hay = (it) => [it.label, typeof it.hint === 'string' ? it.hint : '', it.keys, it.group, secName(it.sec)].join(' ').toLowerCase();
   const STATUS = {
-    accounts: () => (cfg.hasRealDebridKey ? 'Real-Debrid connected' : 'Add your Real-Debrid key to start streaming'),
+    accounts: () => (vault().locked.includes('realDebridKey') ? 'Your logins are locked right now' : cfg.hasRealDebridKey ? 'Real-Debrid connected' : 'Add your Real-Debrid key to start streaming'),
     movies: () => 'What Play picks, and what happens while you watch',
     live: () => '',
   };
