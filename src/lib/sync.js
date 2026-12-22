@@ -13,6 +13,7 @@ const diag = require('./diag');
 const doc = require('./syncdoc');
 const HomePlan = require('../../public/homeplan');
 const { OFFSET } = require('./live-ids');
+const { normalizeBase } = require('./channel-list');
 
 const file = () => path.join(config.dir, 'sync.json');
 const hash = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
@@ -33,7 +34,12 @@ function save() {
 }
 
 /** The providers' fingerprints: [provider 1's, provider 2's] ('' when there is none). */
-const prints = (cfg, group = load().group) => [doc.fingerprint(cfg.xtreamUrl, cfg.xtreamUser, group), doc.fingerprint(cfg.xtream2Url, cfg.xtream2User, group)];
+const prints = (cfg, group = load().group) => [[cfg.xtreamUrl, cfg.xtreamUser], [cfg.xtream2Url, cfg.xtream2User]].map(([url, user]) => {
+  // (the password storage hasn't been opened yet: which provider it is can't be told)
+  if (!url || (cfg.locked || []).length) return '';
+  let base = url; try { base = normalizeBase(url); } catch { /* as it is */ }
+  return doc.fingerprint(base, user, group);
+});
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 /** This computer's own data as items of the document. */
@@ -59,8 +65,10 @@ const idsOf = (m) => Object.fromEntries(doc.PARTS.map((p) => [p, Object.keys(m[p
 
 /** Note what changed on this computer since the last look. */
 function look() {
-  const s = load(), m = mine(config.loadData(), config.loadConfig()), t = Date.now(), next = { v: 1 };
-  for (const p of doc.PARTS) next[p] = doc.note(s.doc[p], m[p], s.held[p] || [], t, { first: s.first });
+  const s = load(), cfg = config.loadConfig(), m = mine(config.loadData(), cfg), t = Date.now(), next = { v: 1 }, fps = prints(cfg);
+  // (another login for a provider, or none: its favorites are gone from here, not taken off the list)
+  const had = (p) => (p === 'favs' ? (s.held.favs || []).filter((id) => fps.includes(id.split(':')[0])) : s.held[p] || []);
+  for (const p of doc.PARTS) next[p] = doc.note(s.doc[p], m[p], had(p), t, { first: s.first });
   const held = idsOf(m), changed = doc.PARTS.some((p) => next[p] !== s.doc[p]);
   if (!changed && !s.first && same(held, s.held)) return false;
   s.held = held; s.first = false;
@@ -101,7 +109,7 @@ function apply() {
   // what couldn't be kept as it came (a section this version doesn't know) is no change of the viewer's: noted as held, not as changed
   const now = mine(config.loadData(), config.loadConfig());
   for (const id of ['home', 'menu']) if (patch[id === 'home' ? 'homeSections' : 'railOrder'] && now.prefs[id] && !d.prefs[id].gone) s.doc = { ...s.doc, prefs: { ...s.doc.prefs, [id]: { ...d.prefs[id], v: now.prefs[id].v } } };
-  s.held = idsOf(now); save();
+  s.held = idsOf(now); s.fps = fp.join(); save();
   return touched + Object.keys(patch).length;
 }
 
@@ -118,12 +126,15 @@ function regroup(group) {
 function exchange(body, phone) {
   const s = load();
   look(); regroup(body.group);
+  // (favorites named with another key would be nobody's: the phone changes to this one, and asks again)
+  if (body.group !== s.group) return { id: s.id, name: name(), group: s.group, again: true };
   let brought = 0;
   if (body.doc) {
     const before = JSON.stringify(s.doc);
     s.doc = doc.merge(s.doc, doc.clean(body.doc));
     if (JSON.stringify(s.doc) !== before) { s.rev = rnd(6); brought = apply(); }
   }
+  if (s.fps !== prints(config.loadConfig()).join()) brought += apply();   // (a provider was added: its favorites)
   phone.seen = Date.now(); save();
   if (brought) { diag.log('sync.brought', { changes: brought }); told(); }
   return { id: s.id, name: name(), group: s.group, rev: s.rev, ...(body.since === s.rev ? {} : { doc: s.doc }) };

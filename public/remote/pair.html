@@ -12,7 +12,7 @@
 <main class="pair">
   <img src="/icon.svg" alt="" class="pair-logo">
   <h1>Stream<span>Snap</span> remote</h1>
-  <p id="msg">Enter the 6-digit code shown on the PC in <b>Settings → Phone remote</b>, or scan the QR code there with your camera.</p>
+  <p id="msg">Enter the 6-digit code shown on the PC in <b>Settings → Phone</b>, or scan the QR code there with your camera.</p>
   <form id="f">
     <input id="pin" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]*" maxlength="7" placeholder="000 000" aria-label="Pairing code" autofocus>
     <button class="big">Pair this phone</button>
@@ -20,7 +20,7 @@
   <p id="err" class="err" hidden></p>
 </main>
 <script>
-  if (/expired=1/.test(location.search)) document.getElementById('msg').textContent = 'That QR code has expired or was already used. Scan the new one in Settings → Phone remote, or enter the code shown there.';
+  if (/expired=1/.test(location.search)) document.getElementById('msg').textContent = 'That QR code has expired or was already used. Scan the new one in Settings → Phone, or enter the code shown there.';
   document.getElementById('f').onsubmit = async (e) => {
     e.preventDefault();
     const err = document.getElementById('err');

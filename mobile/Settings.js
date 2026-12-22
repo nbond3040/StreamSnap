@@ -7,6 +7,8 @@ import { COLORS, DEFAULT, hsl, partnerOf, secondMode, swatch } from './palette';
 import { Pick } from './player-parts';
 import { LEAGUES } from './sportsdata';
 import * as diag from './diag';
+import { Computers, Update } from './Connect';
+import { useComputers } from './sync';
 import { Button, C, CD, Choices, F, Section, Segments, Setting, Sheet, Slant, Tap, Toggle, s } from './ui';
 
 function Field({ label, value, change, secret, url, placeholder, max }) {
@@ -19,7 +21,6 @@ function Field({ label, value, change, secret, url, placeholder, max }) {
 }
 // Saved as soon as they change. Logins and keys wait for Save.
 const AUTO = new Set(['autoSource', 'failover', 'buffer', 'multi', 'autoplay', 'quality', 'hdr', 'animeAudio', 'rotate', 'pip', 'nativeLanguage', 'sports']);
-const VERSION = require('./app.json').expo.version;
 const PAGES = [['live', 'Live TV'], ['sports', 'Sports'], ['demand', 'Movies & shows'], ['look', 'Appearance'], ['phone', 'This phone']];
 
 /** A provider on its two colors: its name, and its connections in use right now, as it counts them. */
@@ -102,6 +103,8 @@ function Appearance({ look, later }) {
 
 // (a new look draws every screen anew: this is what Settings comes back to)
 const kept = { page: '', y: 0, draft: null };
+/** Settings opens on this page next. */
+export const showPage = page => { Object.assign(kept, { page, y: 0 }); };
 export default function Settings({ cfg, save, data, edit, look, downloads, page: first }) {
   const [draft, set] = useState(kept.draft || cfg);
   const [page, turn] = useState(first || kept.page || 'live');
@@ -110,6 +113,7 @@ export default function Settings({ cfg, save, data, edit, look, downloads, page:
   const [saving, busy] = useState(false), [sharing, setSharing] = useState(false), [, refresh] = useState(0);
   const start = useRef(kept.y).current;
   useEffect(() => { kept.draft = null; kept.y = 0; }, []);
+  const { computers } = useComputers();
   const at = useRef(0), restyle = look && { value: look.value, set: next => { Object.assign(kept, { page, y: at.current, draft: dirty ? draft : null }); look.set(next); } };
   const recent = report ? diag.events().filter(e => /^(live|vod)\.(fail|playing|why|wait|outage|outage\.end|failover|problem)$/.test(e.type)).slice(-40).reverse() : [];
   const findings = report ? diag.summary() : [];
@@ -186,6 +190,7 @@ export default function Settings({ cfg, save, data, edit, look, downloads, page:
       </>}
       {page === 'look' && restyle && <Appearance look={restyle} later={!!downloads?.job} />}
       {page === 'phone' && <>
+        <Computers /><Update />
         <View style={[rows, { paddingBottom: 14, gap: 4 }]}><View>
           {toggle('rotate', 'Turn movies and shows to landscape')}
           {toggle('pip', 'Picture in picture', 'Keeps playing in a small window when you leave the app.', true)}</View>
@@ -195,9 +200,9 @@ export default function Settings({ cfg, save, data, edit, look, downloads, page:
             <Button text="Playback diagnostics" icon="pulse-outline" onPress={() => showReport(true)} /></Section>
         </View>
         <Button text="Clear viewing history" icon="trash-outline" danger disabled={!data.recent.length && !data.history.length}
-          onPress={() => Alert.alert('Clear your history?', 'Removes recent channels, watched marks and your place in everything.',
+          onPress={() => Alert.alert('Clear your history?', `Removes recent channels, watched marks and your place in everything${computers.length ? `, on ${computers.map(c => c.name).join(' and ')} too` : ''}.`,
             [{ text: 'Cancel', style: 'cancel' }, { text: 'Clear', style: 'destructive', onPress: () => edit(d => ({ ...d, history: [], recent: [] })) }])} />
-        <Text style={s.small}>StreamSnap {VERSION}. Your logins are kept in this phone’s secure storage.</Text>
+        <Text style={s.small}>Your logins are kept in this phone’s secure storage.</Text>
       </>}
     </ScrollView>
     {dirty && <View style={{ paddingHorizontal: 16, paddingVertical: 10 }}>

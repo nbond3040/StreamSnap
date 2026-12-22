@@ -22,7 +22,7 @@ npx expo prebuild --no-install
 
 `withPipActivity.js` lets the activity handle the window changes that picture-in-picture causes, so entering it does not restart the app. The Expo plugin in `withProviderHttp.js` enables native HTTP transport for user-supplied servers. The native setting applies to the app as a whole. StreamSnap checks the per-provider switch before making Xtream requests or opening a live source. Keep HTTPS for other services. The iOS App Transport Security exception may require justification during App Store review.
 
-## Using version 0.6.0
+## Using version 0.7.0
 
 On Android, install the APK over any earlier version with the same package name and signing certificate: logins, favorites, history and downloads stay. Changing a provider's server or username clears only that provider's favorites and recent channels. Uninstalling deletes everything.
 
@@ -60,6 +60,17 @@ The NBA, WNBA, NFL, college football and basketball, NHL and MLB: pick yours in 
 - Tap a person for their other work. Without a key that is their best-known work, checked against each title's credits. A free TMDB key adds the full list, photos and the other films in a series.
 - Home has Keep watching (with the next unwatched episode) and My list. Library has those, downloads and history. Downloads run one at a time while the app is open. Watched marks are per episode. No signed stream address is stored.
 
+### With the computer
+
+- Settings → This phone → Connect a computer keeps My list, your place in everything, watched marks and favorite channels the same as in StreamSnap on the computer (there: Settings → Phone → Turn on syncing). The phone looks for the computer on the network, or takes the address the computer shows, and is let in with a six-digit code.
+- It syncs when the app comes to the front, a few seconds after something changes, and once a minute while the app is open. Away from home it waits. Changes made on both sides meanwhile are put together title by title, the latest one counting.
+- Favorite channels are matched when both have the same provider (server and username). Logins, keys, recent channels and downloads stay on the phone.
+- The code: `syncbook.js` (the phone's library as the shared document), `sync.js` (the network), `../src/lib/syncdoc.js` (the rules both apps share).
+
+### Updates
+
+- On Android the app looks for a newer version on StreamSnap's releases page on GitHub a few times a day, says so on Home, and downloads it when you ask (Settings → This phone, where looking by itself can be turned off). Android then asks before it installs, and only accepts an app signed with the same key.
+
 ### Appearance
 
 Settings → Appearance has the desktop's colors, a main and second color of your own, dark, light or like the phone, and a true black background. Choices are kept the moment you make them; logins and keys once you press Save.
@@ -70,7 +81,7 @@ Settings → This phone → Playback diagnostics lists what Live TV and the play
 
 ### Differences from desktop
 
-The phone plays with its own decoders. What needs FFmpeg or a running server isn't there: sound conversion for DTS and TrueHD, two providers kept in step side by side (the desktop's other mode), recording, the phone remote, external players, automatic subtitle alignment and GPU upscaling. Library and history are separate on each device.
+The phone plays with its own decoders. What needs FFmpeg or a running server isn't there: sound conversion for DTS and TrueHD, two providers kept in step side by side, rewinding live TV, recording, the phone remote, external players, automatic subtitle alignment and GPU upscaling.
 
 ## Device checks
 

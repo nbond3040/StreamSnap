@@ -12,11 +12,14 @@ import { changeProvider, feedsFor, library, networks, progress } from './model';
 import { cleanPartials, localSource, useDownloads } from './downloads';
 import { remembered } from './memory';
 import { league } from './sportsdata';
+import { useSync } from './sync';
+import { useUpdateChecks } from './updates';
+import { UpdateBar } from './Connect';
 import { Live, useChannels } from './Live';
 import { Discover, Details, Library, Sources } from './Discover';
 import Home from './Home';
 import { Sports } from './Sports';
-import Settings from './Settings';
+import Settings, { showPage } from './Settings';
 import LivePlayer from './LivePlayer';
 import FilmPlayer from './FilmPlayer';
 import './diag'; // the phone's diagnostics log: starts recording with the app
@@ -69,6 +72,8 @@ function Shell({ initial, remember, look }) {
     writes.current = writes.current.then(() => Storage.setItem(libraryKey, JSON.stringify(data)))
       .catch(() => Alert.alert('Could not save your library'));
   }, [data]);
+  useSync({ cfg, data, edit, watching: !!session });
+  useUpdateChecks();
   function navigate(id, key) { choose(id); if (key) (id === 'sports' ? setSport : setKind)(key); open(null); find(null); }
   async function save(next, stay = false) {
     await SecureStore.setItemAsync(configKey, JSON.stringify(next));
@@ -152,6 +157,7 @@ function Shell({ initial, remember, look }) {
             <Settings {...shared} page="demand" save={save} look={look} />
           </View>}
         </View>
+        {tab === 'home' && !page && !session && <UpdateBar open={() => { showPage('phone'); navigate('settings'); }} />}
         {downloads.job && <View style={[s.row, { marginHorizontal: 12, marginVertical: 6, paddingLeft: 16, paddingRight: 4, borderRadius: 14, backgroundColor: C.s2 }]}>
           <View style={[s.flex, { gap: 6, paddingVertical: 10 }]}><View style={s.spaced}><Text style={[s.name, s.flex]} numberOfLines={1}>{downloads.job.name}</Text>
             <Text style={s.text}>{downloads.job.progress}</Text></View>

@@ -23,5 +23,5 @@ function syncCard() {
     timer = setTimeout(async () => { if (body.isConnected) draw(await api('/remote/info').catch(() => r)); }, 5000);   // (a phone was added, or a new code)
   }
   api('/remote/info').then(draw).catch((e) => body.replaceChildren(h('p', { class: 'subtle' }, e.message)));
-  return body;
+  return h('div', {}, h('h2', { style: 'padding:0 0 12px' }, 'Sync with the phone app'), body);
 }

@@ -117,7 +117,7 @@ function progress(history, title, episode, position, duration, done = false, rel
   if (!done && (!Number.isFinite(position) || position < 1)) return history;
   const key = mediaId(title, episode);
   const record = { ...compact(title, episode), key, position: done ? 0 : Math.floor(position),
-    duration: Number.isFinite(duration) ? Math.floor(duration) : 0, done };
+    duration: Number.isFinite(duration) ? Math.floor(duration) : 0, done, at: Date.now() };
   // The release that was playing, so resuming picks the same file (its timing and subtitles match).
   if (release && !done) record.release = String(release).slice(0, 300);
   return [record, ...history.filter(r => r.key !== key)].slice(0, 500);

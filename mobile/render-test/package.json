@@ -3,7 +3,7 @@
   "private": true,
   "description": "Runs the phone app's screens in Node with the native modules replaced by fakes (no emulator needed).",
   "scripts": {
-    "test": "node --test --test-concurrency=1 app.test.js film.test.js live.test.js"
+    "test": "node --test --test-concurrency=1 app.test.js film.test.js live.test.js connect.test.js"
   },
   "devDependencies": {
     "@babel/core": "^8.1.7",

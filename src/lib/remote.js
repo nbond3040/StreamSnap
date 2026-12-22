@@ -170,7 +170,7 @@ async function handle(req, res) {
     freshCodes();
     const { pin } = await readBody(req);
     if (String(pin || '') === st.pin) { pair(req, res); return json(res, 200, { ok: true }); }
-    return json(res, 403, { error: 'That code isn’t right. Check Settings → Phone remote on the PC.' });
+    return json(res, 403, { error: 'That code isn’t right. Check Settings → Phone on the PC.' });
   }
   // No code needed (Settings > Phone remote, the default): a phone on the home network that opens the remote is let in at once
   if (u.pathname === '/' || u.pathname === '/index.html') {
@@ -178,7 +178,7 @@ async function handle(req, res) {
     return page(dev ? 'index.html' : 'pair.html');
   }
 
-  if (!dev) return json(res, 401, { error: 'This phone isn’t paired. Scan the QR code in Settings → Phone remote on the PC.' });
+  if (!dev) return json(res, 401, { error: 'This phone isn’t paired. Scan the QR code in Settings → Phone on the PC.' });
   if (Date.now() - (dev.seen || 0) > 60000) { const list = devices(); const d = list.find((x) => x.id === dev.id); if (d) { d.seen = Date.now(); saveDevices(list); } }
 
   if (u.pathname === '/r/state') return json(res, 200, { app: st.app.size > 0, ...(st.latest && Date.now() - st.latest.at < 15000 ? st.latest : { kind: 'idle' }) });
