@@ -10,6 +10,8 @@
                it keeps having. It goes back to normal once a week passes without them. */
 const store = require('./jsonstore').createStore('live-history', { max: 3000, ttl: 14 * 86400000 });
 
+const { providerOf, keyOf } = require('./live-ids');
+
 const HALF_LIFE = 3 * 86400000, DAY = 86400000, WEEK = 7 * DAY;
 const weight = (age) => Math.pow(0.5, age / HALF_LIFE);
 const pending = new Map();   // provider -> watched ms not yet saved (saved once a minute: not on every tick)
@@ -82,7 +84,7 @@ function penalty(p, all = [0, 1]) {
 /** The penalty() of the provider channel `id` is on (worked out once a minute: rankings ask for thousands of channels). */
 let cached = { at: 0, by: new Map() };
 function penaltyFor(id) {
-  const p = require('./providers').providerOf(id);
+  const p = providerOf(id);
   if (Date.now() - cached.at > 60000) cached = { at: Date.now(), by: new Map() };
   if (!cached.by.has(p)) cached.by.set(p, penalty(p));
   return cached.by.get(p);
@@ -90,7 +92,7 @@ function penaltyFor(id) {
 
 /** A real stall on channel `id`. */
 function stall(id) {
-  const k = `c:${Number(id)}`, now = Date.now();
+  const k = `c:${keyOf(id)}`, now = Date.now();
   const list = (store.get(k) || []).filter((t) => now - t < WEEK);
   if (list.length && now - list[list.length - 1] < 20000) return;   // the same hiccup reported twice
   list.push(now);
@@ -98,20 +100,20 @@ function stall(id) {
 }
 /** Ranking points off channel `id` for stalling while watched this week: 3 a stall, at most 15. */
 function stallPenalty(id) {
-  const now = Date.now(), n = (store.get(`c:${Number(id)}`) || []).filter((t) => now - t < WEEK).length;
+  const now = Date.now(), n = (store.get(`c:${keyOf(id)}`) || []).filter((t) => now - t < WEEK).length;
   return Math.min(15, n * 3);
 }
 /** Extra seconds of cushion for channel `id`: 0, 10 (stalled 3+ times this week) or 20 (6+). */
 function cushion(id) {
-  const now = Date.now(), n = (store.get(`c:${Number(id)}`) || []).filter((t) => now - t < WEEK).length;
+  const now = Date.now(), n = (store.get(`c:${keyOf(id)}`) || []).filter((t) => now - t < WEEK).length;
   return n >= 6 ? 20 : n >= 3 ? 10 : 0;
 }
 
 /** The viewer's audio delay for channel `id`, ms (positive: the sound later). Copies of a channel carry the sound at their own offset,
  *  so it's kept per channel, and a switch to another copy uses that copy's own. */
-const audioDelay = (id) => Number(store.get(`ad:${Number(id)}`)) || 0;
-function setAudioDelay(id, ms) { store.set(`ad:${Number(id)}`, ms == null ? null : Math.max(-3000, Math.min(3000, Math.round(ms) || 0)), 365 * DAY); }
+const audioDelay = (id) => Number(store.get(`ad:${keyOf(id)}`)) || 0;
+function setAudioDelay(id, ms) { store.set(`ad:${keyOf(id)}`, ms == null ? null : Math.max(-3000, Math.min(3000, Math.round(ms) || 0)), 365 * DAY); }
 /** Set by the viewer for this channel (null: cleared, back to automatic). */
-const hasAudioDelay = (id) => store.get(`ad:${Number(id)}`) != null;
+const hasAudioDelay = (id) => store.get(`ad:${keyOf(id)}`) != null;
 
 module.exports = { answered, answerMs, audioDelay, setAudioDelay, hasAudioDelay, watched, incident, reliability, penalty, penaltyFor, stall, stallPenalty, cushion, flush, _store: store, _reset() { pending.clear(); lastSave = 0; cached = { at: 0, by: new Map() }; } };

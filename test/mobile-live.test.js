@@ -1,0 +1,235 @@
+'use strict';
+// The phone's live engine (mobile/liveengine.js) with a pretend clock, providers and player: which copy plays, and what happens
+// when it dies. The same scenes as the desktop's failover tests.
+const { test, beforeEach } = require('node:test');
+const assert = require('node:assert/strict');
+const os = require('node:os'), path = require('node:path');
+process.env.STREAMSNAP_HOME = path.join(os.tmpdir(), `streamsnap-mobile-live-${process.pid}`);
+const engine = require('../mobile/liveengine');
+const history = require('../src/lib/livehistory');
+const marks = require('../src/lib/chanmarks');
+
+// chosen copies: two on provider 1, one on provider 2
+const A = { id: '0:1', slot: 0, name: 'US: ESPN FHD', label: 'ESPN' }, A2 = { id: '0:2', slot: 0, name: 'US: ESPN HD', label: 'ESPN' }, B = { id: '1:7', slot: 1, name: 'US: ESPN HD', label: 'ESPN' };
+let t, timers;
+const clock = { now: () => t, set: (fn, ms = 0) => { const x = { at: t + ms, fn }; timers.push(x); return x; }, clear: (x) => { timers = timers.filter((y) => y !== x); } };
+const settled = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
+/** Let `ms` of the pretend time go by. */
+async function pass(ms) {
+  const end = t + ms;
+  for (;;) { await settled(); const next = timers.filter((x) => x.at <= end).sort((a, b) => a.at - b.at)[0]; if (!next) break; clock.clear(next); t = Math.max(t, next.at); next.fn(); }
+  t = end; await settled();
+}
+function setup(world = {}) {
+  const log = [], w = { answer: {}, conn: { 0: { active: 0, max: 1 }, 1: { active: 0, max: 1 } }, ...world };
+  const e = engine.createEngine({ clock, log: (type, f) => log.push({ type, ...f }), change: () => {}, provider: (c) => ['Alpha', 'Beta'][c.slot], failover: () => w.failover !== false,
+    ask: async (c) => w.answer[c.id] || w.answer[c.slot] || { kind: 'live', status: 200, active: 1, max: 1 }, connections: async (c) => w.conn[c.slot] });
+  return { e, w, log, on: () => `${e.state.view} ${e.state.channel && e.state.channel.id}` };
+}
+/** Watch for `s` seconds, then the player gives up. */
+async function dies(x, s = 60, f = {}) { if (s) { x.e.playing(1500); await pass(s * 1000); } x.e.failed({ reason: 'Player error', playedS: s, ...f }); await settled(); }
+beforeEach(() => { t = 1.8e12; timers = []; engine._reset(); for (const s of [history._store, marks._store]) s.reset(); history._reset(); });
+
+test('the best copy plays, whichever provider it is on', async () => {
+  const x = setup();
+  x.e.start(A, [A, A2, B]);
+  assert.equal(x.on(), 'play 0:1');
+  marks.record(A.id, { height: 720, fps: 30, kbps: 3000 }); marks.record(B.id, { height: 1080, fps: 60, kbps: 8000 });
+  await pass(2000);
+  x.e.start(A, [A, A2, B]);
+  assert.equal(x.on(), 'play 1:7');
+  await pass(2000);
+  x.e.start(A, [A, A2, B], { first: A2 });   // chosen from the list of feeds
+  assert.equal(x.on(), 'play 0:2');
+});
+
+test('a provider that keeps letting the viewer down goes behind the other one', () => {
+  for (const p of [0, 1]) history.watched(p, 2 * 3600000);
+  for (let i = 0; i < 12; i++) history.incident(0, 'fail');
+  history._reset();
+  const x = setup();
+  x.e.start(A2, [A2, B]);
+  assert.equal(x.on(), 'play 1:7');
+});
+
+test('a cut line is started once more, then the other provider takes over and says so', async () => {
+  const x = setup();
+  x.e.start(A, [A, A2, B]);
+  await dies(x);
+  assert.equal(x.on(), 'play 0:1');
+  assert.equal(x.e.state.moved, null);
+  await dies(x, 20);
+  assert.equal(x.on(), 'play 1:7');
+  assert.deepEqual([x.e.state.moved.title, x.e.state.moved.text, x.e.state.moved.back], ['Alpha stopped sending.', 'Now on Beta.', 'Go back to Alpha']);
+  x.e.playing(1200);
+  assert.equal(history.reliability(0).incidents, 1);
+  await pass(11000);
+  assert.equal(x.e.state.moved, null);
+  x.e.pick(A);
+  assert.equal(x.on(), 'play 0:1');
+});
+
+test('a dead channel and a "coming up" card: the next copy at once, and nothing said when there was no picture', async () => {
+  for (const kind of ['missing', 'placeholder']) {
+    engine._reset();
+    const x = setup({ answer: { '0:1': { kind, status: kind === 'missing' ? 404 : 200 } } });
+    x.e.start(A, [A, A2, B]);
+    await dies(x, 0);
+    assert.equal(x.on(), 'play 1:7', kind);
+    assert.equal(x.e.state.moved, null);
+    x.e.start(A, [A, A2, B]);   // and it isn't first the next time
+    assert.notEqual(x.e.state.channel.id, '0:1');
+  }
+  engine._reset();
+  const x = setup({ answer: { '0:1': { kind: 'placeholder', status: 200 } } });
+  x.e.start(A, [A]);
+  await dies(x, 0);
+  assert.equal(x.e.state.view, 'error');
+  assert.match(x.e.state.text, /coming up/);
+});
+
+test('every connection in use: it waits, and starts the moment one is free', async () => {
+  const x = setup({ answer: { 0: { kind: 'refused', status: 460, active: 1, max: 1 } }, conn: { 0: { active: 1, max: 1 } } });
+  x.e.start(A, [A, A2]);
+  await dies(x, 0);
+  assert.equal(x.on(), 'wait 0:1');
+  assert.deepEqual([x.e.state.active, x.e.state.max], [1, 1]);
+  await pass(20000);
+  assert.equal(x.on(), 'wait 0:1');
+  x.w.conn[0] = { active: 0, max: 1 };
+  await pass(3100);
+  assert.equal(x.on(), 'play 0:1');
+  // refused again and again: it says so in the end
+  x.w.conn[0] = { active: 1, max: 1 };
+  await dies(x, 0);
+  await pass(95000);
+  assert.equal(x.e.state.view, 'error');
+  assert.match(x.e.state.text, /Alpha is refusing the stream \(1 of 1 connection in use\)/);
+});
+
+test('every connection in use, and the other provider has it: that one after 8 seconds, or at once if it was playing', async () => {
+  const full = { answer: { 0: { kind: 'refused', status: 460, active: 1, max: 1 } }, conn: { 0: { active: 1, max: 1 }, 1: { active: 0, max: 1 } } };
+  let x = setup(full);
+  x.e.start(A, [A, A2, B]);
+  await dies(x, 0);
+  assert.equal(x.on(), 'wait 0:1');
+  await pass(6500);
+  assert.equal(x.on(), 'wait 0:1');
+  await pass(3000);
+  assert.equal(x.on(), 'play 1:7');
+  engine._reset();
+  x = setup(full);
+  x.e.start(A, [A, A2, B]);
+  await dies(x, 300);
+  assert.equal(x.on(), 'play 1:7');
+  assert.equal(x.e.state.moved.title, 'Alpha refused the stream.');
+});
+
+test('nobody answers: it keeps asking, and starts again on whichever comes back first', async () => {
+  const x = setup({ answer: { 0: { kind: 'network' }, 1: { kind: 'network' } }, conn: {} });
+  x.e.start(A, [A, A2, B]);
+  await dies(x, 100);
+  assert.equal(x.on(), 'play 1:7');
+  await dies(x, 0);
+  assert.equal(x.on(), 'outage 0:1');
+  assert.equal(x.e.state.both, true);
+  await pass(60000);
+  assert.equal(x.on(), 'outage 0:1');
+  x.w.answer = {}; x.w.conn[1] = { active: 0, max: 1 };
+  await pass(3100);
+  assert.equal(x.on(), 'play 1:7');
+  x.e.playing(900);
+  assert.ok(x.log.some((l) => l.type === 'live.outage.end' && l.back));
+  assert.equal(history.reliability(0).incidents + history.reliability(1).incidents, 1);   // (only the move to Beta before it, which hadn't played: the last blame)
+});
+
+test('it gives up on an outage after 15 minutes, and the button asks at once', async () => {
+  const x = setup({ answer: { 0: { kind: 'network' } }, conn: {} });
+  x.e.start(A, [A]);
+  await dies(x, 0);
+  assert.equal(x.on(), 'outage 0:1');
+  x.w.conn[0] = { active: 0, max: 1 };
+  x.e.tryNow(); await settled();
+  assert.equal(x.on(), 'play 0:1');
+  x.w.conn = {};
+  await dies(x, 0);
+  await pass(16 * 60000);
+  assert.equal(x.e.state.view, 'error');
+});
+
+test('a frozen picture: 6 seconds when the provider stopped answering, 20 when it still does, and not twice in 3 minutes', async () => {
+  let x = setup({ conn: { 1: { active: 0, max: 1 } } });
+  const frozen = async (secs) => { for (let i = 1; i <= secs && x.e.state.view === 'play' && x.e.state.channel.id === was; i++) { await pass(1000); x.e.waiting(i * 1000, true); await settled(); if (x.e.state.channel.id !== was) return i; } return null; };
+  let was = '0:1';
+  x.e.start(A, [A, A2, B]); x.e.playing(1000); await pass(60000);
+  assert.ok((await frozen(30)) <= 10);
+  assert.equal(x.on(), 'play 1:7');
+  engine._reset();
+  x = setup();
+  x.e.start(A, [A, A2, B]); x.e.playing(1000); await pass(60000);
+  assert.equal(await frozen(30), 20);
+  assert.equal(x.e.state.moved.title, 'Alpha froze.');
+  was = x.e.state.channel.id; x.e.playing(1000); await pass(30000);
+  assert.equal(await frozen(35), null);
+});
+
+test('slow to start: the other provider after 12 seconds, once', async () => {
+  const x = setup();
+  x.e.start(A, [A, A2, B]);
+  await pass(11000); x.e.waiting(11000, false); assert.equal(x.on(), 'play 0:1');
+  await pass(1000); x.e.waiting(12000, false); await settled(); assert.equal(x.on(), 'play 1:7');
+  await pass(13000); x.e.waiting(13000, false); await settled(); assert.equal(x.on(), 'play 1:7');
+});
+
+test('it never leaves the channel that was picked, and stops after 4 moves', async () => {
+  const many = [A, A2, B, { id: '1:8', slot: 1, name: 'ESPN', label: 'ESPN' }, { id: '0:3', slot: 0, name: 'ESPN SD', label: 'ESPN' }, { id: '1:9', slot: 1, name: 'ESPN 2 backup', label: 'ESPN' }];
+  const x = setup({ answer: { 0: { kind: 'error', status: 500 }, 1: { kind: 'error', status: 500 } } });
+  x.e.start(A, many);
+  const seen = new Set();
+  for (let i = 0; i < 12 && x.e.state.view !== 'error'; i++) { if (x.e.state.view === 'play') { seen.add(x.e.state.channel.id); await dies(x, 0); } else await pass(1000); }
+  assert.equal(x.e.state.view, 'error');
+  assert.equal(seen.size, 5);
+  assert.ok([...seen].every((id) => many.some((c) => c.id === id)));
+  // with switching turned off it stays where it is
+  engine._reset();
+  const y = setup({ failover: false, answer: { 0: { kind: 'missing', status: 404 } } });
+  y.e.start(A, many, { first: A });
+  await dies(y, 0);
+  assert.equal(y.e.state.channel.id, '0:1');
+  assert.equal(y.e.state.ts, true);   // (the continuous stream of the same channel)
+});
+
+test('going through the channels quickly opens only the last one', async () => {
+  const x = setup(), C = { id: '0:50', slot: 0, name: 'CNN' }, D = { id: '0:51', slot: 0, name: 'HGTV' };
+  x.e.start(A, [A]);
+  await pass(300); x.e.start(C); assert.equal(x.on(), 'tune 0:50');
+  await pass(300); x.e.start(D); assert.equal(x.on(), 'tune 0:51');
+  const runs = x.e.state.run;
+  await pass(400);
+  assert.equal(x.on(), 'play 0:51');
+  assert.equal(x.e.state.run, runs + 1);
+});
+
+test('in the background everything stops, and it starts again on the way back', async () => {
+  const x = setup({ answer: { 0: { kind: 'network' } }, conn: {} });
+  x.e.start(A, [A]);
+  x.e.sleep(); await pass(3600000); x.e.wake();
+  assert.equal(x.on(), 'play 0:1');
+  await dies(x, 0);
+  assert.equal(x.on(), 'outage 0:1');
+  x.e.sleep(); await pass(3600000);
+  assert.equal(x.on(), 'outage 0:1');
+  x.w.conn[0] = { active: 0, max: 1 }; x.e.wake(); await settled();
+  assert.equal(x.on(), 'play 0:1');
+  x.e.stop();
+  assert.equal(timers.length, 0);
+});
+
+test('a broadcast that ended says so', async () => {
+  const x = setup({ answer: { 0: { kind: 'placeholder' } } });
+  x.e.start(A, [A]);
+  await dies(x, 3000, { ended: true });
+  assert.equal(x.on(), 'play 0:1');   // (some finish the playlist by mistake)
+  x.e.failed({ ended: true, playedS: 0 }); await settled();
+  assert.equal(x.e.state.text, engine.ENDED);
+});

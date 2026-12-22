@@ -1,23 +1,15 @@
 'use strict';
+// feed-score.js on the phone (Metro picks this file there): the same points from the same records (what a copy was seen to send, how
+// its provider has been doing, its own stalls this week), without the desktop app's background checks.
+const marks = require('./chanmarks');
+const history = require('./livehistory');
 
-// Metro resolves this variant on phones. Prefer feeds that actually played
-// well here over a higher resolution in the channel name. No background probes.
-const samples = new Map();
-function observe(id, { failed, height }) {
-  const previous = samples.get(id);
-  samples.delete(id);
-  samples.set(id, {
-    failure: failed ? Date.now() : 0,
-    height: height || previous?.height,
-  });
-  if (samples.size > 256) samples.delete(samples.keys().next().value);
+/** Points off a copy: its provider's record lately, and the channel's own stalls this week. */
+const penaltyFor = (id) => history.penaltyFor(id) + history.stallPenalty(id);
+
+function score(id, estimate, event = false) {
+  const q = marks.get(id);
+  return (q ? marks.points(q) : estimate) - (marks.failedRecently(id) ? 100 : 0)
+    - (event && marks.placeholderSince(id, 3600000) ? 60 : 0) - penaltyFor(id);
 }
-function penaltyFor(id) {
-  const failure = samples.get(id)?.failure;
-  return failure && Date.now() - failure < 15 * 60000 ? 100 : 0;
-}
-function score(id, estimate) {
-  const h = samples.get(id)?.height;
-  return (h ? h >= 2160 ? 40 : h >= 1080 ? 30 : h >= 720 ? 18 : 0 : estimate) - penaltyFor(id);
-}
-module.exports = { score, penaltyFor, observe };
+module.exports = { score, penaltyFor };

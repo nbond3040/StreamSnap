@@ -11,7 +11,7 @@
    measured quality. The player plays the best and keeps the best one on the other provider ready behind it (lib/livesession.js). */
 const xtream = require('./xtream');
 
-const OFFSET = 1e9;   // provider 2's ids: 1 000 000 000 + its own (Xtream stream ids are far below that)
+const { OFFSET, providerOf } = require('./live-ids');
 
 /** The configured providers, in order: [{ idx, label, client }]. Provider 1 alone when the second isn't filled in. */
 function list(cfg) {
@@ -25,11 +25,9 @@ const configured = (cfg) => list(cfg).length > 0;
 const publicId = (idx, id) => (idx ? OFFSET * idx + Number(id) : Number(id));
 /** A channel id from the combined list -> { idx, id } (the provider's own id). */
 function route(id) {
-  const n = Number(id);
-  const idx = n >= OFFSET ? Math.floor(n / OFFSET) : 0;
+  const n = Number(id), idx = providerOf(n);
   return { idx, id: n - OFFSET * idx };
 }
-const providerOf = (id) => route(id).idx;
 const catId = (idx, id) => (!idx ? String(id) : /^\d+$/.test(String(id)) ? String(OFFSET * idx + Number(id)) : `${idx}:${id}`);
 
 /** The provider a combined-list id belongs to, with its own id (null when that provider isn't set up any more). */

@@ -4,8 +4,10 @@
    channel that carries it, best picture first. The teams have a tab of their own, laid out by conference and division. A team's page
    has its record and every game this season, and a played game opens its box score. College leagues show the Top 25 first, with each
    ranked team's number. The same page for every league.
-   Uses h()/api()/toast()/setIcon() from app.js and Live.watchChannel at call time. */
+   Uses h()/api()/toast()/setIcon() from app.js and Live.watchChannel at call time; the words, colours and layouts are in gamelook.js. */
 const SportsView = (() => {
+  const { START, ORDER, isOn, notable, leadLine, until, titleOf, ranked, record, darkLogo, deep, colours, fallbackPeriods, chanName } = GameLook;
+  const clockOf = (g, l = L) => GameLook.clockOf(g, l.periods), dress = (g, byId, l = L) => GameLook.dress(g, byId, l);
   const view = () => document.querySelector('#view');
   const timeOf = (ms) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 
@@ -21,14 +23,11 @@ const SportsView = (() => {
   const leagueInfo = async (key) => ((await leagueList().catch(() => ({ leagues: [] }))).leagues.find((l) => l.key === key)) || (key === 'nba' ? FALLBACK : null);
   const q = (l = L) => `league=${encodeURIComponent(l.key)}`;
   const home = (l = L) => `#/sports/${l.key}`;
-  const START = { basketball: 'tip-off', football: 'kickoff', hockey: 'puck drop', baseball: 'first pitch' };
 
   // ---------- teams (colours and logos for the matchup cards, the grid) ----------
   const teamsP = new Map();
   const teams = (l = L) => { if (!teamsP.has(l.key)) teamsP.set(l.key, api(`/sports/teams?${q(l)}`).catch((e) => { teamsP.delete(l.key); throw e; })); return teamsP.get(l.key); };
-  // ESPN draws each logo twice, and the usual one can vanish on a dark background (the Jets, the Giants): there, the one made for it.
-  // The team-color cards and banners (onField) are dark in light mode too. A small college without one keeps the usual logo.
-  const darkLogo = (url) => url.replace(/(\/teamlogos\/\w+)\/500\//, '$1/500-dark/');
+  // On a dark background the logo made for one. The team-color cards and banners (onField) are dark in light mode too. A small college without one keeps the usual logo.
   const logoImg = (t, cls = '', onField = false) => {
     if (!t || !t.logo) return h('span', { class: cls + ' nba-abbr' }, (t && t.abbr) || '?');
     const dark = onField || document.documentElement.dataset.mode !== 'light';
@@ -36,46 +35,6 @@ const SportsView = (() => {
     img.addEventListener('error', () => { img.src = t.logo; }, { once: true });
     return img;
   };
-  const ranked = (t) => (t.rank ? `#${t.rank} ` : '');
-  const record = (t) => (t.wins == null ? '' : `${t.wins}-${t.losses}${t.ties ? `-${t.ties}` : ''}${t.otl ? `-${t.otl}` : ''}`);
-
-  // ---------- a game in words and colours ----------
-  const isOn = (g) => g.state === 'live' && !g.postponed;
-  const TH = { 1: '1st', 2: '2nd', 3: '3rd', 4: '4th' };
-  const PART = { quarters: 'quarter', halves: 'half', periods: 'period' };
-  /** The scoreboard's own shorthand ("4:12 - 3rd", "Q3 4:12", "End of 3rd", "Bot 7th") as { long, short }. */
-  function clockOf(g, l = L) {
-    const d = String(g.detail || '').trim(), part = PART[l.periods] || 'quarter';
-    let m = d.match(/^(\d{0,2}:\d{2}(?:\.\d)?|\d{1,2}\.\d)\s*-\s*(.+)$/);
-    if (!m && (m = d.match(/^[QPH](\d)\s+(\d{1,2}:\d{2})$/))) m = [0, m[2], TH[m[1]]];
-    if (!m && (m = d.match(/^(\d(?:st|nd|rd|th))\s+(\d{1,2}:\d{2})$/))) m = [0, m[2], m[1]];
-    if (m) return { long: /^\d(st|nd|rd|th)$/.test(m[2]) ? `${m[2]} ${part}, ${m[1]} left` : `${m[2].replace(/^OT$/, 'Overtime')}, ${m[1]} left`, short: `${m[2]} ${m[1]}` };
-    m = d.match(/^End (?:of )?(\d\w\w)$/i); if (m) return { long: `End of the ${m[1]} ${part}`, short: `End ${m[1]}` };
-    m = d.match(/^(Top|Bot|Mid|End)\w* (\d+\w\w)$/i); if (m) return { long: `${{ top: 'Top', bot: 'Bottom', mid: 'Middle', end: 'End' }[m[1].toLowerCase()]} of the ${m[2]}`, short: d };
-    return { long: d || 'Under way', short: d || 'Live' };
-  }
-  const leadLine = (g) => {
-    const a = g.away, b = g.home, na = a.short || a.nick || a.name, nb = b.short || b.nick || b.name, x = a.score ?? 0, y = b.score ?? 0;
-    if (g.state === 'final') return x === y ? `Final: ${na} ${x}, ${nb} ${y}.` : `Final: ${x > y ? na : nb} won ${Math.max(x, y)} to ${Math.min(x, y)}.`;
-    return x === y ? `Level at ${x}` : `${x > y ? na : nb} lead ${Math.max(x, y)} to ${Math.min(x, y)}`;
-  };
-  // Team colours with white on them: a pale one is deepened until white reads on it (3.2:1), and two alike are told apart
-  const rgb = (c) => { const m = /^#?([0-9a-f]{6})$/i.exec(c || ''); return m ? [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16)) : null; };
-  const lum = (v) => { const [r, g, b] = v.map((x) => { x /= 255; return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
-  const shade = (v, k) => v.map((x) => Math.round(k < 1 ? x * k : x + (255 - x) * (k - 1)));
-  const css = (v) => `rgb(${v.join(' ')})`;
-  function deep(c, other = 'rgb(58 63 85)') { let v = rgb(c); if (!v) return other; for (let i = 0; i < 12 && 1.05 / (lum(v) + 0.05) < 3.2; i++) v = shade(v, 0.88); if (lum(v) < 0.004) v = shade(v, 1.12); return css(v); }
-  /** [away, home] */
-  function colours(g) {
-    const a = deep(g.away.color), b0 = deep(g.home.color, 'rgb(43 48 70)'), n = (x) => x.match(/\d+/g).map(Number), far = (x, y) => Math.hypot(...n(x).map((v, i) => v - n(y)[i]));
-    return [a, far(a, b0) < 46 ? css(shade(n(b0), lum(n(b0)) > 0.05 ? 0.58 : 1.2)) : b0];
-  }
-  /** With what the teams list knows of each side (colour, logo, short name). */
-  const dress = (g, byId, l = L) => {
-    const side = (t) => { const k = byId.get(t.id) || {}; return { ...t, color: t.color || k.color, logo: t.logo || k.logo, short: k.short || t.nick || t.name }; };
-    return { ...g, league: g.league || l.key, lg: l, away: side(g.away), home: side(g.home) };
-  };
-  const titleOf = (g) => `${g.away.short || g.away.nick || g.away.name} ${g.neutral ? 'vs' : 'at'} ${g.home.short || g.home.nick || g.home.name}`;
 
   /** A game on its two colours, cut on a slant: away left, home right, the score in scoreboard figures (or the logos, before it starts). */
   function gameCard(g, on, pick) {
@@ -87,44 +46,24 @@ const SportsView = (() => {
         g.note && h('small', {}, g.note)), side(g.home, g.away, 'home'));
   }
 
-  /** The teams as the league is laid out. The NBA: East and West side by side, three divisions of five each. Other leagues: their
-   *  conferences (and divisions, where the standings have them). College: a conference a box. In order of record where it's known. */
-  const NBA_CONFS = [['East', 'Eastern Conference', ['Atlantic', 'Central', 'Southeast']], ['West', 'Western Conference', ['Northwest', 'Pacific', 'Southwest']]];
+  /** The teams as the league is laid out (gamelook.js): conferences side by side, divisions as columns; college, a conference a box. */
   function teamGrid(ts) {
-    const hasRec = ts.some((t) => t.wins != null);
-    const pct = (t) => (t.wins + t.losses ? (t.wins + (t.ties || 0) / 2) / (t.wins + t.losses + (t.ties || 0) + (t.otl || 0)) : 0);
-    const order = (a, b) => (hasRec ? pct(b) - pct(a) || b.wins - a.wins : 0) || a.name.localeCompare(b.name);
     // (where a column has no room for the name, style.css shows the logo with the record under it; the name is on hover and read aloud)
     const tile = (t) => {
-      const rec = t.wins != null ? record(t) : '', streak = /^[WLT]\d/.test(t.streak || '') ? t.streak : '';
+      const rec = record(t), streak = GameLook.streak(t);
       return h('a', { class: 'nba-team', href: `${home()}/team/${t.id}`, title: [t.name, rec, streak].filter(Boolean).join(', '), style: `--c:${t.color || '#555'}` },
         logoImg(t, 'nba-tlogo'),
         h('span', { class: 'nba-tname' }, h('b', {}, t.short || t.name), rec ? h('small', {}, rec, streak && h('i', { class: /^W/.test(streak) ? 'w' : 'l' }, ' ' + streak)) : h('small', { class: 'nba-tabbr' }, t.abbr)));
     };
-    if (L.key === 'nba') {
-      if (!ts.every((t) => t.conf && t.div)) return h('div', { class: 'nba-teamgrid' }, ts.map(tile));   // a team ESPN renamed or added: just the grid
-      return h('div', { class: 'nba-confs' }, NBA_CONFS.map(([conf, title, divs]) => h('div', { class: 'nba-conf' },
-        h('h3', {}, title),
-        h('div', { class: 'nba-divs' }, divs.map((d) => h('div', { class: 'nba-div' }, h('h4', {}, d), ts.filter((t) => t.div === d).sort(order).map(tile)))))));
-    }
-    if (!ts.some((t) => t.conf)) return h('div', { class: 'nba-teamgrid' }, [...ts].sort(order).map(tile));
-    const confs = [...new Set(ts.map((t) => t.conf || 'Other'))].sort((a, b) => (a === 'Other') - (b === 'Other') || a.localeCompare(b));
-    return h('div', { class: 'nba-confs' + (L.college ? ' college' : '') }, confs.map((conf) => {
-      const mine = ts.filter((t) => (t.conf || 'Other') === conf);
-      const divs = [...new Set(mine.map((t) => t.div).filter(Boolean))].sort((a, b) => a.localeCompare(b));
-      return h('div', { class: 'nba-conf' }, h('h3', {}, conf),
-        divs.length > 1
-          ? h('div', { class: 'nba-divs', style: `grid-template-columns:repeat(${Math.min(4, divs.length)}, minmax(0, 1fr))` }, divs.map((d) => h('div', { class: 'nba-div' }, h('h4', {}, d.replace(conf, '').trim() || d), mine.filter((t) => t.div === d).sort(order).map(tile))))
-          : h('div', { class: 'nba-div wide' }, mine.sort(order).map(tile)));
-    }));
+    const groups = GameLook.layout(ts, L.key), many = (divs) => divs.length > 1;
+    if (!groups[0].title) return h('div', { class: 'nba-teamgrid' }, groups[0].divs[0].teams.map(tile));
+    return h('div', { class: 'nba-confs' + (L.college ? ' college' : '') }, groups.map(({ title, divs }) => h('div', { class: 'nba-conf' }, h('h3', {}, title),
+      many(divs) ? h('div', { class: 'nba-divs', style: L.key === 'nba' ? '' : `grid-template-columns:repeat(${Math.min(4, divs.length)}, minmax(0, 1fr))` }, divs.map((d) => h('div', { class: 'nba-div' }, h('h4', {}, d.title), d.teams.map(tile))))
+        : h('div', { class: 'nba-div wide' }, divs[0].teams.map(tile)))));
   }
 
-  // college: a full day is a hundred games or more; the ones with a ranked team (or a note: a bowl, a tournament) first
   let showAll = false, tab = 0, panel = null;   // tab: how many days (weeks) from today, or 'teams'; panel: what's open on the right
-  const notable = (g) => !!(g.home.rank || g.away.rank || g.note);
   const monthDay = (d) => d.toLocaleDateString([], { month: 'long', day: 'numeric' });
-  /** Live first, then what's still to come, then what's over (a day gone by: as it was played). */
-  const ORDER = { live: 0, scheduled: 1, final: 2 };
 
   async function leagueHome() {
     const my = ++token, root = view(), days = L.weekly ? 7 : 1;
@@ -222,11 +161,6 @@ const SportsView = (() => {
   }
 
   // ---------- box score ----------
-  const KEEP = ['MIN', 'PTS', 'REB', 'AST', 'FG', '3PT', 'FT', 'STL', 'BLK', 'TO', 'PF', '+/-', 'OREB', 'DREB'];   // basketball: most useful first
-  const HOCKEY_SKATER = ['G', 'A', '+/-', 'SOG', 'HT', 'BS', 'TK', 'GV', 'PIM', 'FO%', 'TOI', 'SHFT'];
-  const HOCKEY_GOALIE = ['GA', 'SA', 'SV', 'SV%', 'TOI', 'PIM'];
-  const fallbackPeriods = (kind, n) => Array.from({ length: n }, (_, i) => (kind === 'innings' ? String(i + 1) : kind === 'halves' ? (i < 2 ? `${i + 1}H` : 'OT')
-    : kind === 'periods' ? (i < 3 ? `P${i + 1}` : 'OT') : i < 4 ? `Q${i + 1}` : i === 4 ? 'OT' : `${i - 3}OT`));
   async function openBox(g) {
     closeModal();
     const l = (g.league && (await leagueInfo(g.league))) || L;
@@ -245,11 +179,7 @@ const SportsView = (() => {
       const names = b.periods && b.periods.length === n ? b.periods : fallbackPeriods(l.periods, n);
       const lineRow = (t) => h('tr', { class: t.winner ? 'win' : '' }, h('th', {}, logoImg(t, 'nba-mini'), t.abbr), ...Array.from({ length: n }, (_, i) => h('td', {}, t.lines[i] ?? '')), h('td', { class: 'tot' }, String(t.score ?? '')));
       const table = (grp, t) => {
-        const basketball = grp.labels.includes('PTS') && grp.labels.includes('REB');
-        // (hockey lists 21 columns a skater, most of them time splits: the ones people look at, in that order)
-        const keep = basketball ? KEEP : grp.labels.includes('SOG') && grp.labels.includes('TOI') ? HOCKEY_SKATER : grp.labels.includes('SV%') ? HOCKEY_GOALIE : null;
-        const idx = keep ? keep.map((k) => grp.labels.indexOf(k)).filter((i) => i >= 0) : [];
-        const cols = idx.length ? idx : grp.labels.map((_, i) => i);
+        const basketball = GameLook.isBasketball(grp), cols = GameLook.columns(grp);
         const key = (i) => (['PTS', 'YDS', 'G', 'H', 'R'].includes(grp.labels[i]) ? 'pts' : '');
         const head = h('tr', {}, h('th', { class: 'pl' }, grp.name && !basketball ? grp.name.replace(t.name, '').trim() || grp.name : 'Player'), ...cols.map((i) => h('th', { class: key(i) }, grp.labels[i])));
         const prow = (a) => h('tr', { class: a.dnp && basketball ? 'dnp' : '' }, h('td', { class: 'pl' }, h('b', {}, a.short || a.name), a.pos && h('small', {}, ' ' + a.pos)),
@@ -283,16 +213,7 @@ const SportsView = (() => {
   function closeModal() { if (modalPanel) { modalPanel.stop(); modalPanel = null; } clearInterval(refreshTimer); refreshTimer = null; if (modal) { modal.remove(); modal = null; } document.removeEventListener('keydown', onKey, true); }
   function onKey(e) { if (e.key === 'Escape') { e.stopPropagation(); closeModal(); } }
 
-  const until = (ms) => {
-    const m = Math.round(ms / 60000);
-    if (m < 1) return 'any moment now';
-    if (m < 60) return `in ${m} min`;
-    if (m < 48 * 60) return `in ${Math.floor(m / 60)} h ${m % 60} min`;
-    return `in ${Math.round(m / 1440)} days`;
-  };
-
   const play1 = () => { const x = h('span', { style: 'display:contents' }); setIcon(x, 'play'); return x; };
-  const chanName = (c) => c.name.replace(/^\s*(?:[A-Za-z0-9+]{1,5}\s*\||[A-Z]{2,3}:\s)\s*/, '');
   /** What a feed's picture is, measured ("1080p60 · 5.2 Mbit/s") or going by its name ("HD"). */
   const sharpness = (c) => {
     if (c.failed) return ['Not on'];
@@ -321,9 +242,9 @@ const SportsView = (() => {
       const [A, H] = (lines && lines.teams) || [];
       if (!A || !H) return null;
       const n = Math.max(A.lines.length, H.lines.length); if (!n) return null;
-      const names = lines.periods && lines.periods.length === n ? lines.periods : fallbackPeriods(l.periods, n), short = (x) => { const m = /^[QP](\d)$|^(\d)H$/.exec(x); return m ? TH[m[1] || m[2]] : x; };
+      const names = GameLook.periodNames(l.periods, n, lines.periods);
       const row = (t, mine) => h('tr', {}, h('th', { scope: 'row' }, mine.short || mine.name), ...Array.from({ length: n }, (_, i) => h('td', {}, t.lines[i] ?? '')), h('td', { class: 'tot' }, String(t.score ?? '')));
-      return h('div', { class: 'bx-scroll' }, h('table', { class: 'gd-lines' }, h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, part), ...names.map((x) => h('th', { scope: 'col' }, short(x))), h('th', { scope: 'col' }, 'Total'))),
+      return h('div', { class: 'bx-scroll' }, h('table', { class: 'gd-lines' }, h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, part), ...names.map((x) => h('th', { scope: 'col' }, x)), h('th', { scope: 'col' }, 'Total'))),
         h('tbody', {}, row(A, g.away), row(H, g.home))));
     }
     const record = (c, g) => async () => {
@@ -421,13 +342,8 @@ const SportsView = (() => {
     }))).then((rs) => { gamesC = { at: Date.now(), list: rs.flatMap((r) => (r.status === 'fulfilled' ? r.value : [])).sort((x, y) => x.start - y.start), p: null }; return gamesC.list; });
     return gamesC.p;
   }
-  const plain = (x) => ` ${String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()} `;
   /** The game a programme shows, when its text names both teams and the times fit (from what tonight() last fetched). */
-  function gameFor(text, start, end) {
-    const t = plain(text);
-    const names = (x) => [x.nick, x.short, x.name, x.nick && x.name ? x.name.replace(x.nick, '') : ''].map(plain).filter((n) => n.trim().length > 2);
-    return gamesC.list.find((g) => g.start > start - 90 * 60000 && g.start < end && [g.away, g.home].every((x) => names(x).some((n) => t.includes(n)))) || null;
-  }
+  const gameFor = (text, start, end) => GameLook.gameFor(gamesC.list, text, start, end);
 
   // ---------- the rail: one item per chosen league, after Live TV ----------
   const ICON = { basketball: 'basketball', football: 'football', hockey: 'hockey', baseball: 'baseball' };

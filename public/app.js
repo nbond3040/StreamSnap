@@ -40,8 +40,8 @@ const libraryIds = new Set(); // titles in the user's library, so cover art can 
 const COLORS = {
   violet: { name: 'Violet', h: 235, sat: 50, ah: 262, asat: 62 },
   blue: { name: 'Blue', h: 220, sat: 52, ah: 212, asat: 72 },
-  ocean: { name: 'Ocean', h: 200, sat: 52, ah: 188, asat: 70 },
-  green: { name: 'Green', h: 162, sat: 36, ah: 150, asat: 52 },
+  ocean: { name: 'Ocean', h: 200, sat: 52, ah: 188, asat: 70, al: 32 },
+  green: { name: 'Green', h: 162, sat: 36, ah: 150, asat: 52, al: 33 },
   orange: { name: 'Orange', h: 18, sat: 26, ah: 20, asat: 64 },
   rose: { name: 'Rose', h: 328, sat: 32, ah: 338, asat: 56 },
   graphite: { name: 'Graphite', h: 235, sat: 7, ah: 235, asat: 14 },
@@ -64,7 +64,7 @@ function customPalette(a) {
   const mud = Math.max(0, 1 - Math.abs(h2 - 70) / 70);
   const lin = (x) => (x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4), sat = 0.62;
   const lumOf = (l, s) => { const k = s * Math.min(l, 1 - l), f = (n) => { const t = (n + hue / 30) % 12; return lin(l - k * Math.max(-1, Math.min(t - 3, 9 - t, 1))); }; return 0.2126 * f(0) + 0.7152 * f(8) + 0.0722 * f(4); };
-  let al = 0.42; while (al > 0.2 && 1.05 / (lumOf(al, sat * 0.95) + 0.05) < 4.6) al -= 0.01;   // (accent text on white)
+  let al = 0.42; while (al > 0.2 && 1.05 / (lumOf(al, sat * 0.95) + 0.05) < 4.9) al -= 0.01;   // (accent text on white)
   let fl = 0.28; while (fl > 0.16 && 1.05 / (lumOf(fl, sat) + 0.05) < 6.5) fl -= 0.01;           // (white text on the field)
   return { '--h': h2, '--ah': hue, '--sat': mode === 'grey' ? '7%' : `${Math.round(48 - 24 * mud)}%`, '--asat': '62%', '--al': `${Math.round(al * 100)}%`, '--fl': `${Math.round(fl * 100)}%` };
 }

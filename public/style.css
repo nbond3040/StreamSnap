@@ -35,8 +35,8 @@
 /* Colours: each works in both modes. Keep COLORS in app.js (swatch previews) in sync with these. */
 :root[data-color="violet"] { --h:235; --sat:50%; --ah:262; --asat:62%; }
 :root[data-color="blue"] { --h:220; --sat:52%; --ah:212; --asat:72%; }
-:root[data-color="ocean"] { --h:200; --sat:52%; --ah:188; --asat:70%; }
-:root[data-color="green"] { --h:162; --sat:36%; --ah:150; --asat:52%; }
+:root[data-color="ocean"] { --h:200; --sat:52%; --ah:188; --asat:70%; --al:32%; }
+:root[data-color="green"] { --h:162; --sat:36%; --ah:150; --asat:52%; --al:33%; }
 :root[data-color="orange"] { --h:18; --sat:26%; --ah:20; --asat:64%; }
 :root[data-color="rose"] { --h:328; --sat:32%; --ah:338; --asat:56%; }
 :root[data-color="graphite"] { --h:235; --sat:7%; --ah:235; --asat:14%; }
