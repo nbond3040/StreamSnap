@@ -57,7 +57,7 @@ async function list(type, id, lang, file, signal) {
   let n = 0;
   return [...mine.filter(exact), ...mine.filter(s => !exact(s))].slice(0, 8).map(s => ({
     id: s.id || s.url, url: s.url, match: exact(s) ? 'file' : 'title',
-    label: exact(s) ? name + ' · made for this file' : name + ' ' + ++n,
+    label: exact(s) ? name + ' (made for this file)' : name + ' ' + ++n,
   }));
 }
 

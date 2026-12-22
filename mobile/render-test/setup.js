@@ -1,6 +1,7 @@
 'use strict';
 // Render harness: runs the mobile screens in Node with the native modules
 // replaced by small fakes, so render and event paths execute for real.
+const fs = require('fs');
 const path = require('path');
 const Module = require('module');
 const HERE = __dirname;
@@ -26,6 +27,7 @@ const mocks = {
   'expo-navigation-bar': path.join(HERE, 'mocks/simple.js'),
   'expo-secure-store': path.join(HERE, 'mocks/simple.js'),
   'expo-system-ui': path.join(HERE, 'mocks/simple.js'),
+  'expo-sharing': path.join(HERE, 'mocks/simple.js'),
   'expo-file-system/legacy': path.join(HERE, 'mocks/fs.js'),
   'expo-file-system': path.join(HERE, 'mocks/fs.js'),
   '@expo/vector-icons/Ionicons': path.join(HERE, 'mocks/icon.js'),
@@ -38,8 +40,9 @@ const resolve = Module._resolveFilename;
 Module._resolveFilename = function (request, parent, ...rest) {
   if (mocks[request]) return mocks[request];
   if (request === 'react/jsx-runtime') return require.resolve('react/jsx-runtime');
-  if (request.endsWith('feed-score.native')) return resolve.call(this, request.replace('.native', '.native.js'), parent, ...rest);
-  return resolve.call(this, request, parent, ...rest);
+  const file = resolve.call(this, request, parent, ...rest), native = file.replace(/\.js$/, '.native.js');
+  // (as Metro does on a phone: x.native.js in place of x.js)
+  return file.startsWith(path.join(ROOT, 'src')) && !file.endsWith('.native.js') && fs.existsSync(native) ? native : file;
 };
 
 module.exports = { MOBILE };

@@ -1,21 +1,13 @@
+// The Live TV guide: the Lineup by its numbers, tonight's games on the providers' event slots, favorites and every other channel, each
+// row with what's on. Held upright it's a list; with room for it, the desktop's timeline: channels down the side, time across the top.
 import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, FlatList, ScrollView, Text, View } from 'react-native';
-import { browse, guide, providerList } from './catalog';
-import { indexChannels, networks, schedule, gameChannels } from './model';
-import { s, C, Art, Button, Choices, Header, Icon, Notice, Search, Sheet, Tap, clock, useRequest } from './ui';
-
-export const account = (cfg, channel) => channel.slot ? cfg.backup : cfg;
-const provider = c => c.slot ? 'P2' : 'P1';
-/** What's on: the channel's own listings, else (a Lineup row) the first of its other copies that has some. strict: a failure of
- *  the channel itself is reported (the guide sheet shows it), not taken as "no listings". */
-export async function listings(cfg, c, signal, strict = false) {
-  for (const [i, x] of [c, ...(c.alts || [])].entries()) {
-    let shows = [];
-    try { shows = await guide(account(cfg, x), x.stream, signal); } catch (e) { if (strict && i === 0 && !(c.alts || []).length) throw e; }
-    if (shows.length || (signal && signal.aborted)) return shows;
-  }
-  return [];
-}
+import { chanName } from '../public/gamelook';
+import { providerList, providerName } from './catalog';
+import { listings, nextOn, nowOn, peek, useListings } from './epg';
+import { channels as plain, find, groups as groupsOf, indexChannels, isSaved, networks, rowsOf, schedule } from './model';
+import { schedules } from './sportsdata';
+import { Button, C, Choices, F, Header, Icon, Notice, Progress, Search, Segments, Sheet, Tap, Toggle, clock, s, useMinute, useRequest } from './ui';
 
 export function useChannels(cfg, enabled) {
   const [lists, set] = useState([]);
@@ -34,285 +26,232 @@ export function useChannels(cfg, enabled) {
         if (!gone) set(prev => Object.assign([...prev], { [i]: value }));
       }
       providerList(p, i, ctrl.signal).then(rows => finish({ rows }))
-        .catch(e => finish({ error: 'P' + (i + 1) + ' · ' + (ctrl.signal.aborted ? 'Timed out' : e.message) }))
+        .catch(e => finish({ error: providerName(cfg, i) + ': ' + (ctrl.signal.aborted ? 'it took too long to answer.' : e.message) }))
         .finally(() => clearTimeout(timer));
       return () => { clearTimeout(timer); ctrl.abort(); };
     });
     return () => { gone = true; stop.forEach(fn => fn()); };
   }, [providers, version, enabled]);
   const index = useMemo(() => indexChannels(lists.flatMap(l => l?.rows || [])), [lists]);
-  return { index, busy: providers.some((_, i) => !lists[i]), error: lists.map(l => l?.error).filter(Boolean).join('\n'),
+  return { index, busy: enabled && providers.some((_, i) => !lists[i]), error: lists.map(l => l?.error).filter(Boolean).join('\n'),
     refresh: () => refresh(v => v + 1) };
 }
 
-function useMinute() {
-  const [now, set] = useState(Date.now);
-  useEffect(() => {
-    const timer = setInterval(() => set(Date.now()), 30000);
-    return () => clearInterval(timer);
-  }, []);
-  return now;
-}
-export function Guide({ cfg, channel, close, watch }) {
+/** A channel's programs: what's on now first. */
+export function Schedule({ cfg, channel, close, watch, saved, favorite }) {
   const now = useMinute();
-  const { data, busy, error, retry } = useRequest(signal =>
-    listings(cfg, channel, signal, true), [cfg, channel, Math.floor(now / 300000)]);
-  return <Sheet title={channel.label || channel.name} close={close}>
-    <ScrollView contentContainerStyle={s.box}>
-      {watch && <Button icon="play" text="Watch live" primary onPress={watch} />}
-      <Text style={s.kicker}>{provider(channel)} · {channel.category}</Text>
-      {busy || error || !data.length ? <Notice busy={busy} text={busy ? '' : error || 'No listings available.'} retry={retry} /> :
-        data.filter(v => v.end > now).map((v, i) => <View key={i} style={{ gap: 5 }}>
-          <Text style={[s.text, v.start <= now && { color: C.mint }]}>
-            {v.start <= now ? 'ON NOW' : new Date(v.start).toLocaleDateString(undefined, { weekday: 'short' })}
-            {'  '}{clock(v.start)} – {clock(v.end)}
-          </Text>
-          <Text style={s.h}>{v.title}</Text>
-          {v.start <= now && <View style={{ backgroundColor: C.high, height: 4 }}>
-            <View style={{ width: (now - v.start) * 100 / (v.end - v.start) + '%', backgroundColor: C.mint, height: 4 }} />
-          </View>}
-          {!!v.description && <Text style={s.text}>{v.description}</Text>}
-        </View>)}
+  const { data, busy, error, retry } = useRequest(() => listings(cfg, channel), [channel.id, Math.floor(now / 300000)], true, 25000, true);
+  const shows = (data || []).filter(v => v.end > now);
+  let day = new Date(now).toDateString();
+  return <Sheet title={channel.label || chanName(channel)} close={close}>
+    <ScrollView contentContainerStyle={[s.box, { paddingTop: 0, gap: 4 }]}>
+      {(watch || favorite) && <View style={[s.wrap, { marginBottom: 12 }]}>
+        {watch && <Button icon="play" text="Watch live" primary onPress={watch} />}
+        {favorite && <Button icon={saved ? 'star' : 'star-outline'} text={saved ? 'Remove from favorites' : 'Add to favorites'} onPress={favorite} />}
+      </View>}
+      {busy || error || !shows.length ? <Notice busy={busy} text={busy ? '' : error || 'The provider sends no program details for this channel.'} retry={error && retry} /> :
+        shows.map((v, i) => {
+          const on = v.start <= now, d = new Date(v.start).toDateString(), first = !on && d !== day;
+          if (first) day = d;
+          return <React.Fragment key={i}>
+            {first && <Text style={[s.h, { marginTop: 14, marginBottom: 4 }]}>{new Date(v.start).toLocaleDateString(undefined, { weekday: 'long' })}</Text>}
+            <View style={{ backgroundColor: on ? C.s2 : C.light ? C.s0 : C.s1, borderRadius: 14, padding: 13, gap: 5 }}>
+              <Text style={s.small}>{on ? `On until ${clock(v.end)}` : `${clock(v.start)} to ${clock(v.end)}`}</Text>
+              <Text style={s.name}>{v.title}</Text>
+              {on && <Progress value={(now - v.start) / (v.end - v.start)} color={C.live} style={{ marginVertical: 3 }} />}
+              {!!v.description && <Text style={s.text}>{v.description}</Text>}
+            </View>
+          </React.Fragment>;
+        })}
     </ScrollView>
   </Sheet>;
 }
 
-// Give scrolling time to settle. Fetch at most two listings at a time and
-// drop work on tab changes, backgrounding, or entry to the player.
-function useOnAir(cfg, visible, enabled, now) {
-  const [cache, set] = useState(new Map());
-  useEffect(() => set(new Map()), [cfg.base, cfg.user, cfg.backup.base, cfg.backup.user]);
-  useEffect(() => {
-    if (!enabled || !visible.length) return;
-    let gone = false;
-    const active = new Set();
-    const queue = visible.filter(c => !(cache.get(c.id)?.expires > now)).slice(0, 10);
-    async function worker() {
-      while (queue.length && !gone) {
-        const c = queue.shift();
-        const ctrl = new AbortController();
-        active.add(ctrl);
-        const timer = setTimeout(() => ctrl.abort(), 8000);
-        const shows = await listings(cfg, c, ctrl.signal);
-        clearTimeout(timer);
-        active.delete(ctrl);
-        if (!gone) set(prev => {
-          const next = new Map(prev);
-          next.delete(c.id);
-          next.set(c.id, { shows: shows.slice(0, 2), expires: Date.now() + 300000 });
-          if (next.size > 60) next.delete(next.keys().next().value);
-          return next;
-        });
-      }
-    }
-    const timer = setTimeout(() => { worker(); worker(); }, 650);
-    return () => { gone = true; clearTimeout(timer); active.forEach(c => c.abort()); };
-  }, [cfg, visible, enabled, now]);
-  return cache;
+const eventTime = (c, now) => !c.timed || c.start <= now ? 'Live' : clock(c.start);
+const day2 = (ms, now) => new Date(ms).toDateString() === new Date(now).toDateString() ? '' : new Date(ms).toLocaleDateString(undefined, { weekday: 'short' }) + ' ';
+/** One channel (or game): its number and name on the left, what's on to the right. */
+export function ChannelRow({ channel: c, play, info, now, on, saved }) {
+  const event = !!c.title, shows = event ? null : peek(c.id), show = nowOn(shows, now), next = nextOn(shows, now), name = c.label || chanName(c);
+  const num = event ? eventTime(c, now) : c.num, live = event && num === 'Live';
+  return <Tap label={event ? name : `Watch ${name}`} selected={on} onPress={play} onLongPress={info}
+    style={{ flexDirection: 'row', minHeight: 64, borderRadius: 14, overflow: 'hidden', backgroundColor: on ? C.s2 : C.s0 }}>
+    <View style={{ width: event ? 84 : 118, justifyContent: 'center', paddingHorizontal: 12, paddingVertical: 8, backgroundColor: on ? C.f2 : C.s1 }}>
+      <Text numberOfLines={1} style={{ fontFamily: F.c, fontSize: event ? 18 : 24, lineHeight: event ? 22 : 27, color: on ? C.onF : live ? C.live : C.ink }}>{num}</Text>
+      {!event && <Text numberOfLines={2} style={{ fontFamily: F.sb, fontSize: 13, lineHeight: 16, color: on ? C.onF : C.fg2 }}>{name}</Text>}
+    </View>
+    <View style={[s.flex, { justifyContent: 'center', paddingHorizontal: 13, paddingVertical: 9, gap: 4 }]}>
+      <Text numberOfLines={event ? 2 : 1} style={[s.name, !event && !show && { color: C.dim, fontFamily: F.r }]}>{event ? name : show?.title || (shows ? 'No program details' : ' ')}</Text>
+      {event ? <Text style={s.small} numberOfLines={1}>{`${c.timed && c.start > now && day2(c.start, now) ? day2(c.start, now).trim() + ', ' : ''}${c.group}, ${c.feeds.length} feed${c.feeds.length === 1 ? '' : 's'}`}</Text> : <>
+        {show && <Progress value={(now - show.start) / (show.end - show.start)} color={on ? C.live : C.accent} style={{ height: 3 }} />}
+        {next && <Text style={s.small} numberOfLines={1}>{clock(next.start)}  {next.title}</Text>}
+      </>}
+    </View>
+    {(saved || info) && <View style={{ justifyContent: 'center', paddingRight: info ? 0 : 12 }}>
+      {info ? <Button plain small icon={saved ? 'star' : 'ellipsis-vertical'} color={saved ? C.accent : C.dim} label={`Schedule and favorite for ${name}`} onPress={info} />
+        : <Icon name="star" size={16} color={C.accent} />}</View>}
+  </Tap>;
 }
 
-export function ChannelRow({ channel: c, play, info, favorite, saved, programme, progress, next, number }) {
-  const title = c.label || c.name;
-  const meta = [number && c.num && '#' + c.num, provider(c), c.group || c.category, c.start && clock(c.start),
-    c.feeds?.length > 1 && c.feeds.length + ' feeds'].filter(Boolean).join('  ·  ');
-  return <View style={[s.row, s.item, { gap: 0 }]}>
-    <Tap style={[s.row, s.flex, { minHeight: 50 }]} label={'Play ' + title} onPress={play} onLongPress={info}>
-      <Art uri={c.logo} style={c.netLogo && { backgroundColor: '#f1f2f6', padding: 4 }} />
-      <View style={s.flex}>
-        <Text style={s.name} numberOfLines={2}>{title}</Text>
-        {!!programme && <Text style={[s.text, { color: C.mint }]} numberOfLines={1}>{programme}</Text>}
-        {progress > 0 && <View style={{ height: 3, borderRadius: 2, backgroundColor: C.line, marginVertical: 2 }}>
-          <View style={{ height: 3, borderRadius: 2, backgroundColor: C.mint, width: Math.min(100, progress * 100) + '%' }} /></View>}
-        {!!next && <Text style={s.small} numberOfLines={1}>Next  {next}</Text>}
-        <Text style={s.small} numberOfLines={1}>{meta}</Text>
+const SLOT = 30 * 60000;
+/** The timeline. Every row shows the same stretch of time; the arrows move it on. */
+function Timeline({ rows, now, from, width, play, info, saved, listProps, step, back }) {
+  const side = 200, track = width - side - 6, slots = Math.max(2, Math.floor(track / 170)), span = slots * SLOT, w = track / span;
+  const t0 = from, t1 = from + span, x = t => (Math.min(Math.max(t, t0), t1) - t0) * w;
+  const line = now >= t0 && now < t1 ? x(now) : null;
+  return <View style={s.flex}>
+    <View style={{ flexDirection: 'row', height: 40 }}>
+      <View style={[s.row, { width: side + 6, gap: 0 }]}>
+        <Button plain small icon="chevron-back" label="Earlier" disabled={!back} onPress={() => step(-1)} />
+        <Button plain small text="Now" onPress={() => step(0)} />
+        <Button plain small icon="chevron-forward" label="Later" onPress={() => step(1)} />
       </View>
-    </Tap>
-    {info && <Button plain label={'Guide for ' + title} icon="calendar-outline" onPress={info} />}
-    {favorite && <Button plain selected={saved} label={(saved ? 'Unfavorite ' : 'Favorite ') + title}
-      icon={saved ? 'star' : 'star-outline'} color={saved ? '#ffd477' : C.dim} onPress={favorite} />}
+      <View style={s.flex}>
+        {Array.from({ length: slots }, (_, i) => t0 + i * SLOT).map(t => line !== null && Math.abs(x(t) - line) < 58 && x(t) <= line + 50 ? null :
+          <Text key={t} style={{ position: 'absolute', left: x(t) + 2, top: 11, fontFamily: F.n, fontSize: 14, color: C.fg2 }}>{day2(t, now)}{clock(t)}</Text>)}
+        {line !== null && <View style={{ position: 'absolute', left: Math.min(line, track - 56), top: 8, backgroundColor: C.live, borderRadius: 7, paddingHorizontal: 8, height: 25, justifyContent: 'center' }}>
+          <Text style={{ fontFamily: F.c, fontSize: 16, color: C.liveInk }}>{clock(now).replace(/\s?[AP]M$/i, '')}</Text></View>}
+      </View>
+    </View>
+    <FlatList data={rows} {...listProps} renderItem={({ item: c }) => {
+      const event = !!c.title, shows = event ? [{ title: `${c.group}, ${c.feeds.length} feed${c.feeds.length === 1 ? '' : 's'}`, start: c.timed ? c.start : t0, end: c.end || t1 }] : peek(c.id);
+      const inside = (shows || []).filter(p => p.end > t0 && p.start < t1), name = c.label || chanName(c), num = event ? eventTime(c, now).replace(/\s?[AP]M$/i, '') : String(c.num);
+      return <View style={{ flexDirection: 'row', height: 54, marginBottom: 4 }}>
+        <Tap label={`Watch ${name}`} onPress={() => play(c)} onLongPress={() => info(c)} style={[s.row, { width: side, marginRight: 6, borderRadius: 12, backgroundColor: C.s0, paddingHorizontal: 12, gap: 10 }]}>
+          <Text style={{ minWidth: 34, fontFamily: F.c, fontSize: num.length > 3 ? 19 : 25, color: num === 'Live' ? C.live : C.ink }}>{num}</Text>
+          <Text numberOfLines={2} style={[s.name, s.flex, { fontSize: 14, lineHeight: 17 }]}>{name}</Text>
+          {saved(c) && <Icon name="star" size={13} color={C.accent} />}
+        </Tap>
+        <View style={s.flex}>
+          {!inside.length && <Tap label={`Watch ${name}`} onPress={() => play(c)} style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, borderRadius: 12, backgroundColor: C.s0, justifyContent: 'center', paddingHorizontal: 13 }}>
+            <Text style={s.text}>{shows ? 'No program details' : ''}</Text></Tap>}
+          {inside.map(p => { const on = p.start <= now && p.end > now, l = x(p.start), r = x(p.end); return <Tap key={p.start} label={`${p.title}, ${clock(p.start)} to ${clock(p.end)}`}
+            onPress={() => (on || event ? play(c) : info(c))} onLongPress={() => info(c)}
+            style={{ position: 'absolute', left: l, width: Math.max(4, r - l - 4), top: 0, bottom: 0, borderRadius: 12, backgroundColor: on ? C.s2 : C.s0, justifyContent: 'center', paddingHorizontal: r - l > 40 ? 13 : 0, overflow: 'hidden' }}>
+            <Text numberOfLines={1} style={[s.name, { fontSize: 14, color: on ? C.ink : C.fg2, fontFamily: on ? F.sb : F.m }]}>{r - l > 40 ? p.title : ''}</Text></Tap>; })}
+          {line !== null && <View pointerEvents="none" style={{ position: 'absolute', left: line - 1, top: -4, bottom: 0, width: 2, backgroundColor: C.live }} />}
+        </View>
+      </View>;
+    }} />
   </View>;
 }
-function Categories({ items, choose, close, hidden, hide }) {
+
+/** The provider's own groups, by country; the ones you never watch can be hidden. */
+function Groups({ index, every, setEvery, choose, close, hidden, hide }) {
   const [query, set] = useState('');
-  const shown = items.filter(c => c.toLowerCase().includes(query.toLowerCase()));
-  return <Sheet title="Channel groups" close={close}>
-    <View style={{ paddingHorizontal: 16, gap: 6 }}>
+  const data = useMemo(() => {
+    const q = query.trim().toLowerCase(), by = new Map();
+    for (const g of groupsOf(index)) {
+      if (!every && g.kind !== 'standard') continue;
+      if (q && !g.name.toLowerCase().includes(q)) continue;
+      if (!by.has(g.region)) by.set(g.region, []);
+      const same = by.get(g.region).find(x => x.name === g.name);   // (both providers may call a group the same)
+      if (same) same.count += g.count; else by.get(g.region).push({ ...g });
+    }
+    const size = list => list.reduce((n, g) => n + g.count, 0);
+    return [...by].sort((a, b) => (a[0] === 'Other') - (b[0] === 'Other') || size(b[1]) - size(a[1]))
+      .flatMap(([region, list]) => [{ head: region }, ...list.sort((a, b) => a.label.localeCompare(b.label))]);
+  }, [index, every, query]);
+  return <Sheet title="Groups" close={close}>
+    <View style={{ paddingHorizontal: 16, gap: 8, paddingBottom: 8 }}>
       <Search value={query} change={set} placeholder="Find a group" />
-      {hide && <Text style={s.small}>Tap the eye to hide groups you never watch from All and from search.{hidden.size ? ' ' + hidden.size + ' hidden.' : ''}</Text>}
+      <View style={s.spaced}><View style={s.flex}><Text style={s.name}>Show every channel</Text>
+        <Text style={s.small}>Local stations, 24/7 channels, event slots and other countries too</Text></View>
+        <Toggle label="Show every channel" value={every} change={setEvery} /></View>
     </View>
-    <FlatList keyboardShouldPersistTaps="handled" contentContainerStyle={s.box}
-      data={['', ...shown]} keyExtractor={(item, i) => i + ':' + item} renderItem={({ item }) => {
-        const off = hidden?.has(item);
-        return <View style={[s.row, { minHeight: 44 }]}>
-          <Tap style={[s.flex, { minHeight: 44, justifyContent: 'center' }]} onPress={() => choose(item)}>
-            <Text style={[s.name, off && { color: C.dim, textDecorationLine: 'line-through' }]}>{item || 'All groups'}</Text>
+    <FlatList keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 20 }} data={data} keyExtractor={(g, i) => i + ':' + (g.head || g.name)}
+      ListHeaderComponent={<Tap style={[s.item, { justifyContent: 'center' }]} onPress={() => choose(null)}><Text style={s.name}>All TV channels</Text></Tap>}
+      ListFooterComponent={hidden.size ? <Button text="Show every group again" style={{ marginTop: 14 }} onPress={() => hide(null, false)} /> : null}
+      renderItem={({ item: g }) => {
+        if (g.head) return <Text style={[s.h, { marginTop: 18 }]}>{g.head}</Text>;
+        const off = hidden.has(g.name);
+        return <View style={[s.row, { minHeight: 48 }]}>
+          <Tap style={[s.flex, s.row, { minHeight: 48 }]} onPress={() => choose(g.name)}>
+            <Text style={[s.name, { fontFamily: F.m }, off && { color: C.dim, textDecorationLine: 'line-through' }]}>{g.label}</Text><Text style={s.small}>{g.count}</Text>
           </Tap>
-          {hide && !!item && <Button plain icon={off ? 'eye-off-outline' : 'eye-outline'} color={off ? C.dim : C.ink}
-            label={(off ? 'Show ' : 'Hide ') + item} onPress={() => hide(item, !off)} />}
+          <Button plain icon={off ? 'eye-off-outline' : 'eye-outline'} color={C.dim} label={(off ? 'Show ' : 'Hide ') + g.label} onPress={() => hide(g.name, !off)} />
         </View>;
       }} />
-    {hide && hidden.size > 0 && <View style={{ padding: 16 }}>
-      <Button text="Show every group again" onPress={() => hide(null, false)} /></View>}
   </Sheet>;
 }
 
-export function Live({ cfg, channels, data, edit, favorite, play, settings, visible }) {
+const GROUP_NAME = { 'Movies & premium': 'Movies' };
+export function Live({ cfg, channels, data, edit, favorite, play, settings, visible, gear }) {
   const { index, busy, error, refresh } = channels;
-  const [mode, change] = useState('all');
-  const [group, setGroup] = useState('');
-  const [query, search] = useState('');
+  const [room, setRoom] = useState(0);
+  const timeline = room >= 640;
+  const nets = useMemo(() => networks(index), [index]);
+  const kinds = useMemo(() => new Set(groupsOf(index).map(g => g.kind)), [index]);
+  const [picked, change] = useState(null);
+  const [group, setGroup] = useState(null);
+  const [finding, setFinding] = useState(false), [query, search] = useState('');
   const [sheet, open] = useState(null);
-  const [items, view] = useState([]);
+  const [scope, setScope] = useState('major'), [sport, setSport] = useState('');
+  const [items, view] = useState([]), [shift, move] = useState(0);
   const [foreground, active] = useState(AppState.currentState !== 'background');
   useEffect(() => {
     const sub = AppState.addEventListener('change', v => active(v === 'active'));
     return () => sub.remove();
   }, []);
   const now = useMinute();
-  const cache = useOnAir(cfg, items, visible && foreground && !sheet, now);
-  const onChange = useRef(({ viewableItems }) => view(viewableItems.map(v => v.item))).current;
-  const term = useDeferredValue(query.trim().toLowerCase());
+  const mode = picked || (nets.length || busy ? 'lineup' : 'all');
+  const term = useDeferredValue(query.trim());
   const saved = useMemo(() => new Set(data.favorites), [data.favorites]);
   const hidden = useMemo(() => new Set(data.hiddenGroups || []), [data.hiddenGroups]);
+  const every = !!data.everyChannel;
   function hide(name, on) {
     edit(d => ({ ...d, hiddenGroups: name === null ? [] :
       on ? [...new Set([...(d.hiddenGroups || []), name])] : (d.hiddenGroups || []).filter(g => g !== name) }));
   }
-  const bucket = mode === 'events' ? Math.floor(now / 300000) : 0;
+  // tonight's games: the providers' slots against the leagues' own schedules (without those when they can't be had in 8 seconds)
+  const games = useRequest(async () => {
+    const list = await Promise.race([schedules(Date.now()).catch(() => ({})), new Promise(r => setTimeout(() => r({}), 8000))]);
+    return schedule(index, Date.now(), { schedules: list, hidden: index.categories.filter(c => hidden.has(c.name)).map(c => c.id), all: every });
+  }, [index, every, hidden, Math.floor(now / 300000)], mode === 'games' && visible && !!index.rows.length, 60000, true);
+  const major = useMemo(() => (games.data || []).filter(e => (scope === 'all' || e.major) && (!e.end || e.end > now)), [games.data, scope, now]);
+  const kindsOfSport = useMemo(() => [...new Map(major.map(e => [e.sport, e.group]))], [major]);
   const rows = useMemo(() => {
-    if (mode === 'lineup') return networks(index);
-    if (mode === 'events') return schedule(index, Date.now());
-    if (mode === 'recent' || mode === 'saved') return (mode === 'saved' ? data.favorites : data.recent)
-      .map(id => index.byId.get(id)).filter(Boolean);
-    return index.rows;
-  }, [index, mode, data.favorites, data.recent, bucket, visible]);
-  const groups = useMemo(() => [...new Set(rows.map(c => c.group || c.category))].sort(), [rows]);
-  // Hidden groups leave All and search; picking one from the list still shows it.
-  const filtered = useMemo(() => rows.filter(c => (group ? (c.group || c.category) === group : mode !== 'all' || !hidden.has(c.group || c.category)) &&
-    (!term || (c.name + ' ' + (c.label || '') + ' ' + c.category).toLowerCase().includes(term) || String(c.num) === term)),
-  [rows, group, term, hidden, mode]);
-  function watch(c) { open(null); play(c, filtered); }
-  if (!cfg.base) return <Notice title="Connect your TV service" text="Add an Xtream login to see live channels, events and programme listings.">
-    <Button primary icon="add" text="Add provider" onPress={settings} /></Notice>;
-  return <View style={[s.flex, { paddingHorizontal: 14, gap: 5 }]}>
-    <Search value={query} change={search} placeholder="Find a channel, number or event" />
-    <Choices value={mode} choose={v => { change(v); setGroup(''); }} items={[
-      ['all', 'All'], ['lineup', 'Lineup'], ['events', 'Events'], ['saved', 'Favorites'], ['recent', 'Recent']]} />
-    <View style={s.spaced}>
-      <Button icon="options-outline" text={group || 'All groups'} style={{ flexShrink: 1 }} onPress={() => open('groups')} />
-      <Text style={s.text}>{filtered.length} results</Text>
-      <Button plain label="Refresh channels" icon="refresh" onPress={refresh} />
-    </View>
-    {!!error && <Text style={[s.small, { color: C.warn }]}>{error}</Text>}
-    <FlatList data={filtered} key={mode + group} keyExtractor={c => c.id} windowSize={5}
-      onViewableItemsChanged={onChange} initialNumToRender={9} keyboardShouldPersistTaps="handled"
-      keyboardDismissMode="on-drag" refreshing={busy} onRefresh={refresh}
-      ListEmptyComponent={<Notice busy={busy} title={busy ? 'Loading channels' : 'No channels here'}
-        text={busy ? '' : error ? 'Check your login in Settings.' : mode === 'saved' ? 'Tap a star to save a channel.' :
-          mode === 'lineup' || mode === 'events' ? 'These groups use US network and event names. Try All for every channel.' : 'Try a different group or search.'} />}
-      renderItem={({ item }) => {
-        const shows = cache.get(item.id)?.shows || [];
-        const on = shows.find(v => v.start <= now && v.end > now);
-        const next = shows.find(v => v.start >= (on?.end || now));
-        return <ChannelRow channel={item} play={() => watch(item)} info={() => open(item)} number={mode === 'all'}
-          saved={saved.has(item.id)} favorite={() => favorite(item.id)} programme={on?.title}
-          progress={on && (now - on.start) / (on.end - on.start)} next={next && clock(next.start) + '  ' + next.title} />;
-      }} />
-    {sheet === 'groups' ? <Categories items={groups} hidden={hidden} hide={mode === 'all' ? hide : null}
-      choose={v => { setGroup(v); open(null); }} close={() => open(null)} />
-      : sheet && <Guide cfg={cfg} channel={sheet} close={() => open(null)} watch={() => watch(sheet)} />}
-  </View>;
-}
-
-function Game({ game, index, play, close }) {
-  const rows = useMemo(() => game.state === 'final' ? [] : gameChannels(index, game), [index, game]);
-  const { data, busy, error, retry } = useRequest(signal => browse({}, { kind: 'box', id: game.id }, signal),
-    [game.id], game.state !== 'scheduled');
-  return <Sheet title={game.away.abbr + ' at ' + game.home.abbr} close={close}>
-    <ScrollView contentContainerStyle={s.box}>
-      <Text style={s.text}>{game.detail} · {game.venue}</Text>
-      {game.state !== 'final' && <>
-        <Text style={s.h}>Suggested broadcasts</Text>
-        {!rows.length && <Text style={s.text}>No matching channels in your lineup.</Text>}
-        {rows.map(c => <ChannelRow key={c.id} channel={c} play={() => { close(); play(c, rows); }} />)}
-      </>}
-      {game.state !== 'scheduled' && (data?.length ? data.map(team => <View key={team.name} style={{ gap: 10 }}>
-        <Text style={s.h}>{team.name}  ·  {team.score}</Text>
-        {!!team.lines.length && <Text style={s.text}>{team.lines.map((v, i) =>
-          (i < 4 ? 'Q' + (i + 1) : 'OT' + (i - 3)) + '  ' + v).join('    ')}</Text>}
-        <ScrollView horizontal><View>
-          {[{ name: 'Player', stats: team.labels }, ...team.athletes.filter(p => !p.dnp)].map((row, i) =>
-            <View key={i} style={[s.row, { minHeight: 36 }]}>
-              <Text style={[s.name, { width: 140 }]}>{row.name}</Text>
-              {row.stats.map((n, j) => <Text style={[s.text, { width: 52 }]} key={j}>{n}</Text>)}
-            </View>)}
-        </View></ScrollView>
-      </View>) : <Notice busy={busy} text={busy ? '' : error || 'No box score yet.'} retry={retry} />)}
-    </ScrollView>
-  </Sheet>;
-}
-function Teams({ choose }) {
-  const { data, busy, error, retry } = useRequest(signal => browse({}, { kind: 'teams' }, signal), []);
-  const [conf, filter] = useState('East');
+    if (mode === 'games') return major.filter(e => (!kindsOfSport.some(k => k[0] === sport) || e.sport === sport) && (!term || `${e.title} ${e.group}`.toLowerCase().includes(term.toLowerCase())))
+      .sort((a, b) => (b.timed && b.start <= now) - (a.timed && a.start <= now) || (a.start || 0) - (b.start || 0));
+    if (term) return find(index, term, { hidden, every });
+    if (mode === 'lineup') return nets;
+    if (mode === 'saved') return rowsOf(index, data.favorites);
+    if (mode === 'recent') return rowsOf(index, data.recent);
+    if (mode.startsWith('group:')) return nets.filter(r => r.group === mode.slice(6));
+    return group ? index.rows.filter(c => c.category === group) : plain(index, { hidden, every });
+  }, [index, nets, mode, group, term, data.favorites, data.recent, hidden, every, major, sport, mode === 'games' && now]);
+  useListings(cfg, items, visible && foreground && !sheet && mode !== 'games', now);
+  const onChange = useRef(({ viewableItems }) => view(viewableItems.map(v => v.item))).current;
+  const watch = c => { open(null); play(c, rows); };
+  const fav = c => isSaved(c, saved);
+  function choose(v) { change(v); setGroup(null); search(''); setFinding(false); move(0); }
+  if (!cfg.base) return <><Header title="Live TV">{gear}</Header><Notice title="Live TV isn’t set up yet" text="Add your provider’s server, username and password in Settings to watch live channels.">
+    <Button primary text="Open Settings" onPress={settings} /></Notice></>;
+  const tabs = [nets.length && ['lineup', 'Lineup'], kinds.has('events') && ['games', 'Games tonight'], ['saved', 'Favorites'], ['recent', 'Recent'],
+    ...[...new Set(nets.map(r => r.group))].map(g => ['group:' + g, GROUP_NAME[g] || g]), ['all', 'All channels']].filter(Boolean);
+  const loading = mode === 'games' ? games.busy || (busy && !index.rows.length) : busy;
+  const none = term ? `Nothing here matches “${term}”.` : mode === 'saved' ? 'Press and hold a channel, or open its menu, to add it to your favorites.' : mode === 'recent' ? 'Channels you watch show up here.'
+    : mode === 'games' ? games.error || (scope === 'major' && games.data?.length ? 'No major games left today. Try Everything.' : 'No games right now.') : error ? 'Check your provider in Settings.' : 'No channels here.';
+  const listProps = { keyExtractor: c => c.id, windowSize: 5, onViewableItemsChanged: onChange, initialNumToRender: 10, keyboardShouldPersistTaps: 'handled', keyboardDismissMode: 'on-drag',
+    refreshing: false, onRefresh: () => { refresh(); games.retry(); }, contentContainerStyle: { paddingBottom: 16 },
+    ListEmptyComponent: <Notice busy={loading} title={loading ? '' : term || mode === 'games' ? '' : mode === 'saved' ? 'No favorites yet' : mode === 'recent' ? 'Nothing yet' : 'No channels'}
+      text={loading ? (mode === 'games' ? 'Finding tonight’s games…' : 'Loading your channels…') : none} /> };
+  const base = Math.floor(now / SLOT) * SLOT;
   return <View style={s.flex}>
-    <View style={{ paddingHorizontal: 16 }}>
-      <Choices value={conf} choose={filter} items={[['East', 'Eastern'], ['West', 'Western']]} />
+    {finding ? <View style={[s.row, { paddingLeft: 16, paddingRight: 10, minHeight: 60 }]}><Search autoFocus style={s.flex} value={query} change={search} placeholder={mode === 'games' ? 'Find a game' : 'Find a channel or number'} />
+      <Button plain text="Done" onPress={() => { setFinding(false); search(''); }} /></View> :
+      <Header title="Live TV"><Button plain icon="search" label="Find a channel" onPress={() => setFinding(true)} />{gear}</Header>}
+    <View style={[s.flex, { paddingHorizontal: 12, gap: 8 }]} onLayout={e => setRoom(e.nativeEvent.layout.width - 24)}>
+      <Choices value={term && mode !== 'games' ? '' : mode} choose={choose} items={tabs} />
+      {mode === 'all' && !term && <View style={s.row}><Button small icon="options-outline" text={group ? groupsOf(index).find(g => g.name === group)?.label || group : every ? 'Everything' : 'All TV channels'} style={{ flexShrink: 1 }} onPress={() => open('groups')} />
+        <Text style={s.small}>{rows.length.toLocaleString()} channels</Text></View>}
+      {mode === 'games' && <View style={[s.wrap, { gap: 10 }]}><Segments label="Games" value={scope} choose={setScope} items={[['major', 'Major'], ['all', 'Everything']]} />
+        {kindsOfSport.length > 1 && <Choices style={{ flexGrow: 1, flexShrink: 1, flexBasis: 180 }} value={kindsOfSport.some(k => k[0] === sport) ? sport : ''} choose={setSport} items={[['', 'All sports'], ...kindsOfSport]} />}</View>}
+      {!!error && !!index.rows.length && <Text style={[s.small, { color: C.warn }]}>{error}</Text>}
+      {timeline && rows.length ? <Timeline key={mode + group} rows={rows} now={now} from={base + shift * 2 * SLOT} back={shift > 0} step={d => move(n => (d ? Math.max(0, n + d) : 0))} width={room} play={watch} info={open} saved={fav} listProps={listProps} /> :
+        <FlatList data={rows} key={mode + group} {...listProps} contentContainerStyle={{ gap: 4, paddingBottom: 16 }}
+          renderItem={({ item }) => <ChannelRow channel={item} now={now} play={() => watch(item)} info={() => open(item)} saved={fav(item)} />} />}
     </View>
-    <FlatList contentContainerStyle={s.box} data={data?.filter(t => t.conf === conf) || []} keyExtractor={t => t.id}
-      ListEmptyComponent={<Notice busy={busy} text={error} retry={!busy && retry} />}
-      renderItem={({ item: team }) => <Tap style={[s.row, s.item]} onPress={() => choose(team)}>
-        <Art uri={team.logo} />
-        <View style={s.flex}>
-          <Text style={s.name}>{team.name}</Text>
-          <Text style={s.text}>{[team.div, team.streak].filter(Boolean).join(' · ')}</Text>
-        </View>
-        {team.wins != null && <Text style={s.name}>{team.wins}–{team.losses}</Text>}
-        <Icon name="chevron-forward" color={C.dim} />
-      </Tap>} />
+    {sheet === 'groups' ? <Groups index={index} every={every} setEvery={v => edit(d => ({ ...d, everyChannel: v }))} hidden={hidden} hide={hide} choose={v => { setGroup(v); open(null); }} close={() => open(null)} />
+      : sheet && <Schedule cfg={cfg} channel={sheet} saved={fav(sheet)} favorite={sheet.title ? null : () => favorite(sheet)} close={() => open(null)} watch={() => watch(sheet)} />}
   </View>;
-}
-
-function Games({ team, show, visible, refresh }) {
-  const { data, busy, error, retry } = useRequest(signal => browse({}, team ?
-    { kind: 'season', id: team.id } : { kind: 'nba' }, signal), [team, refresh], visible);
-  const [filter, choose] = useState('next');
-  const games = !team ? data : filter === 'next' ? data?.games.filter(g => g.state !== 'final') :
-    data?.games.filter(g => g.state === 'final').reverse();
-  return <FlatList contentContainerStyle={s.box} data={games || []} keyExtractor={g => g.id}
-    ListHeaderComponent={team && <View style={{ gap: 8 }}>
-      <Text style={s.h}>{team.name}  {data?.team.record}</Text>
-      <Choices value={filter} choose={choose} items={[['next', 'Upcoming'], ['past', 'Results']]} />
-    </View>}
-    ListEmptyComponent={<Notice busy={busy} text={busy ? '' : error || 'No games listed.'} retry={!busy && retry} />}
-    ListFooterComponent={<Text style={s.small}>Scores from ESPN · Times shown in your time zone</Text>}
-    renderItem={({ item: g }) => <Tap style={s.panel} onPress={() => show(g)}>
-      <View style={s.spaced}>
-        <Text style={s.kicker}>{g.state.toUpperCase()}</Text>
-        <Text style={s.text}>{team && new Date(g.start).toLocaleDateString()}  {g.state === 'scheduled' ? clock(g.start) : g.detail}</Text>
-      </View>
-      {[g.away, g.home].map(t => <View style={s.row} key={t.id}>
-        <Art uri={t.logo} /><Text style={[s.h, s.flex]}>{t.name}</Text>
-        <Text style={s.h}>{g.state === 'scheduled' ? t.record : t.score}</Text>
-      </View>)}
-      <View style={s.spaced}><Text style={[s.small, s.flex]}>{g.broadcasts.join(' · ')}</Text>
-        <Text style={[s.name, { color: C.accent }]}>{g.state === 'final' ? 'Box score' : 'Find channel'}</Text>
-        <Icon name="chevron-forward" size={16} /></View>
-    </Tap>} />;
-}
-
-export function NBA({ channels, play, visible }) {
-  const [game, show] = useState(null);
-  const [team, choose] = useState(null);
-  const [teams, list] = useState(false);
-  const [version, refresh] = useState(0);
-  return <>
-    <Header title={team ? 'Season' : teams ? 'NBA teams' : 'NBA today'}
-      back={team ? () => choose(null) : undefined}>
-      {!team && <Button text={teams ? 'Today' : 'Teams'} onPress={() => list(!teams)} />}
-      {(!teams || team) && <Button plain icon="refresh" label="Refresh scoreboard" onPress={() => refresh(n => n + 1)} />}
-    </Header>
-    {teams && !team ? <Teams choose={choose} /> :
-      <Games team={team} show={show} visible={visible} refresh={version} />}
-    {game && <Game game={game} index={channels.index} close={() => show(null)} play={play} />}
-  </>;
 }

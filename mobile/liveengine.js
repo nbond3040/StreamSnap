@@ -21,7 +21,7 @@ const SLOW_START_MS = 12000, NO_START_MS = 25000;
 const WAIT_MS = 90000, ELSEWHERE_MS = 8000, OUTAGE_MS = 15 * 60000, MOVED_MS = 10000;
 const PLACEHOLDER = 'This feed is only showing a “coming up” card. The event isn’t on it yet.';
 const ENDED = 'This broadcast has ended.';
-const WHAT = { frozen: 'froze', stopped: 'stopped sending', refused: 'refused the stream', failed: 'didn’t play' };
+const WHAT = { frozen: 'froze', stopped: 'stopped sending', refused: 'refused the stream', failed: 'stopped' };
 
 const answers = new Map();   // channel id -> { kind, at }: how its provider last answered for it
 const noHls = new Map();     // channel id -> until: sends only the continuous stream
@@ -44,7 +44,7 @@ const demote = (feeds, now = Date.now()) => [...feeds.filter((c) => !bad(c.id, n
  *   Only 'play' has a player on screen. A new `run` is a new player.
  */
 function createEngine({ ask, connections, change, log = () => {}, label = (c) => c.label || c.name, provider = (c) => `Provider ${c.slot + 1}`, failover = () => true,
-  android = true, clock = { now: Date.now, set: setTimeout, clear: clearTimeout } }) {
+  android = true, clock = { now: () => Date.now(), set: (fn, ms) => setTimeout(fn, ms), clear: (t) => clearTimeout(t) } }) {
   const now = () => clock.now();
   let st = { view: 'tune', channel: null, ts: false, run: 0, attempt: 0, moved: null };
   let copies = [], fo = fresh(), epoch = 0, timer = null, movedTimer = null, asking = null, surfed = 0, dead = false, asleep = false;

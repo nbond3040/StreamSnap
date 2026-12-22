@@ -3,7 +3,10 @@ const host = name => { const C = React.forwardRef((props, ref) => React.createEl
 const flat = s => Array.isArray(s) ? Object.assign({}, ...s.map(flat)) : (s || {});
 const dims = { width: 400, height: 860 };
 const listeners = [];
+const still = { start() {}, stop() {} };
 module.exports = {
+  Animated: { Value: class { interpolate() { return 0; } setValue() {} }, View: host('Animated.View'), loop: () => still, timing: () => still, sequence: () => still },
+  Easing: { inOut: f => f, ease: x => x, linear: x => x },
   View: host('View'), Text: host('Text'), ScrollView: host('ScrollView'), Image: host('Image'),
   TextInput: host('TextInput'), ActivityIndicator: host('ActivityIndicator'), Switch: host('Switch'),
   KeyboardAvoidingView: host('KeyboardAvoidingView'),
@@ -25,7 +28,7 @@ module.exports = {
   PanResponder: { create: cfg => ({ panHandlers: { _pan: cfg } }) },
   StatusBar: Object.assign(host('StatusBar'), { setHidden: (...a) => { module.exports._log.push(['statusbar', ...a]); } }),
   useWindowDimensions: () => dims, useColorScheme: () => 'dark', Appearance: { getColorScheme: () => 'dark', addChangeListener: () => ({ remove() {} }) }, Dimensions: { get: () => dims, addEventListener: () => ({ remove() {} }) },
-  Alert: { alert: (...a) => module.exports._log.push(['alert', a[0]]) }, Share: { share: async () => ({}) },
+  useAnimatedValue: () => 0, Alert: { alert: (...a) => module.exports._log.push(['alert', a[0]]) }, Share: { share: async () => ({}) },
   Linking: { openURL: async () => {} }, Keyboard: { dismiss() {} },
   _dims: dims, _log: [],
 };

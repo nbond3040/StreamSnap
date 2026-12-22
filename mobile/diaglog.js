@@ -70,6 +70,26 @@ function findings(events) {
     const freed = events.filter((e) => e.type === 'live.freed' && !e.unknown), gaveUp = events.filter((e) => e.type === 'live.problem' && e.waitedMs);
     out.push(`Waited for a free connection ${waits.length} time(s): freed ${freed.length} time(s)${freed.length ? ` after ${Math.round(median(freed.map((e) => e.waitedMs)) / 1000)} s (median)` : ''}, still in use after 90 s ${gaveUp.length} time(s).`);
   }
+  // how the app got through it (liveengine.js, the desktop's own rules)
+  const of = (type) => events.filter((e) => e.type === type), secs = (list, key) => `${median(list.map((e) => e[key])) ?? '?'} s (median)`;
+  const why = of('live.why');
+  if (why.length) {
+    out.push(`Provider checks after a stream died: ${top(count(why, (e) => `provider ${e.slot || '?'} ${e.kind}${e.status ? ' ' + e.status : ''}`))}.`);
+    const full = why.filter((e) => e.max > 0 && e.active >= e.max);
+    if (full.length) out.push(`The account's connections were all in use at ${full.length} of those checks (${full[0].active} of ${full[0].max}).`);
+  }
+  const moves = of('live.failover'), went = moves.filter((e) => e.to), stuck = moves.filter((e) => !e.to);
+  if (went.length) out.push(`Moved to another copy by itself ${went.length} time(s): ${top(count(went, (e) => `provider ${e.slot} to ${e.toSlot} (${e.why})`))}.`);
+  if (stuck.length) out.push(`Had nowhere to move ${stuck.length} time(s): ${top(count(stuck, 'reason'))}.`);
+  const wait = of('live.wait');
+  if (wait.length) { const freed = wait.filter((e) => e.freed); out.push(`Waited for a free connection ${wait.length} time(s): freed ${freed.length} time(s)${freed.length ? ` after ${secs(freed, 'waitedS')}` : ''}, given up ${wait.length - freed.length} time(s).`); }
+  const outs = of('live.outage'), ends = of('live.outage.end').filter((e) => e.back);
+  if (outs.length) out.push(`Nobody answered ${outs.length} time(s): the channel came back by itself ${ends.length} time(s)${ends.length ? ` after ${secs(ends, 'secs')}` : ''}.`);
+  const firsts = of('live.rank');
+  if (firsts.length) out.push(`Channels with more than one copy started on: ${top(count(firsts, (e) => `provider ${e.first}`))}.`);
+  const refreshed = of('live.refresh').length, byHand = of('live.moved').length, gaveUp = of('live.problem');
+  if (refreshed || byHand) out.push(`By hand: ${refreshed} refresh(es), ${byHand} change(s) of copy.`);
+  if (gaveUp.some((e) => !e.waitedMs)) out.push(`Ended on an error card: ${top(count(gaveUp.filter((e) => !e.waitedMs), (e) => String(e.text || '').slice(0, 70)), 4)}.`);
   const rebuf = events.filter((e) => e.type === 'live.rebuffer');
   if (rebuf.length) out.push(`Buffering while playing: ${rebuf.length} time(s), ${Math.round(rebuf.reduce((n, e) => n + (e.ms || 0), 0) / 1000)} s in all (longest ${Math.round(Math.max(...rebuf.map((e) => e.ms || 0)) / 1000)} s).`);
   const vf = events.filter((e) => e.type === 'vod.fail');

@@ -2,7 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { browse, settings, liveSource } = require('../mobile/catalog');
-const { monitor, retryDelay, buffering, fallback } = require('../mobile/recovery');
+const { buffering, fallback } = require('../mobile/recovery');
 
 test('native Live TV uses the provider directly and preserves special characters', async t => {
   const cfg = settings({ base: 'tv.example:8443/player_api.php', user: 'viewer', pass: 'a/b+c' });
@@ -31,29 +31,18 @@ test('native movie and series sources use the desktop parser and quality rules',
   assert.deepEqual(rows.map(r => r.source.uri), ['https://media.example/2', 'https://media.example/1']);
 });
 
-test('mobile playback tolerates segment bursts, detects a freeze and bounds retries', () => {
-  const check = monitor(0);
-  for (let i = 0; i <= 36000; i++) {
-    const result = check(i * 1000, i);
-    assert.equal(result, i < 61 ? 'waiting' : 'stable');
-  }
-  assert.equal(check(36029000, 36000), 'stable');
-  assert.equal(check(36030000, 36000), 'retry');
-  assert.deepEqual([0, 1, 2, 3, 4].map(retryDelay), [1500, 3000, 6000, 12000, null]);
-});
-
-test('mobile live detects a starved feed in seconds, not after the 30-second watchdog', () => {
-  const quick = buffering('quick', 0);
-  assert.equal(quick(1000, true, false), null);
-  assert.equal(quick(20000, true, false), 'Feed did not start');
-  const check = buffering('stable', 0);
+test('mobile films: a source that never starts, and one that dries up, are given up on in time', () => {
+  const slow = buffering(0);
+  assert.equal(slow(44000, true, false), null);
+  assert.equal(slow(45000, true, false), 'It did not start');
+  const check = buffering(0);
   assert.equal(check(2000, false, true), null);
   assert.equal(check(3000, true, false), null);
-  assert.equal(check(16000, true, false), null);
-  assert.equal(check(16500, false, true), null, 'recovering resets the clock');
-  assert.equal(check(17000, true, false), null);
-  assert.equal(check(31000, true, false), null, 'a stream that played gets longer to refill');
-  assert.equal(check(42000, true, false), 'Buffering for 25 seconds');
+  assert.equal(check(42000, true, false), null, 'a film that played gets 40 seconds to refill');
+  assert.equal(check(42500, false, true), null, 'recovering resets the clock');
+  assert.equal(check(43000, true, false), null);
+  assert.equal(check(82000, true, false), null);
+  assert.equal(check(83000, true, false), 'Buffering for 40 seconds');
 });
 
 test('mobile on-demand moves to the next source when one will not start, and resumes one that played', () => {
@@ -79,8 +68,8 @@ test('phone programme guide removes expired listings and decodes UTF-8 titles', 
 test('HTTP requires explicit per-provider consent and keeps the supplied scheme after restart', async t => {
   const primary = { base: 'http://tv.example', user: 'viewer', pass: 'a/b+c' };
   const backup = { ...primary, base: 'http://backup.example:8080' };
-  assert.throws(() => settings(primary), /Primary provider.*Allow HTTP/);
-  assert.throws(() => settings({ ...primary, allowHttp: true, backup }), /Second provider.*Allow HTTP/);
+  assert.throws(() => settings(primary), /Provider 1.*Allow HTTP/);
+  assert.throws(() => settings({ ...primary, allowHttp: true, backup }), /Provider 2.*Allow HTTP/);
   const cfg = settings({ ...primary, allowHttp: true, backup: { ...backup, allowHttp: true } });
   assert.deepEqual(settings(JSON.parse(JSON.stringify(cfg))), cfg);
   assert.equal(liveSource(cfg, 7).uri, 'http://tv.example/live/viewer/a%2Fb%2Bc/7.m3u8');
@@ -174,10 +163,10 @@ test('mobile Home: resume what is unfinished, offer the next episode, flag new e
   assert.deepEqual(home.seriesToCheck(data).map(t => t.id), ['tt9', 'tt5']);
   const info = new Map([['tt9', { episodes, background: 'https://img.example/b.jpg' }]]);
   const { cont, saved, hero } = home.rows(data, info, now);
-  assert.deepEqual(cont.map(c => [c.key, !!c.next, c.note]), [['tt9:1:3', true, 'Up next · S1 · E3'], ['tt5', false, '80 min left']]);
+  assert.deepEqual(cont.map(c => [c.key, !!c.next, c.note]), [['tt9:1:3', true, 'Next up: season 1, episode 3'], ['tt5', false, '80 min left']]);
   assert.equal(cont[0].title.episodes.length, 4);
   assert.equal(saved[0].fresh, true);
-  assert.equal(hero.label, 'UP NEXT');
+  assert.equal(hero.label, 'Up next');
   // Dismissed, or nothing released after the last one watched: no up-next card.
   assert.equal(home.rows({ ...data, dismissed: ['tt9:1:3'] }, info, now).cont.length, 1);
   const caught = progress(history, show, episodes[2], 0, 0, true);

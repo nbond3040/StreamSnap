@@ -10,9 +10,8 @@ const tmdb = require('../src/lib/tmdb-core');
 const cinema = 'https://v3-cinemeta.strem.io';
 
 const { forKind, classify } = require('../src/lib/anime');
-const { normalize, parseTeams, parseStandings, parseSeason, parseBoxScore } = require('../src/lib/nba');
+const { ORDER } = require('../src/lib/leagues');
 const kitsu = 'https://anime-kitsu.strem.fun';
-const espn = 'https://site.api.espn.com/apis/site/v2/sports/basketball/nba';
 const qualities = ['2160p', '1440p', '1080p', '720p', '576p', '480p', '360p'];
 
 const isHttp = address => /^http:\/\//i.test(address.trim());
@@ -24,7 +23,7 @@ function checkTransport({ base, allowHttp }) {
   }
 }
 
-function provider({ base: address = '', user = '', pass = '', allowHttp = false }, label) {
+function provider({ base: address = '', user = '', pass = '', allowHttp = false, name = '' }, label) {
   try {
     address = address.trim();
     if (address.includes('://') && !/^https?:\/\//i.test(address)) throw Error('Use an HTTP or HTTPS server address.');
@@ -32,9 +31,9 @@ function provider({ base: address = '', user = '', pass = '', allowHttp = false 
     if (/[?#@]/.test(base)) throw Error('Enter only the server and port. Put your username and password in their separate fields.');
     if (base) checkTransport({ base, allowHttp });
     if ((base || user || pass) && !(base && user.trim() && pass)) throw Error('Fill in the server, username and password.');
-    return { base, user: user.trim(), pass, allowHttp: isHttp(base) && allowHttp === true };
+    return { base, user: user.trim(), pass, allowHttp: isHttp(base) && allowHttp === true, name: String(name || '').trim().slice(0, 24) };
   } catch (error) {
-    throw Error(label + ' · ' + error.message);
+    throw Error(label + ': ' + error.message);
   }
 }
 
@@ -48,12 +47,14 @@ function torrentio(address) {
   if (!/^https:\/\/[^\s/]+/i.test(u)) throw Error('The Torrentio config URL must start with https:// (or stremio://).');
   return u;
 }
+/** What a provider is called on screen: the name it was given in Settings, or its number. */
+const providerName = (cfg, slot) => (slot ? cfg.backup?.name : cfg.name) || 'Provider ' + (slot + 1);
 const canStream = cfg => !!(cfg.realDebridKey || cfg.torrentioUrl);
 
 function settings(input) {
-  const main = provider(input, 'Primary provider');
-  const backup = provider(input.backup || {}, 'Second provider');
-  if (backup.base && !main.base) throw Error('Set up your primary provider first.');
+  const main = provider(input, input.name || 'Provider 1');
+  const backup = provider(input.backup || {}, input.backup?.name || 'Provider 2');
+  if (backup.base && !main.base) throw Error('Fill in the first provider before the second.');
   const lang = (input.nativeLanguage || 'en').toLowerCase().trim();
   if (!Object.prototype.hasOwnProperty.call(LANGS, lang)) throw Error('Choose a supported language.');
   return { ...main, backup, nativeLanguage: lang, realDebridKey: (input.realDebridKey || '').trim(),
@@ -63,7 +64,9 @@ function settings(input) {
     multi: input.multi !== false, failover: input.failover !== false,
     hdr: ['avoid', 'allow', 'only'].includes(input.hdr) ? input.hdr : 'avoid',
     quality: qualities.includes(input.quality) ? input.quality : '2160p',
-    animeAudio: input.animeAudio === 'dub' ? 'dub' : 'sub' };
+    animeAudio: input.animeAudio === 'dub' ? 'dub' : 'sub',
+    // the sports in the app (src/lib/leagues.js), in the desktop app's order; none chosen: no Sports page
+    sports: Array.isArray(input.sports) ? ORDER.filter(k => input.sports.includes(k)) : ['nba'] };
 }
 
 // Never put a URL (which may contain a provider login) into a UI error.
@@ -90,26 +93,6 @@ async function browse(cfg, page, signal) {
     const list = channels(await xtream(cfg, 'get_live_streams', signal));
     return list.filter(c => Number.isSafeInteger(c.id) && c.id > 0);
   }
-  if (page.kind === 'nba') {
-    const data = await json(espn + '/scoreboard', signal);
-    return (data.events || []).map(normalize).filter(Boolean);
-  }
-  if (page.kind === 'teams') {
-    const [teams, standings] = await Promise.all([json(espn + '/teams', signal),
-      json(espn.replace('/apis/site/v2/', '/apis/v2/') + '/standings', signal).catch(() => ({}))]);
-    return parseTeams(teams, parseStandings(standings));
-  }
-  if (page.kind === 'season') {
-    const path = espn + '/teams/' + encodeURIComponent(page.id) + '/schedule?seasontype=';
-    const month = new Date().getUTCMonth();
-    const [reg, post] = await Promise.all([json(path + '2', signal), month >= 3 && month <= 5
-      ? json(path + '3', signal).catch(() => ({})) : {}]);
-    return parseSeason(page.id, reg, post);
-  }
-  if (page.kind === 'box') {
-    const data = await json(espn + '/summary?event=' + encodeURIComponent(page.id), signal);
-    return parseBoxScore(page.id, data).teams;
-  }
   if (page.kind === 'details' || page.kind === 'episodes') {
     const { id, anime, type = 'series' } = page;
     const path = anime ? kitsu + '/meta/anime/' + id : cinema + '/meta/' + type + '/' + encodeURIComponent(id);
@@ -129,7 +112,7 @@ async function browse(cfg, page, signal) {
       description: meta.description, genres: meta.genres || [], runtime: meta.runtime, rating: meta.imdbRating,
       background: https(meta.background), cast: (meta.cast || []).slice(0, 12), director: meta.director || [],
       year: meta.year || meta.releaseInfo,
-      credits: [...(meta.director || []), ...(meta.cast || [])].slice(0, 8).join(' · ') };
+      credits: [...(meta.director || []), ...(meta.cast || [])].slice(0, 8).join(', ') };
   }
   if (page.kind === 'sources') {
     if (!canStream(cfg)) throw Error('Add your Real-Debrid key or a Torrentio config URL in Settings.');
@@ -150,7 +133,7 @@ async function browse(cfg, page, signal) {
     if (fallback) picks = selectStreams(candidates, rules, { ffmpeg: false, device, ignoreLanguage: true }).picks;
     return picks.flatMap(p => [p.stream, ...p.alternatives].map((s, i) => ({
       id: p.resolution + '-' + i, name: [p.resolution, s.hdr && 'HDR', s.codec, s.audio,
-        page.anime && classify(s).kind.toUpperCase(), s.size && (s.size / 1e9).toFixed(1) + ' GB'].filter(Boolean).join(' · '),
+        page.anime && classify(s).kind.toUpperCase(), s.size && (s.size / 1e9).toFixed(1) + ' GB'].filter(Boolean).join(', '),
       subtitle: s.filename, fallback, size: s.size, source: { uri: s.url, contentType: 'progressive' },
       warn: warning(s),
     })));
@@ -189,7 +172,7 @@ async function providerList(cfg, slot, signal) {
   const prefix = slot + ':';
   const used = new Set();
   return rows.filter(c => !used.has(c.id) && used.add(c.id)).map(c => ({
-    ...c, slot, stream: c.id, id: prefix + c.id, cat: prefix + c.cat,
+    ...c, slot, p: slot, stream: c.id, id: prefix + c.id, cat: prefix + c.cat,
     category: String(names.get(c.cat) || (c.cat ? 'Group ' + c.cat : 'Other')),
   }));
 }
@@ -228,14 +211,15 @@ function sampleSegment(url, { ms = 5000, signal } = {}) {
 
 /**
  * Why a live channel won't play, asked of the provider itself (the player only says "error"): its playlist (refused, missing, or
- * a finished "coming up" card before an event), a few seconds of a real segment (does video get to the phone at all, and how
- * fast), and the account's connections in use against its limit. Never an address or a login in what it returns.
+ * a finished "coming up" card before an event), and the account's connections in use against its limit. With `sample`, also a few
+ * seconds of a real segment (does video get to the phone at all, and how fast). Never an address or a login in what it returns.
  * { kind: 'live' | 'placeholder' | 'refused' | 'missing' | 'not-hls' | 'error' | 'network', status, hops, target, segments,
  *   variants, segment, active, max, account, ms }
  */
-async function diagnoseLive(cfg, id, signal) {
+async function diagnoseLive(cfg, id, signal, { sample = false } = {}) {
   checkTransport(cfg);
   const t0 = Date.now(), out = { kind: 'network', hops: [] };
+  const count = connections(cfg, signal).catch(() => null);   // (asked at the same time: the answer is wanted quickly)
   let segUrl = null;
   try {
     let url = liveUrl(cfg, id, 'm3u8');
@@ -263,32 +247,15 @@ async function diagnoseLive(cfg, id, signal) {
     }
   } catch (e) { if (signal && signal.aborted) return null; out.error = String((e && e.message) || e).slice(0, 80); }
   // a real segment, for a few seconds: does the video itself get here, and how fast
-  if (segUrl && out.kind === 'live') { try { out.segment = await sampleSegment(segUrl, { signal }); } catch { /* still useful */ } }
-  try {
-    const info = (await xtream(cfg, '', signal))?.user_info;
-    if (info) { out.active = Number(info.active_cons) || 0; out.max = Number(info.max_connections) || 0; out.account = String(info.status || '').slice(0, 20); }
-  } catch { /* the playlist answer is still useful */ }
+  if (sample && segUrl && out.kind === 'live') { try { out.segment = await sampleSegment(segUrl, { signal }); } catch { /* still useful */ } }
+  Object.assign(out, await count);
   out.ms = Date.now() - t0;
   return out;
 }
 /** The account's connections in use and allowed, as the provider counts them (an API call: it doesn't take a connection itself). */
 async function connections(cfg, signal) {
   const info = (await xtream(cfg, '', signal))?.user_info;
-  return info ? { active: Number(info.active_cons) || 0, max: Number(info.max_connections) || 0 } : null;
-}
-
-/** What to tell the viewer, and whether trying the same channel again could help. */
-function liveProblem(d) {
-  if (!d) return null;
-  const full = d.max > 0 && d.active >= d.max;
-  if (d.kind === 'placeholder') return { text: 'This feed is only showing a “coming up” card: the game isn’t on it yet.', retry: false, next: true };
-  if (d.kind === 'refused' || full) return { text: 'Your provider is refusing the stream' + (d.max ? ` (${d.active} of ${d.max} connection${d.max === 1 ? '' : 's'} in use)` : '')
-    + '. StreamSnap on your computer or another device may be using it: close it there, then try again.', retry: false };
-  if (d.kind === 'missing') return { text: 'The provider doesn’t have this channel any more.', retry: false, next: true };
-  if (d.kind === 'network') return { text: 'Couldn’t reach your provider. Check the connection.', retry: true };
-  if (d.kind === 'live' && d.segment && !d.segment.ok && !d.segment.error?.startsWith('abort'))
-    return { text: 'Your provider lists the channel but its video isn’t coming through' + (d.segment.status ? ` (it answered ${d.segment.status})` : '') + '.', retry: true };
-  return null;
+  return info ? { active: Number(info.active_cons) || 0, max: Number(info.max_connections) || 0, account: String(info.status || '').slice(0, 20) } : null;
 }
 
 // Xtream panels return either plain titles or base64-encoded UTF-8.
@@ -341,4 +308,4 @@ async function collection(cfg, id) {
   return c && { name: c.name, parts: c.parts.map(p => poster(p)) };
 }
 
-module.exports = { diagnoseLive, liveProblem, connections, PROVIDER_UA, canStream, isHttp, browse, liveSource, settings, guide, providerList, qualities, person, cast, collection };
+module.exports = { diagnoseLive, connections, providerName, PROVIDER_UA, canStream, isHttp, browse, liveSource, settings, guide, providerList, qualities, person, cast, collection };

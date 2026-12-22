@@ -2,7 +2,7 @@
   "expo": {
     "name": "StreamSnap",
     "slug": "streamsnap",
-    "version": "0.5.6",
+    "version": "0.6.0",
     "platforms": [
       "android",
       "ios"
@@ -15,7 +15,7 @@
       "supportsTablet": true
     },
     "android": {
-      "versionCode": 10,
+      "versionCode": 11,
       "package": "com.nbond3040.streamsnap",
       "allowBackup": false,
       "blockedPermissions": [
@@ -34,6 +34,19 @@
         }
       ],
       "expo-secure-store",
+      [
+        "expo-font",
+        {
+          "fonts": [
+            "./assets/fonts/Archivo-Regular.ttf",
+            "./assets/fonts/Archivo-Medium.ttf",
+            "./assets/fonts/Archivo-SemiBold.ttf",
+            "./assets/fonts/Archivo-Bold.ttf",
+            "./assets/fonts/ArchivoNarrow-Bold.ttf",
+            "./assets/fonts/ArchivoCondensed-Bold.ttf"
+          ]
+        }
+      ],
       "expo-screen-orientation",
       "./withPipActivity"
     ]

@@ -2,9 +2,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { settings, providerList, browse } = require('../mobile/catalog');
-const { indexChannels, networks, feedsFor, liveRoute, bufferOptions, library, changeProvider, progress, compact,
-  schedule, gameChannels } = require('../mobile/model');
-const { observe, score } = require('../src/lib/feed-score.native');
+const { indexChannels, networks, feedsFor, bufferOptions, startOptions, library, changeProvider, progress, compact, rowsOf, channels, find,
+  schedule } = require('../mobile/model');
+const sports = require('../mobile/sportsdata');
 const primary = { base: 'https://tv.example', user: 'a', pass: 'demo' };
 const backup = { ...primary, base: 'https://backup.example' };
 
@@ -41,35 +41,37 @@ test('combined lineup keeps stream and category IDs isolated, deduplicates provi
   assert.equal(feedsFor(index, { ...rows[0], category: 'CA| Sports' }).length, 1);
   const game = { id: '1', home: { name: 'Boston Celtics', nick: 'Celtics', abbr: 'BOS' },
     away: { name: 'Los Angeles Lakers', nick: 'Lakers', abbr: 'LAL' }, broadcasts: ['ESPN'] };
-  assert.equal(gameChannels(index, game)[0].id, '1:4');
+  const feeds = await sports.feeds({ ...game, league: 'nba', start: Date.now(), state: 'live' }, index, async () => []);
+  assert.deepEqual(feeds.map(c => [c.id, c.why]).sort(), [['0:4', 'Carries ESPN'], ['1:4', 'Carries ESPN']]);
+  // one row for the network, under the desktop Lineup's name and number, whichever copy was saved or is asked for
+  assert.deepEqual(rowsOf(index, ['0:4', '1:4']).map(c => [c.num, c.label]), [[1, 'ESPN']]);
+  assert.deepEqual(find(index, 'espn').map(c => c.label), ['ESPN']);
 });
 
-test('event feeds with the same matchup appear together', () => {
+test('"All channels" leaves out event slots, local stations and other countries until every channel is asked for', () => {
+  const row = (n, name, category) => ({ slot: 0, p: 0, num: n, id: '0:' + n, stream: n, cat: '0:' + category, category, name });
+  const index = indexChannels([row(1, 'US| CNN HD', 'US| NEWS'), row(2, 'NBA 01: Celtics vs Lakers', 'US| NBA PACKAGE'), row(3, 'UK| BBC ONE', 'UK| ENTERTAINMENT')]);
+  assert.deepEqual(channels(index).map(c => c.id).includes('0:2'), false);
+  assert.equal(channels(index, { every: true }).length, 3);
+  assert.equal(channels(index, { hidden: new Set(['US| NEWS']) }).some(c => c.id === '0:1'), false);
+  // a provider from elsewhere, or one that names no countries: nothing to leave out
+  assert.equal(channels(indexChannels([row(1, 'World News', 'News'), row(2, 'Buy Stuff', 'Shopping')])).length, 2);
+});
+
+test('event feeds with the same matchup appear together', async () => {
   const rows = [0, 1].map(slot => ({ slot, cat: slot + ':6', category: 'US| NBA PACKAGE',
     id: slot + ':9', name: 'Celtics vs. Spurs | all | 8K EXCLUSIVE | US: SOCCER PPV 69' }));
   const index = indexChannels(rows);
-  const games = schedule(index, Date.now());
+  const games = await schedule(index, Date.now());
   assert.equal(games.length, 1);
   assert.equal(feedsFor(index, games[0]).length, 2);
 });
 
-test('Android tries backup HLS before TS, iOS uses HLS throughout, manual-only mode stays on the same provider', () => {
-  const routes = (count, android, enabled) => [0, 1, 2, 3, 4].map(i => liveRoute(i, count, android, enabled));
-  assert.deepEqual(routes(2, true, true).map(r => r.index), [0, 0, 1, 1, 1]);
-  assert.deepEqual(routes(2, true, true).map(r => r.ts), [false, false, false, true, true]);
-  assert.ok(routes(2, false, true).every(r => !r.ts));
-  assert.ok(routes(2, true, false).every(r => r.index === 0));
-  assert.ok(routes(1, true, true)[2].ts);
+test('a live start plays after a second and a half, then builds the cushion the setting asks for', () => {
+  assert.equal(startOptions('stable').minBufferForPlayback, 1.5);
   assert.equal(bufferOptions('stable').maxBufferBytes, 64 * 1024 * 1024);
   assert.ok(bufferOptions('stable').preferredForwardBufferDuration > bufferOptions('quick').preferredForwardBufferDuration);
-});
-
-test('a recent failed 4K channel ranks below a playing HD feed until it recovers', () => {
-  observe('high', { failed: true });
-  observe('low', { height: 720 });
-  assert.ok(score('high', 40) < score('low', 0));
-  observe('high', { height: 2160 });
-  assert.ok(score('high', 0) > score('low', 0));
+  assert.equal(startOptions('stable').preferredForwardBufferDuration, bufferOptions('stable').preferredForwardBufferDuration);
 });
 
 test('resume is per episode, completed items stay watched and no stream secrets are stored', () => {
@@ -140,11 +142,11 @@ test('NBA teams, schedules and player stats use the same parsers as desktop', as
       { labels: ['PTS'], athletes: [{ athlete: { displayName: 'Player' }, stats: ['20'] }] },
     ] }] } });
   });
-  const [club] = await browse({}, { kind: 'teams' });
+  const [club] = await sports.teams('nba');
   assert.deepEqual([club.conf, club.wins, club.losses], ['East', 8, 4]);
-  const { games } = await browse({}, { kind: 'season', id: club.id });
+  const { games } = await sports.season('nba', club.id);
   assert.equal(games.length, 1);
-  const [, home] = await browse({}, { kind: 'box', id: games[0].id });
+  const { teams: [, home] } = await sports.boxScore('nba', games[0].id);
   assert.deepEqual(home.lines, ['28']);
   assert.deepEqual(home.athletes[0].stats, ['20']);
 });

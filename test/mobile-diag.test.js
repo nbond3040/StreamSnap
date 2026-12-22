@@ -2,7 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createLog, scrub, findings, buildReport } = require('../mobile/diaglog');
-const { diagnoseLive, liveProblem, settings } = require('../mobile/catalog');
+const { diagnoseLive, settings } = require('../mobile/catalog');
 
 test('phone diagnostics never keep a login or an address', () => {
   const log = createLog({ now: () => 1000 });
@@ -74,6 +74,23 @@ test('phone provider check: a live playlist, a "coming up" card, a refusal, and 
   const refused = await diagnoseLive(cfg, 3);
   assert.equal(refused.kind, 'refused');
   assert.equal(refused.status, 460);
-  assert.match(liveProblem(refused).text, /1 of 1 connection in use/);
-  assert.match(liveProblem({ kind: 'live', segment: { ok: false, status: 403 } }).text, /isn’t coming through \(it answered 403\)/);
+});
+
+test('phone diagnostics findings: how the app got through it (moves, waits, outages, which provider went first)', () => {
+  const f = findings([
+    { type: 'live.rank', first: 2, copies: 3 }, { type: 'live.rank', first: 2, copies: 2 }, { type: 'live.rank', first: 1, copies: 2 },
+    { type: 'live.why', slot: 2, kind: 'refused', status: 403, active: 1, max: 1 }, { type: 'live.why', slot: 1, kind: 'live', status: 200, active: 0, max: 1 },
+    { type: 'live.failover', slot: 2, toSlot: 1, to: 'ESPN', why: 'refused', playedS: 40 }, { type: 'live.failover', slot: 1, to: null, reason: 'the other copies failed lately' },
+    { type: 'live.wait', freed: true, waitedS: 14 }, { type: 'live.wait', freed: false, waitedS: 91 },
+    { type: 'live.outage' }, { type: 'live.outage.end', back: true, secs: 33 }, { type: 'live.refresh' }, { type: 'live.moved' }, { type: 'live.problem', text: 'This broadcast has ended.' },
+  ]).join('\n');
+  assert.match(f, /started on: provider 2 ×2, provider 1 ×1/);
+  assert.match(f, /provider 2 refused 403 ×1/);
+  assert.match(f, /all in use at 1 of those checks \(1 of 1\)/);
+  assert.match(f, /Moved to another copy by itself 1 time\(s\): provider 2 to 1 \(refused\)/);
+  assert.match(f, /nowhere to move 1 time\(s\): the other copies failed lately/);
+  assert.match(f, /Waited for a free connection 2 time\(s\): freed 1 time\(s\) after 14 s \(median\), given up 1/);
+  assert.match(f, /Nobody answered 1 time\(s\): the channel came back by itself 1 time\(s\) after 33 s/);
+  assert.match(f, /By hand: 1 refresh\(es\), 1 change/);
+  assert.match(f, /error card: This broadcast has ended/);
 });
