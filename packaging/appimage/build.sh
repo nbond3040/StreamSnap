@@ -7,9 +7,12 @@ APPDIR="$SRC/dist/StreamSnap.AppDir"
 sh "$SRC/packaging/bundle.sh" "$SRC/dist/bundle"
 rm -rf "$APPDIR"; mkdir -p "$APPDIR/usr/lib" "$APPDIR/usr/share/metainfo"
 cp -a "$SRC/dist/bundle/streamsnap" "$APPDIR/usr/lib/streamsnap"
-cp "$SRC/packaging/streamsnap.desktop" "$APPDIR/streamsnap.desktop"
+ID=io.github.nbond3040.StreamSnap   # (appimagetool checks that these three agree)
+mkdir -p "$APPDIR/usr/share/applications"
+cp "$SRC/packaging/streamsnap.desktop" "$APPDIR/$ID.desktop"
+cp "$SRC/packaging/streamsnap.desktop" "$APPDIR/usr/share/applications/$ID.desktop"
 cp "$SRC/public/icons/256.png" "$APPDIR/streamsnap.png"
-cp "$SRC/packaging/streamsnap.metainfo.xml" "$APPDIR/usr/share/metainfo/streamsnap.appdata.xml"
+cp "$SRC/packaging/streamsnap.metainfo.xml" "$APPDIR/usr/share/metainfo/$ID.appdata.xml"
 cat > "$APPDIR/AppRun" <<'RUN'
 #!/bin/sh
 HERE="$(dirname "$(readlink -f "$0")")"

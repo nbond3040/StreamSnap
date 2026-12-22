@@ -78,6 +78,11 @@ test('Live TV end to end against a mock Xtream server', { skip: !haveFfmpeg && '
   const viaTs = await fetch(base + '/api/live/stream/112');
   assert.equal(viaTs.status, 200, 'played, over the continuous stream');
   await viaTs.body.cancel();
+  // the connection closes while the app is still finding out what's in the stream (a slow computer): it plays what came, then ends
+  { const cq = require('../src/lib/chanquality'), analyze = cq.analyze; cq.analyze = async (b) => { await new Promise((r) => setTimeout(r, 2500)); return analyze(b); };
+    require('../src/lib/live').probes.clear();
+    const slow = await fetch(base + '/api/live/stream/112', { signal: AbortSignal.timeout(15000) }).finally(() => { cq.analyze = analyze; });
+    assert.equal(slow.status, 200); assert.ok((await slow.arrayBuffer()).byteLength > 100000); }
 
   // HLS that plays but keeps dropping out: two connections in three minutes that each lasted 5-90 s send the channel's next
   // connection to the continuous stream. Ones over within a few seconds (the player turning down a picture it can't decode, or

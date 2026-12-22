@@ -83,6 +83,7 @@ modules:
         dest-filename: streamsnap-launcher.sh
         commands:
           # (XWayland unless native Wayland was chosen in Settings: Electron picks native Wayland by itself since version 38)
-          - CFG="${XDG_CONFIG_HOME:-$HOME/.config}/streamsnap/config.json"
-          - if grep -q '"windowSystemSet": *true' "$CFG" 2>/dev/null && grep -q '"windowSystem": *"wayland"' "$CFG" 2>/dev/null; then OZONE=wayland; else OZONE=x11; fi
-          - exec zypak-wrapper /app/lib/streamsnap/electron/electron /app/lib/streamsnap/app/desktop/main.cjs --ozone-platform=$OZONE "$@"
+          - |
+            CFG="${XDG_CONFIG_HOME:-$HOME/.config}/streamsnap/config.json"
+            if grep -q '"windowSystemSet": *true' "$CFG" 2>/dev/null && grep -q '"windowSystem": *"wayland"' "$CFG" 2>/dev/null; then OZONE=wayland; else OZONE=x11; fi
+            exec zypak-wrapper /app/lib/streamsnap/electron/electron /app/lib/streamsnap/app/desktop/main.cjs --ozone-platform=$OZONE "$@"

@@ -984,10 +984,10 @@ class Pipe {
     const { src, res, session } = this, { maxH, maxFps, vsr: vsrMode, vsrSkip } = session.opts;
     const delayMs = (session.opts.delayMs || 0) + session.effectiveDelay(src.id);   // (the viewer's audio delay for this channel, or the switch's)
     const seen = await src.info(), info = session.opts.reencode ? { ...seen, noCopy: true } : seen;   // (reencode: the window can't show it as it's sent)
-    if (this.stopped) return;
-    await gpuenc.detect();
-    if (vsrMode) await vsr.detect();
-    if (this.stopped || res.destroyed) return;
+    if (!this.stopped) await gpuenc.detect();
+    if (vsrMode && !this.stopped) await vsr.detect();
+    // (stopped before it began: nothing else will answer on this response, and a player left without an answer waits for minutes)
+    if (this.stopped || session.closed || res.destroyed) { if (!res.headersSent) res.destroy(); return; }
     // RTX Video Super Resolution (lib/vsr.js), when the player asks for it and this channel has fewer lines than it can be enlarged to
     const up = vsrMode && !session.vsrOff ? vsr.plan(info, { mode: vsrMode, maxH, maxFps, skip: vsrSkip }) : null;
     const copy = !up && live.copiesVideo(info, maxFps);
@@ -1026,7 +1026,7 @@ class Pipe {
       if (src.via === 'hls') { live.hlsState.worked = true; live.hlsState.bad.delete(src.key); }
       chanquality.played(src.id);
       diag.log('live.firstbyte', { key: src.key, ms: Date.now() - tf, mode: entry.mode, via: src.via, video: info.video || '', audio: info.audio || '', fps: info.fps || null, provider: src.p + 1, join: at.how || 'start', ...(maxFps && !copy ? { fpsCap: maxFps } : {}), ...(up ? { vsr: `${up.mode} ${info.height}>${up.outH}` } : {}) });
-      if (this.stopped || res.destroyed) return;
+      if ((this.stopped && !this.finishing) || res.destroyed) return;
       const st = session.status();
       res.writeHead(200, { 'content-type': 'video/mp4', 'cache-control': 'no-store',
         'x-at': this.at != null ? String(Math.round(this.at)) : '', 'x-tape': session.tape ? (this.run ? 'past' : '1') : '',
@@ -1094,7 +1094,7 @@ class Pipe {
           this.sentTo = e.end;
           continue;
         }
-        if (src.state !== 'live' || src.closed) break;
+        if (src.state !== 'live' || src.closed || this.finishing) break;
         await src.wait(1000);
       }
     } catch { /* ffmpeg went away */ }
@@ -1112,8 +1112,9 @@ class Pipe {
     if (session.closed || this.res.destroyed) return;
     session.startPipe(this.res, this.src, at, note);   // (`at` says whether it's on the tape)
   }
-  /** End cleanly: ffmpeg gets the end of its input, sends what it has, and the response ends. */
-  finish() { this.finishing = true; this.stopped = true; this.src.wake(); }
+  /** End cleanly: ffmpeg gets the end of its input, sends what it has, and the response ends. One that is still finding out what's in the
+   *  stream starts first, and ends after what there is (a connection that closed that early left the player without any answer). */
+  finish() { this.finishing = true; if (this.ff) this.stopped = true; this.src.wake(); }
   kill() { this.stopped = true; if (this.ff) { try { this.ff.kill('SIGKILL'); } catch { /* gone */ } } if (this.entry) health.untrack(this.entry); this.src.wake(); if (this.session.pipe === this) this.session.pipe = null; }
 }
 
