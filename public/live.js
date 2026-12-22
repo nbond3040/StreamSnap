@@ -942,20 +942,22 @@ const Live = (() => {
     const secs = Math.round((Date.now() - outage.since) / 1000);
     if (secs > 15 * 60) { Diag.log('live.outage.end', { key: `live:${to.id}`, secs, back: false }); outage = null; return status('err', msg, retry); }
     clearTimeout(startTimer);
-    const gen = generation, whose = new Set([to, ...copiesOf(to)].map((c) => providerIdx(c.id)));
+    // (one copy on each provider that has this channel: whichever answers first plays it)
+    const gen = generation, sides = [to, ...copiesOf(to)].filter((c, i, a) => a.findIndex((x) => providerIdx(x.id) === providerIdx(c.id)) === i);
     const check = async () => {
       const on = () => generation === gen && current === mine && !$('#livePlayer').hidden;
       if (!on()) return;
-      const r = await api(`/live/direct/reachable?id=${to.id}`).catch(() => null);
+      const up = await Promise.all(sides.map((c) => api(`/live/direct/reachable?id=${c.id}`).then((r) => !!r.reachable, () => false)));
       if (!on()) return;
-      if (!r || !r.reachable) return waitForNetwork(msg, retry);
+      const back = sides[up.indexOf(true)];
+      if (!back) return waitForNetwork(msg, retry);
       outage.n++;   // (it answers, but the stream may still not come: each try after that waits longer)
-      Diag.log('live.outage.back', { key: `live:${to.id}`, secs, attempt: outage.n });
+      Diag.log('live.outage.back', { key: `live:${back.id}`, secs, attempt: outage.n });
       autoTunes.length = 0; autoRetries = 0; retryFor = null; gameTried = new Set();
-      tune(false, to);
+      tune(false, back);
     };
-    status('card', `${disp(station)} starts again by itself as soon as ${whose.size > 1 ? 'one' : 'it'} does. StreamSnap checks every few seconds, and that takes no connection.`,
-      { id: 'outage', kind: 'out', title: navigator.onLine === false ? 'This computer is offline' : whose.size > 1 ? 'Neither provider is answering' : `${provName(to)} isn’t answering`, since: outage.since,
+    status('card', `${disp(station)} starts again by itself as soon as ${sides.length > 1 ? 'one' : 'it'} does. StreamSnap checks every few seconds, and that takes no connection.`,
+      { id: 'outage', kind: 'out', title: navigator.onLine === false ? 'This computer is offline' : sides.length > 1 ? 'Neither provider is answering' : `${provName(to)} isn’t answering`, since: outage.since,
         go: ['Try now', () => { clearTimeout(waitTimer); check(); }] });
     waitTimer = setTimeout(check, Math.min(30000, 3000 * (outage.n + 1)));
   }

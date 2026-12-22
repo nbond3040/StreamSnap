@@ -43,7 +43,14 @@ async function main() {
   const run = async (expression) => { const r = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, userGesture: true }); if (r.result.exceptionDetails) throw new Error(r.result.exceptionDetails.exception?.description || 'script error'); return r.result.result.value; };
   const until = async (what, expression, secs = 30) => { const t = Date.now(); for (;;) { const v = await run(expression); if (v) { console.log(`ok   ${what} (${((Date.now() - t) / 1000).toFixed(1)} s)`); return v; } if (Date.now() - t > secs * 1000) { await shot('failed'); throw new Error(`${what}: not within ${secs} s. On screen: ${await run('document.body.innerText.replace(/\\s+/g, " ").slice(0, 400)')}`); } await sleep(300); } };
   const shot = async (name) => { const r = await send('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(path.join(out, `${name}.png`), Buffer.from(r.result.data, 'base64')); };
-  const go = async (hash, name, ready) => { await run(`location.hash = ${JSON.stringify(hash)}; 1`); await until(name, ready); await sleep(900); await shot(name); };
+  const go = async (hash, name, ready) => { await run(`location.hash = ${JSON.stringify(hash)}; 1`); await until(name, ready); await sleep(900); await shot(name); await looks(name); };
+  // the design as it really came out: the app's own typeface in its own dark blue, and nothing running off the side of the page
+  const looks = async (name) => {
+    const l = await run('(() => { const b = getComputedStyle(document.body), wide = [...document.querySelectorAll("#view *")].filter((e) => { const r = e.getBoundingClientRect(); let p = e.parentElement; while (p && p.id !== "view") { if (getComputedStyle(p).overflowX !== "visible") return false; p = p.parentElement; } return r.width && r.right > innerWidth + 1; }); return { font: b.fontFamily, bg: b.backgroundColor, scroll: document.documentElement.scrollWidth - innerWidth, wide: wide.slice(0, 3).map((e) => e.className || e.tagName) }; })()');
+    const [r, g, b] = (l.bg.match(/\d+/g) || []).map(Number);
+    if (!/Archivo/.test(l.font) || !(b > r && b > g && b < 70)) throw new Error(`${name} doesn’t look right: ${JSON.stringify(l)}`);
+    if (l.scroll > 0 || l.wide.length) throw new Error(`${name} runs off the page: ${JSON.stringify(l)}`);
+  };
   await send('Runtime.enable'); await send('Page.enable'); await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
 
   await until('the app is up', 'document.querySelector("#top nav a") ? 1 : 0');
@@ -68,6 +75,13 @@ async function main() {
   await until('neither answers: it says so', '/answering/.test(document.querySelector("#lpStatus").innerText)', 90); await shot('outage');
   mocks[first] = both[first]();
   await until(`${first} is back: it starts by itself`, playing, 60); await shot('back');
+  // both gone again, and this time only the other provider comes back
+  const third = await from(), fourth = third === 'Alpha' ? 'Beta' : 'Alpha';
+  mocks[third].kill();
+  await until('neither answers again', '/answering/.test(document.querySelector("#lpStatus").innerText)', 90);
+  mocks[fourth] = both[fourth]();
+  await until(`only ${fourth} is back: it plays that one`, playing, 60);
+  if (await from() !== fourth) throw new Error(`it plays ${await from()}`);
   if (errors.length) throw new Error('script errors in the window:\n' + errors.slice(0, 5).join('\n'));
   console.log('LIVE OK');
 }
