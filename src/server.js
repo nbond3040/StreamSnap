@@ -52,6 +52,7 @@ const lineup = require('./lib/lineup');
 const liveEvents = require('./lib/events');
 const schedules = require('./lib/schedules');
 const remote = require('./lib/remote');
+const sync = require('./lib/sync');
 const prepared = new Map();   // ref -> promise of its preparation (POST /api/prepare)
 
 // ---- the best feed for a game: channels ranked by what they really send (see lib/chanquality.js) ----
@@ -773,7 +774,8 @@ function createServer(port) {
   if (!guarded) { guarded = true; process.on('unhandledRejection', (e) => console.error('unhandled:', e && e.message ? e.message : e)); }
   gpuenc.detect();   // in the background: the first conversion waits for it only if it hasn't finished yet
   vsr.detect();      // the same (it waits for the encoder check, then loads NVIDIA's VFX SDK once if it's installed)
-  if (config.loadConfig().remoteEnabled) remote.start(() => selfPort || port).catch((e) => diag.log('remote.fail', { error: String(e.message).slice(0, 120) }));
+  sync.start(() => remote.send({ type: 'synced' }));
+  if (config.loadConfig().remoteEnabled || config.loadConfig().syncEnabled) remote.start(() => selfPort || port).catch((e) => diag.log('remote.fail', { error: String(e.message).slice(0, 120) }));
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   // what a restart would cut short: a recording, or something playing
   const updater = updates.create({ busy: () => ([...offline.active.values()].some((a) => a.kind === 'rec') ? 'recording' : health.active() > 0 ? 'playing' : '') });
@@ -1289,9 +1291,18 @@ function createServer(port) {
       const on = !!(await readBody(req)).on;
       config.saveConfig({ remoteEnabled: on });
       if (on) { try { await remote.start(() => selfPort || port); } catch (e) { throw new HttpError(500, `Couldn’t start the phone remote: ${e.message}`); } }
-      else remote.stop();
+      else if (!config.loadConfig().syncEnabled) remote.stop();
       return remote.info();
     },
+    // ---- Sync with the phone app (lib/sync.js), on the same server ----
+    async 'POST /api/sync/enable'(req) {
+      const on = !!(await readBody(req)).on;
+      config.saveConfig({ syncEnabled: on });
+      if (on) { try { await remote.start(() => selfPort || port); } catch (e) { config.saveConfig({ syncEnabled: false }); throw new HttpError(500, `Couldn’t start syncing: ${e.message}`); } }
+      else if (!config.loadConfig().remoteEnabled) remote.stop();
+      return remote.info();
+    },
+    async 'POST /api/sync/forget'(req) { sync.forget(String((await readBody(req)).id || '')); return remote.info(); },
     async 'POST /api/remote/forget'(req) { remote.forget(String((await readBody(req)).id || '')); return remote.info(); },
     // the app window reports what's playing (the phone shows it)
     async 'POST /api/remote/state'(req) { remote.setState(await readBody(req)); return NO_CONTENT; },

@@ -26,6 +26,8 @@ const RemoteCtl = (() => {
 
   async function run(c) {
     try {
+      // the phone app brought something new (Settings > Phone): Home and the library are drawn again, unless something is playing over them
+      if (c.type === 'synced') { if (/^#?\/?(library)?$/.test(location.hash) && !Player.remote.active() && !Live.remote.active()) route(); return; }
       if (c.type === 'play') { toast(`From your phone: ${c.item.name || 'playing'}`); await resumeWatching(c.item); }
       else if (c.type === 'channel') await Live.watchChannel(c.ch);
       else if (c.type === 'event') { toast(`From your phone: ${c.title}`); await Live.watchEvent(c.title, c.feeds); }

@@ -15,6 +15,7 @@ const os = require('os');
 const path = require('path');
 const config = require('./config');
 const diag = require('./diag');
+const sync = require('./sync');
 
 const PUBLIC = path.join(__dirname, '..', '..', 'public');
 const READ_OK = /^\/api\/(catalog|meta|library|live\/browse|live\/epg|live\/events|nba\/today|nba\/teams|nba\/game|new-episodes)(\?|$)/;
@@ -116,11 +117,42 @@ function cleanCommand(b) {
 const STATIC = { '/remote.js': 'remote/remote.js', '/remote.css': 'remote/remote.css', '/manifest.json': 'remote/manifest.json', '/icon.svg': 'icon.svg', '/icon-192.png': 'icons/256.png', '/icon-512.png': 'icons/512.png' };
 const TYPES = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.html': 'text/html; charset=utf-8' };
 const json = (res, code, o) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(o)); };
-function readBody(req) { return new Promise((resolve) => { let b = ''; req.on('data', (d) => { b += d; if (b.length > 1e5) req.destroy(); }); req.on('end', () => { try { resolve(JSON.parse(b || '{}')); } catch { resolve({}); } }); }); }
+function readBody(req, max = 1e5) { return new Promise((resolve) => { let b = ''; req.setEncoding('utf8'); req.on('data', (d) => { b += d; if (b.length > max) req.destroy(); }); req.on('end', () => { try { resolve(JSON.parse(b || '{}')); } catch { resolve({}); } }); }); }
+
+/** Codes can be tried 5 times in 10 minutes from one address, and 20 times from all of them together. */
+function mayTry(req) {
+  const ip = req.socket.remoteAddress, now = Date.now(), late = (list) => (list || []).filter((x) => now - x < 10 * 60000);
+  const t = late(st.tries.get(ip)), all = late([...st.tries.values()].flat());
+  if (t.length >= 5 || all.length >= 20) return false;
+  st.tries.set(ip, [...t, now]);
+  return true;
+}
+
+/** Sync with the phone app (lib/sync.js). Its own pairing, always with the code: what's in it is worth more than a pause button. */
+async function handleSync(req, res, u) {
+  if (!config.loadConfig().syncEnabled) return json(res, 404, { error: 'Syncing is off on this computer.' });
+  if (u.pathname === '/sync/hello' && req.method === 'GET') return json(res, 200, { app: 'streamsnap', id: sync.id(), name: sync.info().name });
+  if (req.method !== 'POST' || !/^application\/json/.test(req.headers['content-type'] || '')) { res.writeHead(404); return res.end(); }
+  if (u.pathname === '/sync/pair') {
+    if (!mayTry(req)) return json(res, 429, { error: 'Too many tries. Wait ten minutes and try again.' });
+    freshCodes();
+    const b = await readBody(req);
+    if (String(b.pin || '') !== st.pin) return json(res, 403, { error: 'That code isn’t right. It’s in Settings, Phone, on the computer.' });
+    const got = sync.pair(b.name); freshCodes(true); st.tries.delete(req.socket.remoteAddress);
+    return json(res, 200, got);
+  }
+  const phone = sync.phoneFor(req);
+  if (!phone) return json(res, 401, { error: 'This phone isn’t paired with the computer any more.' });
+  if (u.pathname === '/sync/bye') { sync.forget(phone.id); return json(res, 200, { ok: true }); }
+  if (u.pathname !== '/sync') { res.writeHead(404); return res.end(); }
+  return json(res, 200, sync.exchange(await readBody(req, 5e6), phone));
+}
 
 async function handle(req, res) {
   if (!isLocal(req.socket.remoteAddress)) { res.writeHead(403); return res.end(); }
   const u = new URL(req.url, 'http://x');
+  if (u.pathname.startsWith('/sync')) return handleSync(req, res, u);
+  if (!config.loadConfig().remoteEnabled) { res.writeHead(404); return res.end(); }   // (running for syncing only)
   const dev = deviceFor(req);
   const page = (name) => { res.writeHead(200, { 'content-type': TYPES['.html'], 'cache-control': 'no-store', 'x-frame-options': 'DENY' }); fs.createReadStream(path.join(PUBLIC, 'remote', name)).pipe(res); };
 
@@ -134,10 +166,7 @@ async function handle(req, res) {
     res.writeHead(302, { location: '/?expired=1' }); return res.end();
   }
   if (u.pathname === '/pin' && req.method === 'POST') {
-    const ip = req.socket.remoteAddress, now = Date.now();
-    const t = (st.tries.get(ip) || []).filter((x) => now - x < 10 * 60000);
-    if (t.length >= 5) return json(res, 429, { error: 'Too many tries. Wait a few minutes, or scan the QR code instead.' });
-    t.push(now); st.tries.set(ip, t);
+    if (!mayTry(req)) return json(res, 429, { error: 'Too many tries. Wait a few minutes, or scan the QR code instead.' });
     freshCodes();
     const { pin } = await readBody(req);
     if (String(pin || '') === st.pin) { pair(req, res); return json(res, 200, { ok: true }); }
@@ -194,8 +223,8 @@ function stop() { if (st.server) { st.server.close(); st.server.closeAllConnecti
 /** For Settings: whether it's on, where the phone should go, the pairing codes and the paired phones. */
 function info() {
   if (st.server) freshCodes();
-  const urls = st.server ? addresses().map((a) => `http://${a}:${st.port}`) : [];
-  return { enabled: !!st.server, port: st.port, urls, open: openPairing(), pairUrl: urls[0] ? (openPairing() ? urls[0] : `${urls[0]}/pair?k=${st.pairKey}`) : '', pin: st.server ? st.pin : '',
+  const urls = st.server ? addresses().map((a) => `http://${a}:${st.port}`) : [], cfg = config.loadConfig();
+  return { enabled: !!st.server && cfg.remoteEnabled, sync: { enabled: !!st.server && cfg.syncEnabled, address: urls[0] ? urls[0].slice(7) : '', ...sync.info() }, port: st.port, urls, open: openPairing(), pairUrl: urls[0] ? (openPairing() ? urls[0] : `${urls[0]}/pair?k=${st.pairKey}`) : '', pin: st.server ? st.pin : '',
     expiresAt: st.pairAt + PAIR_MS, appConnected: st.app.size > 0,
     devices: devices().map((d) => ({ id: d.id, name: d.name, added: d.added, seen: d.seen })) };
 }

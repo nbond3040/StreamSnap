@@ -30,7 +30,7 @@ test('phone remote end to end: pairing by code (and only by code), commands reac
   const main = http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ path: req.url })); });
   await new Promise((r) => main.listen(0, '127.0.0.1', r));
   // (with a code required: Settings > Phone remote > Require a pairing code)
-  process.env.STREAMSNAP_HOME && fs.writeFileSync(path.join(process.env.STREAMSNAP_HOME, 'config.json'), JSON.stringify({ remotePort: 7960, remotePairing: 'code' }));
+  process.env.STREAMSNAP_HOME && fs.writeFileSync(path.join(process.env.STREAMSNAP_HOME, 'config.json'), JSON.stringify({ remoteEnabled: true, remotePort: 7960, remotePairing: 'code' }));
   const port = await remote.start(() => main.address().port);
   t.after(() => { remote.stop(); main.close(); });
   const base = `http://127.0.0.1:${port}`;
@@ -91,7 +91,7 @@ test('phone remote with no code required (the default): opening it on the home n
   const http = require('http');
   const main = http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ path: req.url })); });
   await new Promise((r) => main.listen(0, '127.0.0.1', r));
-  fs.writeFileSync(path.join(process.env.STREAMSNAP_HOME, 'config.json'), JSON.stringify({ remotePort: 7961 }));
+  fs.writeFileSync(path.join(process.env.STREAMSNAP_HOME, 'config.json'), JSON.stringify({ remoteEnabled: true, remotePort: 7961 }));
   const port = await remote.start(() => main.address().port);
   t.after(() => { remote.stop(); main.close(); });
   const base = `http://127.0.0.1:${port}`;
@@ -106,6 +106,7 @@ test('phone remote with no code required (the default): opening it on the home n
 });
 
 test('the window\'s status report gets an empty 204: nothing for the window to read or leave open', async (t) => {
+  fs.writeFileSync(path.join(process.env.STREAMSNAP_HOME, 'config.json'), '{}');   // (the remote itself stays off here)
   const { createServer } = require('../src/server');
   const port = await new Promise((r) => { const s = require('net').createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
   const srv = createServer(port);

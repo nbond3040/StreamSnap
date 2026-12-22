@@ -6,7 +6,7 @@
    #/settings/<section>[/<setting id>]: the setting is brought into view and highlighted (Advanced opened for it). */
 const SETTINGS_SECTIONS = [
   ['general', 'General'], ['home', 'Home'], ['accounts', 'Accounts'], ['movies', 'Movies and shows'], ['live', 'Live TV'],
-  ['playback', 'Playback'], ['downloads', 'Downloads'], ['remote', 'Phone remote'], ['help', 'Help'],
+  ['playback', 'Playback'], ['downloads', 'Downloads'], ['remote', 'Phone'], ['help', 'Help'],
 ];
 const advOpen = (sec, v) => { try { if (v === undefined) return localStorage.getItem('ss.adv.' + sec) === '1'; localStorage.setItem('ss.adv.' + sec, v ? '1' : '0'); } catch { /* optional */ } return false; };
 
@@ -360,9 +360,10 @@ async function settings(sectionId, focusId) {
     // Downloads
     { id: 'downloadDir', sec: 'downloads', group: 'Where they go', label: 'Downloads & recordings folder', hint: 'Absolute path. Leave blank for ~/Videos/StreamSnap.', keys: 'folder path directory save recordings dvr disk',
       render: () => text('downloadDir', 'Downloads & recordings folder', '~/Videos/StreamSnap') },
-    // Phone remote
-    { id: 'remote', sec: 'remote', group: '', label: 'Phone remote', bare: true, keys: 'phone remote control qr pair mobile', render: () => remoteCard({ title: false }) },
-    { id: 'remotePairing', sec: 'remote', group: 'Pairing', label: 'Require a pairing code', keys: 'pin code pairing security phone remote password lock',
+    // Phone
+    { id: 'sync', sec: 'remote', group: 'Sync with the phone app', label: 'Sync with the phone app', bare: true, keys: 'sync phone android library favorites progress history watched pair code', render: syncCard },
+    { id: 'remote', sec: 'remote', group: 'Phone remote', label: 'Phone remote', bare: true, keys: 'phone remote control qr pair mobile', render: () => remoteCard({ title: false }) },
+    { id: 'remotePairing', sec: 'remote', group: 'Phone remote', label: 'Require a pairing code', keys: 'pin code pairing security phone remote password lock',
       hint: 'Off: any phone on your home network that opens the remote can control StreamSnap. On: a phone needs the QR code or the 6-digit code shown here, once.',
       render: () => { const b = toggle('remotePairing', 'Require a pairing code', { on: (v) => v === 'code', to: (x) => (x ? 'code' : 'open') }); b.addEventListener('click', () => setTimeout(render, 300)); return b; } },
     // Help

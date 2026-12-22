@@ -60,6 +60,7 @@ const DEFAULTS = {
   autoplayNext: true,          // start the next episode automatically when one ends
   remoteEnabled: false,        // the phone remote's server on the home network (Settings > Phone remote)
   remotePort: 7879,
+  syncEnabled: false,          // sync with the phone app over the home network (lib/sync.js); the same small server as the phone remote's
   remotePairing: 'open',       // phone remote: open (any phone on the home network that opens it is let in) | code (QR code or 6-digit code)
   liveFormat: 'auto',          // auto (HLS segments when the provider offers them, else the continuous .ts stream) | ts
   updateCheck: true,            // look for a newer StreamSnap a few times a day (lib/updates.js); nothing is installed without a click
@@ -123,6 +124,7 @@ function saveConfig(patch) {
   if (Array.isArray(next.sportsTabs)) { const known = require('./leagues'); next.sportsTabs = next.sportsTabs.map(String).filter((k, i, a) => known.get(k) && a.indexOf(k) === i).slice(0, 8); }
   next.homeSections = HomePlan.clean(next.homeSections); next.railOrder = Rail.clean(next.railOrder);
   writeJson(configFile, secrets.conceal(next, readJson(configFile, {}), Object.keys(patch).filter((k) => typeof patch[k] === 'string')));
+  saved();
   return next;
 }
 /** The password storage opened: logins still readable in the file are sealed now. */
@@ -132,6 +134,9 @@ const DATA_DEFAULTS = { library: [], progress: {}, watched: {}, pinned: [], live
 // Timed: data.json grows with watch history, and reading or writing it holds up every stream for that long (logged when slow).
 const timed = (name, fn) => require('./diag').timeSync(name, fn, 15);
 function loadData() { return timed('read data.json', () => ({ ...DATA_DEFAULTS, ...readJson(dataFile, {}) })); }
-function saveData(data) { timed('write data.json', () => writeJson(dataFile, data)); }
+function saveData(data) { timed('write data.json', () => writeJson(dataFile, data)); saved(); }
+/** fn() after anything was saved (lib/sync.js notes what changed, and when). */
+let saved = () => {};
+const onSaved = (fn) => { saved = fn; };
 
-module.exports = { DEFAULTS, loadConfig, saveConfig, sealSecrets, loadData, saveData, dir, homeDir, systemLanguage };
+module.exports = { DEFAULTS, loadConfig, saveConfig, sealSecrets, loadData, saveData, onSaved, dir, homeDir, systemLanguage };
