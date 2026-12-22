@@ -1,0 +1,25 @@
+name: Downloads key
+# Can release.yml publish to nbond3040/StreamSnap-Downloads with the secret DOWNLOADS_TOKEN? Tries what publishing starts with, a draft
+# (nobody else sees one), and takes it away again. Run it by hand after changing the token; it also says when the token runs out.
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  key:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: A draft release, made and taken away
+        env:
+          GH_TOKEN: ${{ secrets.DOWNLOADS_TOKEN }}
+          REPO: nbond3040/StreamSnap-Downloads
+        run: |
+          [ -n "$GH_TOKEN" ] || { echo "::error::The secret DOWNLOADS_TOKEN is missing"; exit 1; }
+          gh api -i "repos/$REPO" > answer.txt || { echo "::error::GitHub doesn't accept the token (mistyped, or run out)"; exit 1; }
+          id=$(gh api -X POST "repos/$REPO/releases" -f tag_name=key-check -f name='Key check' -F draft=true --jq .id) \
+            || { echo "::error::The token can't publish there: it needs StreamSnap-Downloads chosen, and Contents: read and write"; exit 1; }
+          gh api -X DELETE "repos/$REPO/releases/$id"
+          until=$(grep -i '^github-authentication-token-expiration:' answer.txt | cut -d' ' -f2- | tr -d '\r')
+          echo "::notice::The key works. It runs out: ${until:-never}"

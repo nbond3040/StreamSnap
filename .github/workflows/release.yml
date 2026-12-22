@@ -5,7 +5,7 @@ name: Release
 #
 # Releases go to nbond3040/StreamSnap-Downloads, which anyone can read: StreamSnap on Windows and on phones looks there for updates
 # without signing in (src/lib/updates.js, mobile/updates.js), and can't see this repository, which is private. That takes the secret
-# DOWNLOADS_TOKEN: a fine-grained token for StreamSnap-Downloads alone, with "Contents: read and write".
+# DOWNLOADS_TOKEN: a fine-grained token for StreamSnap-Downloads alone, with "Contents: read and write" (downloads-key.yml tries it).
 #
 # What is built is kept here for 2 days (a private repository has 500 MB for it, and one build is over 600): long enough to publish it
 # after all when only that failed (Re-run failed jobs).
