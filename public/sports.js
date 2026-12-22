@@ -363,6 +363,7 @@ const SportsView = (() => {
       const ic = h('span'); setIcon(ic, 'trophy');
       nav.insertBefore(h('button', { type: 'button', class: 'sp-menubtn', 'aria-haspopup': 'menu', onclick: (e) => openMenu(e.currentTarget) }, ic, h('b', { class: 'sp-now' }, 'Sports')), before);
     }
+    Rail.apply();
     markNav();
     fitNav();
   }
@@ -382,7 +383,8 @@ const SportsView = (() => {
     if (menu) return closeMenu();
     const r = btn.getBoundingClientRect(), cur = curSport();
     menu = h('div', { class: 'sp-menu', role: 'menu', style: `left:${Math.round(r.right + 12)}px;top:${Math.round(r.top)}px` },
-      chosen.map((l) => h('a', { role: 'menuitem', href: `#/sports/${l.key}`, class: l.key === cur ? 'on' : '', onclick: closeMenu }, h('b', {}, l.label), l.name !== l.label && h('span', {}, l.name))));
+      // (in the order they have in the menu)
+      [...document.querySelectorAll('#top [data-sport]')].map((n) => chosen.find((l) => l.key === n.dataset.sport)).filter(Boolean).map((l) => h('a', { role: 'menuitem', href: `#/sports/${l.key}`, class: l.key === cur ? 'on' : '', onclick: closeMenu }, h('b', {}, l.label), l.name !== l.label && h('span', {}, l.name))));
     document.body.append(menu);
     document.addEventListener('pointerdown', outside, true);
     document.addEventListener('keydown', menuKey, true);
@@ -405,7 +407,7 @@ const SportsView = (() => {
     if (!navObs && window.ResizeObserver) { navObs = new ResizeObserver(() => requestAnimationFrame(check)); navObs.observe(top); }
   }
 
-  return { view: open, openGame, openBox, renderNav, leagues: leagueList, teams, tonight, gameFor, isOn, timeOf, clockOf, leadLine, colours, watchBest, notable, logoImg };
+  return { view: open, openGame, openBox, renderNav, leagues: leagueList, teams, tonight, gameFor, isOn, timeOf, clockOf, leadLine, colours, watchBest, notable, logoImg, card: gameCard, chosen: () => chosen };
 })();
 // (the NBA tab's name, for anything that still calls it)
 const NBAView = { view: (sub, id) => SportsView.view('nba', sub, id), openGame: (g) => SportsView.openGame({ league: 'nba', ...g }), openBox: (g) => SportsView.openBox({ league: 'nba', ...g }) };

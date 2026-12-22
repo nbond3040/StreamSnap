@@ -47,7 +47,7 @@
   function candidates(root) {
     const scope = root || document;
     return [...scope.querySelectorAll(FOCUSABLE)].filter((el) => {
-      if (el.closest('[hidden], .dd-native')) return false;
+      if (el.closest('[hidden], [inert], .dd-native')) return false;
       if (el.closest('.card') && el !== el.closest('.card')) return false;        // a cover is one stop; △ plays it
       if (!root && (el.closest('#player') || el.closest('#livePlayer')) && mode() === 'menu') return false;
       return visible(el);

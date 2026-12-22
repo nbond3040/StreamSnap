@@ -2,6 +2,8 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const HomePlan = require('../../public/homeplan');
+const Rail = require('../../public/rail');
 
 /** Where settings and data live: ~/.config/streamsnap; on Windows %APPDATA%\StreamSnap, unless an earlier version already made
  *  ~/.config/streamsnap there (that one keeps being used, so nothing is lost). */
@@ -52,6 +54,8 @@ const DEFAULTS = {
   subtitles: true,
   calendarNba: true,           // show NBA games on the calendar
   sportsTabs: ['nba'],         // the sports on the home bar, in lib/leagues.js's keys (Settings > General)
+  railOrder: [],               // the menu's icons in the viewer's own order (public/rail.js); empty: the app's
+  homeSections: [...HomePlan.DEFAULT],   // what Home shows, top to bottom (Settings > Home): ids from public/homeplan.js
   animeAudio: 'sub',           // anime: sub (Japanese audio + subtitles) | dub (dubbed audio)
   diagnostics: true,           // keep a diagnostics log (stalls, provider speed, background work) to send when something misbehaves
   autoplayNext: true,          // start the next episode automatically when one ends
@@ -117,6 +121,7 @@ function saveConfig(patch) {
   }
   // (only leagues there are, each once, in the order the viewer put them)
   if (Array.isArray(next.sportsTabs)) { const known = require('./leagues'); next.sportsTabs = next.sportsTabs.map(String).filter((k, i, a) => known.get(k) && a.indexOf(k) === i).slice(0, 8); }
+  next.homeSections = HomePlan.clean(next.homeSections); next.railOrder = Rail.clean(next.railOrder);
   writeJson(configFile, next);
   return next;
 }

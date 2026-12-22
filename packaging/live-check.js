@@ -56,9 +56,29 @@ async function main() {
   await send('Runtime.enable'); await send('Page.enable'); await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
 
   await until('the app is up', 'document.querySelector("#top nav a") ? 1 : 0');
-  await go('#/', 'home', '!!document.querySelector("#view").innerText.match(/Your channels right now/)');
+  // Home as it comes: the carousel, then the rows (nothing of Live TV until it's put there)
+  await go('#/', 'home', '!!document.querySelector(".hsec .hero.on") && /Popular TV shows[^]*Popular movies/.test(document.querySelector("#view").innerText)');
   const font = await run('document.fonts.ready.then(() => [...document.fonts].filter((f) => f.family.includes("Archivo") && f.status === "loaded").length)');
   if (!font) throw new Error('the app’s own typeface did not load'); console.log('ok   typeface');
+  // put together by dragging, with the mouse: a section onto Home, and an icon of the menu to another place
+  const mouse = (type, x, y) => send('Input.dispatchMouseEvent', { type, x, y, button: type === 'mouseMoved' && !mouse.down ? 'none' : 'left', buttons: mouse.down ? 1 : 0, clickCount: 1 });
+  const middle = (sel) => run(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
+  const drag = async (from, to, name) => {
+    const [x, y] = await middle(from), [x2, y2] = await middle(to);
+    await mouse('mouseMoved', x, y); mouse.down = true; await mouse('mousePressed', x, y);
+    for (let i = 1; i <= 12; i++) { await mouse('mouseMoved', x + ((x2 - x) * i) / 12, y + ((y2 - y) * i) / 12); await sleep(16); }
+    if (name) { await sleep(400); await shot(name); }
+    mouse.down = false; await mouse('mouseReleased', x2, y2); await sleep(300);
+  };
+  const saved = (key) => run(`api('/config').then((c) => c.${key}.join(' '))`);
+  await go('#/settings/home', 'home-editor', 'document.querySelectorAll(".hed-item").length === 4 && !!document.querySelector(".hed-item .card")');
+  await drag('.hed-card[data-id="channels"]', '.hed-item[data-id="continue"]', 'home-dragging');
+  await drag('#top [data-nav="library"]', '#top [data-nav="live"]');
+  const [sections, icons] = [await saved('homeSections'), await saved('railOrder')];
+  if (!/^popular (channels continue|continue channels) series movies$/.test(sections)) throw new Error(`dragged onto Home: ${sections}`);
+  if (!/^home library live sports-nba/.test(icons)) throw new Error(`the menu's order: ${icons}`);
+  console.log('ok   dragging: a section onto Home, an icon in the menu');
+  await go('#/', 'home-mine', '!!document.querySelector("#view").innerText.match(/Your channels right now/)');
   await go('#/sports/nba', 'game-day', 'document.querySelectorAll(".gc").length > 1');
   await go('#/settings/live', 'settings', '!!document.querySelector("#view input, #view select")');
   await go('#/live', 'guide', 'document.querySelectorAll(".ch").length > 5');

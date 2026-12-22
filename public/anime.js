@@ -195,5 +195,8 @@ const Anime = (() => {
     show();
   }
 
-  return { discover, badges, pref, setPref, mark, info, renderSeasons };
+  /** The list Discover's anime page opens on (a row of anime on Home leads to its own). */
+  function setList(kind) { state.kind = kind; state.genre = ''; state.q = ''; store('ss.anime.kind', kind); }
+
+  return { discover, badges, pref, setPref, mark, info, renderSeasons, setList };
 })();

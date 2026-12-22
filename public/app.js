@@ -116,12 +116,17 @@ function card(m, prog, onRemove, onOpen) {
   if (prog && prog.dur) c.querySelector('.img').append(h('div', { class: 'prog' }, h('i', { style: `width:${Math.min(100, (prog.pos / prog.dur) * 100)}%` })));
   return c;
 }
-/** Mark series cards that have aired episodes the user hasn't watched. Cheap and best-effort: the page never waits for it. */
+/** Aired episodes the user hasn't watched, per show: { id: count }. Kept five minutes; everything on a page that asks shares one request. */
 let newEps = null;
-async function applyBadges() {
-  try { if (!newEps || Date.now() - newEps.at > 5 * 60 * 1000) newEps = { at: Date.now(), map: await api('/new-episodes') }; } catch { return; }
-  for (const c of view.querySelectorAll('.card[data-tt]')) {
-    const n = newEps.map[c.dataset.tt];
+function newEpisodes() {
+  if (!newEps || Date.now() - newEps.at > 5 * 60 * 1000) { const mine = newEps = { at: Date.now(), map: api('/new-episodes') }; mine.map.catch(() => { if (newEps === mine) newEps = null; }); }
+  return newEps.map;
+}
+/** Mark series cards that have some. Cheap and best-effort: the page never waits for it. */
+async function applyBadges(root = view) {
+  let map; try { map = await newEpisodes(); } catch { return; }
+  for (const c of root.querySelectorAll('.card[data-tt]')) {
+    const n = map[c.dataset.tt];
     if (n && !c.querySelector('.newbadge')) (c.querySelector('.badges') || c.querySelector('.img')).prepend(h('span', { class: 'newbadge', title: `${n} unwatched episode${n > 1 ? 's' : ''}` }, n > 9 ? '9+ new' : `${n} new`));
   }
 }
@@ -130,168 +135,6 @@ const skeletons = (n = 8) => h('div', { class: 'scroller' }, Array.from({ length
 const section = (title, body) => [h('h2', { class: 'sec' }, title), body];
 
 // ---------- views ----------
-async function home() {
-  view.replaceChildren(h('div', { class: 'skel hero-skel' }), ...section('Popular movies', skeletons()));
-  const games = tonightsGame();
-  const [libR, moviesR, seriesR, cfgR] = await Promise.allSettled([api('/library'), api('/catalog?type=movie'), api('/catalog?type=series'), api('/config')]);
-  const lib = libR.status === 'fulfilled' ? libR.value : { continueWatching: [] };
-  if (lib.library) { libraryIds.clear(); lib.library.forEach((m) => libraryIds.add(m.id)); }
-  const cfg = cfgR.status === 'fulfilled' ? cfgR.value : { hasRealDebridKey: true };
-  const movies = moviesR.status === 'fulfilled' ? moviesR.value : [];
-  const series = seriesR.status === 'fulfilled' ? seriesR.value : [];
-  const out = [];
-  // on top: a game that's on now (or about to start) in the sports on the rail; else what you're in the middle of and what's popular
-  const g = await games, top = g ? gameHero(g) : await heroSlides(lib.continueWatching || [], movies);
-  setPage(g ? 'On tonight' : 'Home');
-  if (top) out.push(top);
-  if (!cfg.hasRealDebridKey && !cfg.torrentioUrl) {
-    out.push(h('div', { class: 'notice' }, 'Add your Real-Debrid API key in ', h('a', { href: '#/settings/accounts/realDebridKey' }, 'Settings'), ' to start streaming.'));
-  }
-  if (lib.continueWatching.length) {
-    out.push(...section('Keep watching', h('div', { class: 'scroller keep' }, lib.continueWatching.map(keepTile))));
-  }
-  const moreTile = (type) => {
-    const t = h('a', { class: 'card more', href: `#/discover/${type}` }, h('span', { 'data-icon': 'arrowRight' }), 'Load more');
-    setIcon(t.firstChild, 'arrowRight'); return t;
-  };
-  const row = (title, r, items, type) => {
-    if (r.status !== 'fulfilled') return section(title, retryBox(r.reason, () => home()));
-    const list = scroller(items); list.append(moreTile(type));
-    return section(title, list);
-  };
-  const chans = h('section', { class: 'onnow', hidden: true });
-  out.splice(top ? 1 : 0, 0, chans);
-  out.push(...row('Popular movies', moviesR, movies, 'movie'), ...row('Popular series', seriesR, series, 'series'));
-  view.replaceChildren(...out);
-  applyBadges(); Anime.badges(view);
-  // the channels come after the page is up: a provider's list can be long, and nothing here waits for it
-  const paintChans = async () => {
-    let list = await Live.nowOn(12); if (!chans.isConnected || !list.length) return;
-    // whole rows: one, or two when there are more favorites than fit in it (or on a narrow window)
-    const cols = Math.max(1, Math.floor((view.clientWidth - 2 * parseFloat(getComputedStyle(view).paddingLeft) + 14) / 284));
-    list = list.slice(0, cols * (cols < 4 || list.filter((c) => c.fav).length > cols ? 2 : 1));
-    const focused = chans.contains(document.activeElement) ? document.activeElement.dataset.id : null;
-    chans.replaceChildren(h('div', { class: 'sec-row' }, h('h2', { class: 'sec' }, 'Your channels right now'), h('a', { href: '#/live' }, 'Open the guide')), h('div', { class: 'onnow-grid' }, list.map(nowCard)));
-    chans.hidden = false; if (focused) { const b = chans.querySelector(`[data-id="${focused}"]`); if (b) b.focus({ preventScroll: true }); }
-  };
-  if (cfg.hasXtream !== false) paintChans().catch(() => {});
-  // while Home stays open: the score every half minute, what's on every two
-  let n = 0; clearInterval(home.timer);
-  home.timer = setInterval(async () => {
-    if (!chans.isConnected) return clearInterval(home.timer);
-    if (document.hidden || document.body.classList.contains('playing')) return;
-    if (++n % 4 === 0) paintChans().catch(() => {});
-    const box = view.querySelector('.ghero'); if (!box) return;
-    const now = await tonightsGame(25000); if (now && box.isConnected && !box.contains(document.activeElement)) box.replaceWith(gameHero(now));
-  }, 30000);
-}
-
-/** What's on one of your channels: its number, until when, and the show. */
-const nowCard = (c) => h('button', { type: 'button', class: 'onnow-card', 'data-id': c.id, title: `Watch ${c.name}`, onclick: () => c.watch() },
-  h('b', { class: 'num' + (String(c.num).length > 3 ? ' long' : '') }, String(c.num)), h('span', { class: 'ch' }, c.p ? `${c.name}, until ${clockText(c.p.end)}` : c.name), h('span', { class: 'show' }, c.p ? c.p.title : 'No programme details'),
-  h('i', { class: 'bar' }, h('u', { style: `width:${c.p ? Math.min(100, ((Date.now() - c.p.start) / (c.p.end - c.p.start)) * 100) : 0}%` })));
-const clockText = (ms) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-
-/** Something you're in the middle of: its picture, where you are in it, one click to carry on. */
-function keepTile(c) {
-  const left = c.dur && c.pos ? Math.max(1, Math.round((c.dur - c.pos) / 60)) : 0, ep = c.season ? `season ${c.season}, episode ${c.episode}` : '';
-  const sub = c.upNext ? `Next up: ${ep}` : [ep && ep.replace(/^s/, 'S'), left && `${left} min left`].filter(Boolean).join(', ');
-  const img = h('img', { alt: '', loading: 'lazy', decoding: 'async' });
-  const act = (icon, label, fn) => { const b = h('button', { type: 'button', class: 'keep-x', title: label, 'aria-label': `${label}: ${c.name}`, onclick: (e) => { e.preventDefault(); e.stopPropagation(); fn(); } }); setIcon(b, icon); return b; };
-  const el = h('div', { class: 'keep-tile card', 'data-id': c.id }, h('button', { type: 'button', class: 'keep-go', title: `${c.upNext || !c.pos ? 'Play' : 'Resume'} ${c.name}`, onclick: () => resumeWatching(c) }, img,
-    h('span', { class: 'keep-cap' }, h('b', {}, c.name), h('span', {}, sub))), h('div', { class: 'keep-acts' },
-    act('info', 'Details', () => { location.hash = `#/detail/${c.type}/${c.id}`; }),
-    act('close', 'Remove', async () => { try { await api('/continue/remove', { id: c.id }); } catch (e) { return toast(e.message); } const row = el.parentElement; el.remove(); if (row && !row.children.length) { row.previousElementSibling.remove(); row.remove(); } })),
-    c.dur && c.pos && !c.upNext ? h('i', { class: 'keep-prog', style: `width:${Math.min(100, (c.pos / c.dur) * 100)}%` }) : null);
-  // its wide artwork, asked for once the tile is near the screen; the cover, cropped, when it has none
-  const io = new IntersectionObserver((es) => {
-    if (!es.some((e) => e.isIntersecting)) return;
-    io.disconnect();
-    api(`/meta?type=${c.type}&id=${c.id}`).catch(() => null).then((m) => { const src = (m && m.background) || c.poster; if (!src) return; img.onload = () => img.classList.add('in'); img.onerror = () => { if (c.poster && img.src !== c.poster) img.src = c.poster; }; img.src = src; });
-  }, { rootMargin: '200px' });
-  io.observe(el);
-  return el;
-}
-
-// ---------- the live game on top of Home ----------
-/** The game to show: one that's on (it stays the same one while it's on; the closest to begin with), else one starting within three hours. */
-async function tonightsGame(maxAge) {
-  const all = await Promise.race([SportsView.tonight(maxAge).catch(() => []), new Promise((r) => setTimeout(() => r([]), maxAge ? 15000 : 2500))]);
-  const g = GameLook.heroGame(all, tonightsGame.id);
-  if (g) { tonightsGame.id = g.id; g.count = all.filter((x) => x.league === g.league && !x.postponed).length; }
-  return g || null;
-}
-// the lines of each sport's field, faint behind the score (viewBox 1264 x 372, the middle at 657)
-const FIELD = {
-  basketball: '<circle cx="657" cy="186" r="120"/><circle cx="657" cy="186" r="42"/><path d="M0 60h190a126 126 0 010 252H0M1264 60h-190a126 126 0 000 252h190"/>',
-  hockey: '<circle cx="657" cy="186" r="96"/><path d="M400 0v372M914 0v372"/><circle cx="170" cy="186" r="84"/><circle cx="1110" cy="186" r="84"/>',
-  football: '<path d="M57 0v372M177 0v372M297 0v372M417 0v372M537 0v372M657 0v372M777 0v372M897 0v372M1017 0v372M1137 0v372M1257 0v372"/>',
-  baseball: '<path d="M657 372L380 95 657-182 934 95zM150 372A560 560 0 011164 372"/><circle cx="657" cy="150" r="34"/>',
-};
-function gameHero(g) {
-  const on = SportsView.isOn(g), [a, b] = SportsView.colours(g), clock = on ? SportsView.clockOf(g, g.lg).long : '';
-  const team = (t, cls) => h('div', { class: `gh-team ${cls}` }, on ? h('b', {}, String(t.score ?? 0)) : SportsView.logoImg(t, 'gh-logo', true), h('span', {}, `${t.rank ? `#${t.rank} ` : ''}${t.short || t.name}`));
-  const art = h('div', { class: 'gh-art', 'aria-hidden': 'true' });
-  art.innerHTML = `<i></i><svg viewBox="0 0 1264 372" preserveAspectRatio="xMidYMid slice"><g fill="none" stroke="#fff" stroke-opacity=".13" stroke-width="3">${FIELD[g.lg.sport] || ''}</g></svg><svg viewBox="0 0 100 100" preserveAspectRatio="none"><path d="M58 0L46 100" stroke="#fff" stroke-width="5" vector-effect="non-scaling-stroke"/></svg>`;
-  const go = h('button', { class: 'btn big', onclick: async () => { go.disabled = true; try { await SportsView.watchBest(g); } finally { go.disabled = false; } } }, (() => { const x = h('span', { style: 'display:contents' }); setIcon(x, 'play'); return x; })(), on ? 'Watch live' : 'Open the channel');
-  return h('section', { class: 'ghero', style: `--a:${a};--b:${b}`, 'aria-label': `${g.away.name} at ${g.home.name}` }, art, h('div', { class: 'gh-in' },
-    h('div', { class: 'gh-when' }, on && h('span', { class: 'livetag' }, 'Live'), h('span', {}, on ? clock : `${g.lg.label}, ${new Date(g.start).getHours() >= 17 ? 'tonight' : 'today'} at ${SportsView.timeOf(g.start)}${g.broadcasts.length ? `, on ${g.broadcasts.join(', ')}` : ''}`)),
-    h('div', { class: 'gh-teams' }, team(g.away, 'away'), team(g.home, 'home')),
-    h('div', { class: 'gh-acts' }, go, h('a', { class: 'btn big field', href: `#/sports/${g.league}` }, g.count > 1 ? `All ${g.count} ${g.lg.label} games today` : `${g.lg.label} page`))));
-}
-
-/** The home banner: what you're in the middle of first (Resume, time left), then popular titles; up to five slides, cross-fading
- *  every 9 s (paused while the pointer is on it), with dots to jump. Artwork for the titles you're watching comes from their details
- *  (cached by the server); a slow answer is skipped rather than waited for. */
-let lastInput = Date.now();
-for (const ev of ['pointermove', 'pointerdown', 'keydown', 'wheel']) addEventListener(ev, () => { lastInput = Date.now(); }, { passive: true, capture: true });
-async function heroSlides(cont, movies) {
-  const withArt = await Promise.all(cont.slice(0, 3).map((c) => Promise.race([api(`/meta?type=${c.type}&id=${c.id}`).catch(() => null), new Promise((r) => setTimeout(() => r(null), 1500))])
-    .then((m) => (m && m.background ? { c, m } : null))));
-  const slides = withArt.filter(Boolean).map(({ c, m }) => {
-    const left = c.dur && c.pos ? Math.max(1, Math.round((c.dur - c.pos) / 60)) : 0;
-    const what = c.season ? `Season ${c.season}, episode ${c.episode}${c.episodeName ? `: ${c.episodeName}` : ''}` : '';
-    // (a show whose last episode was finished: its next one, from the start)
-    return { bg: m.background, label: c.upNext ? 'Up next' : 'Keep watching', title: m.name || c.name, meta: [what, left ? `${left} min left` : ''], desc: m.description,
-      progress: c.dur ? c.pos / c.dur : 0, primary: [c.upNext || !c.pos ? 'Play' : 'Resume', () => resumeWatching(c)], href: `#/detail/${c.type}/${c.id}` };
-  });
-  for (const m of movies.filter((x) => x.background && x.description)) {
-    if (slides.length >= 5) break;
-    slides.push({ bg: m.background, label: 'Popular now', title: m.name, meta: [m.imdbRating && `★ ${m.imdbRating}`, m.releaseInfo, ...(m.genres || []).slice(0, 2)], desc: m.description,
-      primary: ['Play', () => quickPlay({ ...m, type: 'movie' })], href: `#/detail/movie/${m.id}` });
-  }
-  if (!slides.length) return null;
-  let i = 0, timer = null, hover = false;
-  // Only the slide showing and the next one carry their picture: each is a full-screen image, and all five decoded at once (every
-  // turn, for hours with Home left open, and all over again when the computer woke from sleep) is what ran the window out of
-  // image memory: it crashed in Chromium's image decoder three times.
-  const pic = (k) => `url("${encodeURI(slides[k].bg)}")`;
-  const els = slides.map((sl, k) => h('div', { class: 'hero hero-slide' + (k ? '' : ' on'), style: k <= 1 ? `background-image:${pic(k)}` : '', 'aria-hidden': k ? 'true' : 'false' },
-    h('div', {}, h('span', { class: 'hero-label' }, sl.label), h('h1', {}, sl.title),
-      h('div', { class: 'meta' }, sl.meta.filter(Boolean).map((x) => h('span', { class: 'dot' }, x))),
-      sl.progress > 0 && h('div', { class: 'hero-prog' }, h('i', { style: `width:${Math.round(sl.progress * 100)}%` })),
-      h('p', {}, sl.desc || ''),
-      h('div', { class: 'row' }, h('button', { class: 'btn big', onclick: sl.primary[1] }, (() => { const x = h('span', { style: 'display:contents' }); setIcon(x, 'play'); return x; })(), sl.primary[0]), h('a', { class: 'btn big ghost', href: sl.href }, 'Details')))));
-  const dots = h('div', { class: 'hero-dots' }, slides.map((_, k) => h('button', { class: k ? '' : 'on', 'aria-label': `Slide ${k + 1}`, onclick: () => go(k) })));
-  const box = h('div', { class: 'hero-car', onmouseenter: () => (hover = true), onmouseleave: () => (hover = false) }, ...els, slides.length > 1 ? dots : null);
-  function go(k) {
-    i = (k + slides.length) % slides.length;
-    const next = (i + 1) % slides.length;
-    els[i].style.backgroundImage = pic(i); els[next].style.backgroundImage = pic(next);
-    els.forEach((e, n) => { e.classList.toggle('on', n === i); e.setAttribute('aria-hidden', n === i ? 'false' : 'true'); });
-    [...dots.children].forEach((d, n) => d.classList.toggle('on', n === i));
-    // the others let go of theirs once the cross-fade (0.8 s) is over
-    setTimeout(() => els.forEach((e, n) => { if (n !== i && n !== (i + 1) % slides.length) e.style.backgroundImage = ''; }), 1000);
-  }
-  // Turns only while someone could be looking: not under a player, not while the window is in the background or minimised, and not
-  // after 10 minutes without anyone touching the mouse or keyboard (Home left open all day).
-  if (slides.length > 1) timer = setInterval(() => {
-    if (!document.body.contains(box)) return clearInterval(timer);
-    if (!hover && !document.hidden && document.hasFocus() && Date.now() - lastInput < 10 * 60000 && !document.body.classList.contains('playing')) go(i + 1);
-  }, 9000);
-  return box;
-}
-
 // Discover remembers what has been loaded (per type and genre) and the genre you picked, so Back restores the same list.
 const discoverCache = new Map();   // "type|genre" -> { items, skip, done }
 const discoverGenre = { movie: '', series: '' };
@@ -702,12 +545,12 @@ async function detail(type, id) {
   const libBtn = h('button', { class: 'btn ghost' }, meta.inLibrary ? 'In library' : 'Add to library');
   libBtn.onclick = async () => { const r = await api('/library', base); r.inLibrary ? libraryIds.add(id) : libraryIds.delete(id); libBtn.textContent = r.inLibrary ? 'In library' : 'Add to library'; };
   let inContinue = !!meta.inContinue;
-  const keepLabel = () => (inContinue ? 'In Keep watching' : 'Add to Keep watching');
-  const keepBtn = h('button', { class: 'btn ghost', title: 'Show this title in Keep watching on Home' }, keepLabel());
+  const keepLabel = () => (inContinue ? 'In Continue watching' : 'Add to Continue watching');
+  const keepBtn = h('button', { class: 'btn ghost', title: 'Show this title in Continue watching' }, keepLabel());
   keepBtn.onclick = async () => {
     await api(inContinue ? '/continue/remove' : '/continue/add', base);
     inContinue = !inContinue; keepBtn.textContent = keepLabel();
-    toast(inContinue ? 'Added to Keep watching' : 'Removed from Keep watching');
+    toast(inContinue ? 'Added to Continue watching' : 'Removed from Continue watching');
   };
 
   const metaLine = [meta.year || meta.releaseInfo, meta.runtime].filter(Boolean);
@@ -934,7 +777,7 @@ async function route() {
   document.body.dataset.page = page || 'home';
   if (page !== 'detail') clearBackdrop();   // lets a page change the layout (the NBA tab uses the whole width of a big screen)
   try {
-    if (!page) await home();
+    if (!page) await Home.view();
     else if (page === 'discover') await (a === 'anime' ? Anime.discover() : discover(a === 'series' ? 'series' : 'movie'));
     else if (page === 'search') await searchView(decodeURIComponent(a));
     else if (page === 'library') await libraryView();
@@ -1035,6 +878,7 @@ Promise.allSettled([api('/info'), api('/library'), api('/config')]).then(([info,
   if (info.status === 'fulfilled') APPINFO = info.value;
   if (lib.status === 'fulfilled') lib.value.library.forEach((m) => libraryIds.add(m.id));
   if (cfg.status === 'fulfilled') applyAppearance({ color: cfg.value.themeColor, mode: cfg.value.themeMode, black: cfg.value.pureBlack, hue: cfg.value.themeCustomHue, tint: cfg.value.themeCustomTint, second: cfg.value.themeSecond, hue2: cfg.value.themeSecondHue });
+  if (cfg.status === 'fulfilled') Rail.use(cfg.value.railOrder);
   SportsView.renderNav(cfg.status === 'fulfilled' ? cfg.value.sportsTabs : ['nba']);
 }).finally(() => { route(); offerRecovery(); });
 

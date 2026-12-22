@@ -5,7 +5,7 @@
    results; Enter (or the path above a result) opens it in its section.
    #/settings/<section>[/<setting id>]: the setting is brought into view and highlighted (Advanced opened for it). */
 const SETTINGS_SECTIONS = [
-  ['general', 'General'], ['accounts', 'Accounts'], ['movies', 'Movies and shows'], ['live', 'Live TV'],
+  ['general', 'General'], ['home', 'Home'], ['accounts', 'Accounts'], ['movies', 'Movies and shows'], ['live', 'Live TV'],
   ['playback', 'Playback'], ['downloads', 'Downloads'], ['remote', 'Phone remote'], ['help', 'Help'],
 ];
 const advOpen = (sec, v) => { try { if (v === undefined) return localStorage.getItem('ss.adv.' + sec) === '1'; localStorage.setItem('ss.adv.' + sec, v ? '1' : '0'); } catch { /* optional */ } return false; };
@@ -261,11 +261,20 @@ async function settings(sectionId, focusId) {
     { id: 'windowSystem', sec: 'general', adv: true, short: 'window system', label: 'Window system', keys: 'wayland x11 xwayland flicker scaling blurry window',
       hint: () => h('span', {}, 'X11 (the default) is the dependable one. Native Wayland can be sharper with display scaling, but on some laptops with two graphics chips its graphics process fails and everything is drawn on the processor. Applies after a restart. ', restartBtn()),
       when: () => info.desktop && info.desktop.app && info.desktop.wayland, render: () => seg('windowSystem', [['x11', 'X11 (XWayland)'], ['wayland', 'Native Wayland']], { onSet: (v) => save({ windowSystem: v, windowSystemSet: true }) }) },
-    { id: 'sportsTabs', sec: 'general', group: 'Sports', label: 'Sports', wide: true, hint: 'Each gets a place in the menu: games, scores, teams and where to watch on your Live TV. Home puts tonight’s game on top.',
+    { id: 'sportsTabs', sec: 'general', group: 'Menu', label: 'Sports', wide: true, hint: 'Each gets a place in the menu: games, scores, teams and where to watch on your Live TV. Tonight’s game can be on Home too (Settings > Home).',
       keys: 'sports nba nfl football college basketball cfb cbb ncaa hockey nhl baseball mlb wnba tabs home bar navigation', render: sportsPicker },
+    { id: 'railOrder', sec: 'general', group: 'Menu', label: 'Order', hint: 'Drag the icons in the menu on the left into any order. With the keyboard: Alt and the up or down arrow.', keys: 'menu order sidebar rail icons rearrange reorder drag navigation tabs',
+      render: () => {
+        const b = h('button', { type: 'button', class: 'btn ghost sm', onclick: () => Rail.reset() }, 'Reset order'), draw = () => { b.disabled = !Rail.changed(); };
+        draw(); document.addEventListener('railorder', function again() { if (b.isConnected) draw(); else document.removeEventListener('railorder', again); });
+        return b;
+      } },
     { id: 'pureBlack', sec: 'general', group: 'Appearance', label: 'True black background', hint: 'Dark mode only. Saves power on OLED screens.', keys: 'oled amoled black dark',
       when: () => document.documentElement.dataset.mode === 'dark',
       render: () => { const b = toggle('pureBlack', 'True black background'); b.addEventListener('click', () => applyAppearance({ black: !appearance.black })); return b; } },
+    // Home
+    { id: 'homeSections', sec: 'home', group: 'Home', loose: true, bare: true, label: 'What’s on Home', keys: 'home sections layout customize customise order rows carousel banner popular continue watching genre anime tonight game channels drag preview',
+      render: () => HomeEdit.render(cfg, save) },
     // Accounts
     { id: 'realDebridKey', sec: 'accounts', group: 'Streaming', label: 'Real-Debrid API key', keys: 'rd token api key debrid account login',
       hint: () => (cfg.hasRealDebridKey ? `Saved (ends ${cfg.realDebridKeyHint}). Stored only on this computer.` : 'From real-debrid.com/apitoken. Stored only on this computer.'),
@@ -438,7 +447,7 @@ async function settings(sectionId, focusId) {
   }
   search.addEventListener('input', () => { if (!search.value.trim()) search.onkeydown = null; render(); });
 
-  setPage(sec === 'live' ? 'Live TV settings' : sec === 'general' ? 'Settings' : secName(sec), nav);
+  setPage(sec === 'live' ? 'Live TV settings' : sec === 'general' || sec === 'home' ? 'Settings' : secName(sec), nav);
   view.replaceChildren(h('div', { class: 'set-wrap' },
     h('div', { class: 'set-top' }, h('label', { class: 'set-search' }, (() => { const i = h('span', { class: 'ic' }); setIcon(i, 'search'); return i; })(), search, h('kbd', {}, '/')), savedEl),
     main));
