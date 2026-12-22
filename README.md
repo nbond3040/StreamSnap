@@ -20,7 +20,7 @@ On Linux install ffmpeg with your package manager. For a source checkout on eith
 
 ```sh
 npm ci                          # once: installs Electron for the native window with the app icon (optional)
-node bin/streamsnap.js          # needs Node 20+
+node bin/streamsnap.js          # needs Node 22.12+
 ./packaging/install.sh          # optional: app-menu launcher + `streamsnap` command
 ```
 

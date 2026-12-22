@@ -33,13 +33,19 @@ if (drawPlan.disable.length) app.commandLine.appendSwitch('disable-features', dr
 for (const [k, v] of drawPlan.switches) v === undefined ? app.commandLine.appendSwitch(k) : app.commandLine.appendSwitch(k, v);
 // (removed before the graphics process starts: it inherits this environment)
 const stripped = drawPlan.strip.map((k) => { const v = process.env[k]; delete process.env[k]; return `${k}=${v}`; });
-// Native Wayland instead of XWayland (Settings > General > Advanced): picked before Chromium starts, so the launcher passes it; a
-// start without it (the packaged launcher) restarts once with it
-const ozoneArgs = (cfg) => (process.platform === 'linux' && process.env.WAYLAND_DISPLAY && cfg.windowSystem === 'wayland' ? ['--ozone-platform=wayland'] : []);
+// XWayland, or native Wayland when that's chosen (Settings > General > Advanced). Always said: since version 38 Electron picks native
+// Wayland by itself. It has to be given before Chromium starts, so the launchers pass it; a start without it restarts once with it.
+const ozoneArgs = (cfg) => (process.platform === 'linux' && process.env.WAYLAND_DISPLAY ? [`--ozone-platform=${cfg.windowSystem === 'wayland' ? 'wayland' : 'x11'}`] : []);
 const relaunchArgs = (cfg) => [...process.argv.slice(1).filter((a) => !a.startsWith('--ozone-platform')), ...ozoneArgs(cfg)];
 if (!SMOKE && ozoneArgs(startCfg).length && !process.argv.some((a) => a.startsWith('--ozone-platform'))) { app.relaunch({ args: relaunchArgs(startCfg) }); app.exit(0); }
-/** Settings' "Restart now": StreamSnap again, with the drawing settings as they are now. */
-global.streamsnapRestart = () => { app.relaunch({ args: relaunchArgs(require('../src/lib/config').loadConfig()) }); app.exit(0); };
+/** Settings' "Restart now", and after an update: StreamSnap again, with the settings (and the files) as they are now. From a source
+ *  checkout its launcher does it (bin/streamsnap.js), which also puts a new Electron in place. */
+let markClean = () => {};   // (app.exit skips 'will-quit': without this the next start reported that this run had crashed)
+global.streamsnapRestart = () => {
+  markClean();
+  if (process.env.STREAMSNAP_LAUNCHER) return app.exit(75);
+  app.relaunch({ args: relaunchArgs(require('../src/lib/config').loadConfig()) }); app.exit(0);
+};
 
 if (!SMOKE && !app.requestSingleInstanceLock()) app.quit();
 // Crash reports stay on this computer (nothing is uploaded): the diagnostics only count new ones, so a crash that takes the
@@ -166,7 +172,7 @@ function logDrawing(diag) {
     const aux = info.auxAttributes || {};
     const status = app.getGPUFeatureStatus(), off = Object.entries(status).filter(([, v]) => !/^enabled/.test(v)).map(([k, v]) => `${k}: ${v}`);
     diag.log('gpu.info', { session: process.env.XDG_SESSION_TYPE || '', desktop: process.env.XDG_CURRENT_DESKTOP || '', wayland: !!process.env.WAYLAND_DISPLAY,
-      ozone: app.commandLine.getSwitchValue('ozone-platform') || app.commandLine.getSwitchValue('ozone-platform-hint') || 'x11 (default)',
+      ozone: app.commandLine.getSwitchValue('ozone-platform') || 'auto',
       vendor: dev.vendorId ? `0x${dev.vendorId.toString(16)}` : '', driver: dev.driverVersion || aux.driverVersion || '', gl: String(aux.glRenderer || '').slice(0, 80),
       glVersion: String(aux.glVersion || '').slice(0, 60), compositing: status.gpu_compositing, rasterization: status.rasterization, video: status.video_decode,
       pagesOn: app.commandLine.hasSwitch('disable-gpu-rasterization') ? 'processor' : 'graphics card',
@@ -322,7 +328,8 @@ function watchForCrashes(url) {
   const started = Date.now();
   const write = (clean) => { try { fs.writeFileSync(marker, JSON.stringify({ pid: process.pid, start: started, clean })); } catch { /* read-only */ } };
   write(false);
-  app.on('will-quit', () => write(true));
+  markClean = () => write(true);
+  app.on('will-quit', markClean);
 }
 /**
  * The window once grew to about 7 GB (with 3.6 GB of it swapped out) over a paused episode, ran the computer out of memory, crashed,

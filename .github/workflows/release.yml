@@ -10,7 +10,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: { node-version: 20 }
+        with: { node-version: 22 }
       - run: sudo apt-get update && sudo apt-get install -y rpm squashfs-tools desktop-file-utils
       - run: npm ci
       - run: npm test

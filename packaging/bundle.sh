@@ -10,7 +10,8 @@ rm -rf "$OUT"; mkdir -p "$ROOT/app"
 
 ELECTRON="$SRC/node_modules/electron/dist"
 if [ ! -x "$ELECTRON/electron" ]; then
-  (cd "$SRC" && npm install --no-audit --no-fund) || true
+  # (Electron's npm package no longer downloads Electron itself as it's installed)
+  (cd "$SRC" && npm ci --no-audit --no-fund && node node_modules/electron/install.js) || true
 fi
 [ -x "$ELECTRON/electron" ] || { echo "Electron isn't installed (run npm install in $SRC)." >&2; exit 1; }
 
@@ -27,6 +28,12 @@ export STREAMSNAP_NO_DESKTOP=1
 # Chromium's sandbox needs either the setuid helper or unprivileged user namespaces; without the helper set up, skip it.
 # (The window only ever loads StreamSnap's own local page; links open in your browser.)
 [ -u "$HERE/electron/chrome-sandbox" ] || set -- --no-sandbox "$@"
+# XWayland unless native Wayland was chosen in Settings (Electron picks native Wayland by itself since version 38; on a laptop with
+# two graphics chips its window failed there). Given here because it has to be set before Chromium starts.
+CFG="${STREAMSNAP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/streamsnap}/config.json"
+case " $* " in *" --ozone-platform="*) ;; *)
+  if grep -q '"windowSystemSet": *true' "$CFG" 2>/dev/null && grep -q '"windowSystem": *"wayland"' "$CFG" 2>/dev/null; then set -- --ozone-platform=wayland "$@"; else set -- --ozone-platform=x11 "$@"; fi ;;
+esac
 # no system core dumps (Chromium's own small crash dump is kept): a crashed window stayed frozen while ~120 MB were written
 [ -n "$STREAMSNAP_COREDUMPS" ] || ulimit -c 0 2>/dev/null
 exec "$HERE/electron/electron" "$HERE/app/desktop/main.cjs" "$@"

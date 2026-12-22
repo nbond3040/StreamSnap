@@ -8,7 +8,7 @@
     "streamsnap": "bin/streamsnap.js"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22.12"
   },
   "scripts": {
     "start": "node bin/streamsnap.js",
@@ -16,6 +16,6 @@
   },
   "main": "desktop/main.cjs",
   "optionalDependencies": {
-    "electron": "^33.0.0"
+    "electron": "^45.8.2"
   }
 }

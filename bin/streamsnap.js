@@ -6,6 +6,8 @@ const config = require('../src/lib/config');
 const { createServer } = require('../src/server');
 const { which } = require('../src/lib/player');
 const { ensureDesktopEntry } = require('../src/lib/desktop');
+const electronup = require('../src/lib/electronup');
+const ROOT = path.join(__dirname, '..'), RESTART = 75;   // the exit code with which the app asks to be started again (after an update, Settings' "Restart now")
 
 const args = process.argv.slice(2);
 const opt = (name, fallback) => {
@@ -58,15 +60,17 @@ function runElectron() {
     // native Wayland when Settings asks for it (it has to be given before Chromium starts)
     // (x11: native Wayland failed to start here, so XWayland, named explicitly so the app doesn't switch itself back)
     const cfg = config.loadConfig(), wl = process.platform === 'linux' && process.env.WAYLAND_DISPLAY && cfg.windowSystem === 'wayland';
-    const ozone = !wl ? [] : x11 ? ['--ozone-platform=x11'] : ['--ozone-platform=wayland'];
+    // (always said: Electron picks native Wayland by itself since version 38, and on a laptop with two graphics chips its window failed there)
+    const ozone = process.platform !== 'linux' ? [] : wl && !x11 ? ['--ozone-platform=wayland'] : ['--ozone-platform=x11'];
     // Chromium's messages also go to chromium.log (the app counts the ones that matter into its diagnostics); started fresh each launch
     const clog = path.join(config.dir, 'chromium.log');
     let logOut = null; try { require('fs').mkdirSync(config.dir, { recursive: true }); logOut = require('fs').createWriteStream(clog, { flags: 'w' }); } catch { /* read-only */ }
     const tty = process.stdout.isTTY || process.env.STREAMSNAP_LOG;
-    const child = spawn(cmd[0], [...cmd[1], '--class=streamsnap', ...ozone, ...extra, main], { stdio: [tty ? 'inherit' : 'ignore', 'inherit', 'pipe'], env: { ...process.env, STREAMSNAP_PORT: String(port), ...(logOut ? { STREAMSNAP_CHROMIUM_LOG: clog } : {}) } });
+    const child = spawn(cmd[0], [...cmd[1], '--class=streamsnap', ...ozone, ...extra, main], { stdio: [tty ? 'inherit' : 'ignore', 'inherit', 'pipe'], env: { ...process.env, STREAMSNAP_PORT: String(port), STREAMSNAP_LAUNCHER: '1', ...(logOut ? { STREAMSNAP_CHROMIUM_LOG: clog } : {}) } });
     let logged = 0;
     child.stderr.on('data', (d) => { process.stderr.write(d); if (logOut && logged < 20e6) { logged += d.length; logOut.write(d); } });
     child.on('exit', (code, signal) => {
+      if (code === RESTART) { spawn(process.execPath, [__filename, ...args], { detached: true, stdio: 'inherit' }).unref(); process.exit(0); }   // (this file too may be a new one now)
       const early = (code || signal) && Date.now() - started < 8000;
       if (early && process.platform === 'linux' && !extra.length) return launch(['--no-sandbox'], x11); // userns/SUID sandbox unavailable
       if (early && wl && !x11) { console.error('StreamSnap: native Wayland failed to start; using XWayland'); return launch(extra, true); }
@@ -77,17 +81,30 @@ function runElectron() {
   return true;
 }
 
-if (!args.includes('--no-open') && runElectron()) return;
+/** A `git pull` that asks for a newer Electron: fetched before the window opens (a few seconds to a minute), with a word on the desktop
+ *  about why nothing is on screen yet. If it can't be had now, the one that's here is used and the next start tries again. */
+async function currentElectron() {
+  const say = (text) => { console.log('StreamSnap:', text); if (process.platform === 'linux' && !process.stdout.isTTY) spawn('notify-send', ['-a', 'StreamSnap', '-i', path.join(ROOT, 'public', 'icons', '128.png'), 'StreamSnap', text], { stdio: 'ignore' }).on('error', () => {}).unref(); };
+  try {
+    const to = await electronup.ensure(ROOT, { log: (step) => { if (step === 'start') say('Finishing an update. The window opens in a moment.'); } });
+    if (to) console.log(`StreamSnap: now in Electron ${to}`);
+  } catch (e) { console.error('StreamSnap: could not get the newer Electron:', e.message); }
+}
 
-const server = createServer(port);
-server.listen(port, '127.0.0.1', () => {
-  const url = `http://127.0.0.1:${port}/`;
-  console.log(`StreamSnap running at ${url}`);
-  if (args.includes('--no-open')) return;
-  const win = openWindow(url);
-  // Closing the app window quits StreamSnap, like a normal desktop app.
-  if (win) win.on('exit', () => { server.closeAllConnections(); process.exit(0); });
-}).on('error', (e) => {
-  console.error(e.code === 'EADDRINUSE' ? `Port ${port} is already in use (is StreamSnap already running?)` : e.message);
-  process.exit(1);
-});
+if (args.includes('--no-open') || args.includes('--browser')) serve();
+else currentElectron().then(() => { if (!runElectron()) serve(); });
+
+function serve() {
+  const server = createServer(port);
+  server.listen(port, '127.0.0.1', () => {
+    const url = `http://127.0.0.1:${port}/`;
+    console.log(`StreamSnap running at ${url}`);
+    if (args.includes('--no-open')) return;
+    const win = openWindow(url);
+    // Closing the app window quits StreamSnap, like a normal desktop app.
+    if (win) win.on('exit', () => { server.closeAllConnections(); process.exit(0); });
+  }).on('error', (e) => {
+    console.error(e.code === 'EADDRINUSE' ? `Port ${port} is already in use (is StreamSnap already running?)` : e.message);
+    process.exit(1);
+  });
+}
