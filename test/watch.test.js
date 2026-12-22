@@ -83,3 +83,48 @@ test('live: only stalls that last count towards "keeps stalling" (minStallMs)', 
   w.check(); assert.equal(behind, 0);
   w.stop();
 });
+
+// a player whose window can be out of sight: 60 frames a second, `drop` of them dropped each second
+function windowed(t, opts = {}) {
+  let now = 1_000_000, raf = null, total = 0, dropped = 0;
+  const real = Date.now; Date.now = () => now;
+  const doc = global.document, frame = global.requestAnimationFrame;
+  const page = { hidden: false, drawn: true, drop: 0 };
+  global.document = page; global.requestAnimationFrame = (f) => { raf = f; };
+  const ticks = [], si = global.setInterval; global.setInterval = (f, ms) => { ticks.push({ f, ms, at: now }); return ticks.length; };
+  const calls = [];
+  const video = { paused: false, ended: false, readyState: 4, currentTime: 50, addEventListener() {}, getVideoPlaybackQuality: () => ({ droppedVideoFrames: Math.round(dropped), totalVideoFrames: Math.round(total) }) };
+  const w = PlaybackWatch(video, { onBehind: (why, n) => calls.push([why, n]), ...opts });
+  t.after(() => { Date.now = real; global.document = doc; global.requestAnimationFrame = frame; global.setInterval = si; });
+  const run = (secs) => { for (let i = 0; i < secs * 20; i++) { now += 50; total += 3; dropped += page.drop / 20; if (raf && page.drawn) { const f = raf; raf = null; f(); } for (const k of ticks) if (now - k.at >= k.ms) { k.at = now; k.f(); } } };
+  return { page, run, calls, w, burst: (n) => { dropped += n; } };
+}
+
+test('dropped frames: a computer that keeps dropping them is reported, with the count rising', (t) => {
+  const x = windowed(t);
+  x.run(30); assert.deepEqual(x.calls, []);
+  x.page.drop = 12;                                              // a fifth of them, all the time
+  x.run(70);
+  assert.ok(x.calls.length >= 3, JSON.stringify(x.calls));
+  assert.deepEqual(x.calls.slice(0, 3), [['dropped', 1], ['dropped', 2], ['dropped', 3]]);
+});
+
+test('dropped frames: a window going out of sight and coming back is not a computer that can’t keep up', (t) => {
+  const x = windowed(t);
+  x.run(30);
+  for (const how of ['hidden', 'undrawn', 'hidden', 'undrawn']) {   // (not every desktop tells the page it's hidden)
+    x.burst(60);
+    if (how === 'hidden') x.page.hidden = true; x.page.drawn = false;
+    x.run(40);
+    x.burst(30); x.page.hidden = false; x.page.drawn = true;
+    x.run(25);
+  }
+  assert.deepEqual(x.calls, []);
+});
+
+test('dropped frames: each problem has its own count', (t) => {
+  const x = windowed(t);
+  x.run(20); x.burst(60); x.run(10);
+  assert.deepEqual(x.calls, [['dropped', 1]]);
+  assert.equal(x.w.strikes, 1);
+});

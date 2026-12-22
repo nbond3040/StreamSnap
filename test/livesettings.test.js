@@ -17,3 +17,15 @@ test('playback goes back to simple once, and stays where the viewer puts it afte
   config.saveConfig({ liveFpsCut: true });
   assert.equal(config.loadConfig().liveFpsCut, true);
 });
+
+test('60 fps channels put at 30 by an earlier rule are back at 60; a cut by the present one stays', () => {
+  const f = path.join(config.dir, 'config.json');
+  fs.writeFileSync(f, JSON.stringify({ liveFpsCut: true, liveFpsCutAt: Date.now() }));
+  assert.equal(config.loadConfig().liveFpsCut, false, 'one burst was enough then, also from a window out of sight');
+  config.saveConfig({ liveFpsCut: true });
+  assert.equal(config.loadConfig().liveFpsCut, true);
+  config.saveConfig({ liveVsr: true });
+  assert.equal(config.loadConfig().liveFpsCut, true);
+  config.saveConfig({ liveFpsCut: false });
+  assert.equal(config.loadConfig().liveFpsCut, false);
+});

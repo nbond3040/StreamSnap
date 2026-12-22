@@ -62,6 +62,7 @@ const DEFAULTS = {
   liveDelay: 'balanced',       // low (4 s behind live) | balanced (8 s) | stable (20 s)
   liveFps: 'auto',             // auto (60 fps channels at 30 once this computer is seen dropping frames) | 30 | original
   liveFpsCutAt: 0,             // when that was noted
+  liveFpsCutRule: 0,           // ... and by which rule (2: three times in a row, in a window that was being drawn)
   liveFpsCut: false,           // auto found this computer dropping frames at 60 fps: those channels now play at 30
   liveVsr: false,              // RTX Video Super Resolution on Live TV (the AI button in the player; only offered when NVIDIA's VFX SDK works here)
   liveVsrMode: 'streaming',    // its model: streaming (Streaming ultra, made for compressed streams) | ultra
@@ -98,15 +99,15 @@ function loadConfig() {
   const cfg = { ...DEFAULTS, ...readJson(configFile, {}) };
   if (!cfg.windowSystemSet) cfg.windowSystem = DEFAULTS.windowSystem;   // never chosen: the current default, not one saved along the way
   if (!cfg.livePlaybackSet) cfg.livePlayback = DEFAULTS.livePlayback;
-  // 60 fps channels at 30, noted before Dec 21 (by a player that converted every channel and restarted them): measured afresh
-  if (cfg.liveFpsCut && !cfg.liveFpsCutAt) cfg.liveFpsCut = false;
+  // 60 fps channels at 30, noted by an earlier rule (one burst was enough, also one from a window that was only out of sight): measured afresh
+  if (cfg.liveFpsCut && cfg.liveFpsCutRule < 2) cfg.liveFpsCut = false;
   return cfg;
 }
 
 function saveConfig(patch) {
   const next = { ...loadConfig() };
   if ('livePlayback' in patch) patch = { livePlaybackSet: true, ...patch };
-  if ('liveFpsCut' in patch) patch = { liveFpsCutAt: patch.liveFpsCut ? Date.now() : 0, ...patch };
+  if ('liveFpsCut' in patch) patch = { liveFpsCutAt: patch.liveFpsCut ? Date.now() : 0, liveFpsCutRule: 2, ...patch };
   for (const key of Object.keys(DEFAULTS)) {
     if (!(key in patch)) continue;
     const v = patch[key];

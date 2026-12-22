@@ -6,10 +6,10 @@
    Drift is measured per displayed frame: playback clock minus the frame's own timestamp. In sync that sits within a few
    tens of milliseconds either side of zero; a lagging picture shows up as a steady positive number. */
 function PlaybackWatch(video, opts) {
-  const o = { warmupMs: 10000, windowMs: 6000, minFrames: 100, dropRatio: 0.08, stallCount: 3, stallSpanMs: 30000, driftMs: 200, driftSamples: 24, settleMs: 1200, ...opts };
+  const o = { warmupMs: 10000, windowMs: 6000, minFrames: 100, dropRatio: 0.08, unseenMs: 8000, stallCount: 3, stallSpanMs: 30000, driftMs: 200, driftSamples: 24, settleMs: 1200, ...opts };
   // diagnostics: who this watcher belongs to ({ key, kind }) is added to everything it logs
   const dlog = (type, f = {}) => { if (typeof Diag !== 'undefined') Diag.log(type, { ...(o.diag ? o.diag() : {}), ...f }); };
-  let startedAt = 0, last = null, stalls = [], strikes = 0, lastStrikeAt = 0, timer = null;
+  let startedAt = 0, last = null, stalls = [], strikes = {}, lastStrikeAt = 0, timer = null, suspect = 0;
 
   const quality = () => {
     const q = video.getVideoPlaybackQuality ? video.getVideoPlaybackQuality() : null;
@@ -17,30 +17,52 @@ function PlaybackWatch(video, opts) {
   };
   const healthy = () => !video.paused && !video.ended && video.readyState >= 3;
 
+  // ---- is the window being drawn at all? ----
+  // Behind another window, on another workspace or minimized, the pictures have nowhere to go and Chromium counts them as dropped: a
+  // burst of 50 or more as the window goes, and some more as it comes back. One evening's report had nine such "dropped frames" alarms,
+  // and one of them turned every 60 fps channel to 30 for good. Not every desktop tells the page it's hidden, so the window is also
+  // asked to draw four times a second: no answer within 0.7 s means it isn't being drawn.
+  let unseenAt = 0, askedAt = 0;
+  const hidden = () => typeof document !== 'undefined' && !!document.hidden;
+  function askDrawn() {
+    if (hidden()) unseenAt = Date.now();
+    if (askedAt || !healthy() || typeof requestAnimationFrame !== 'function') return;
+    askedAt = Date.now();
+    requestAnimationFrame(() => { if (Date.now() - askedAt > 700) unseenAt = Date.now(); askedAt = 0; });
+  }
+  /** Not drawn now, or so lately that the count of dropped frames still has that in it. */
+  function unseen() {
+    if (hidden() || (askedAt && Date.now() - askedAt > 700)) unseenAt = Date.now();
+    return Date.now() - unseenAt < o.unseenMs;
+  }
+
   /** Call whenever a (re)connection starts, so the warm-up and the counters begin again. */
   function reset(fresh) {
-    startedAt = Date.now(); stalls = []; last = quality(); if (typeof driftReset === 'function') driftReset(o.settleMs);
-    if (fresh) strikes = 0;
+    startedAt = Date.now(); stalls = []; suspect = 0; last = quality(); if (typeof driftReset === 'function') driftReset(o.settleMs);
+    if (fresh) strikes = {};
   }
 
   function report(reason) {
     // forget old problems after a long calm stretch, so one bad minute an hour ago doesn't escalate today
-    if (Date.now() - lastStrikeAt > 5 * 60 * 1000) strikes = 0;
-    strikes++; lastStrikeAt = Date.now();
+    if (Date.now() - lastStrikeAt > 5 * 60 * 1000) strikes = {};
+    const n = strikes[reason] = (strikes[reason] || 0) + 1; lastStrikeAt = Date.now();   // (each problem counted by itself)
     reset(false);
-    dlog('restart', { reason, strike: strikes });
-    o.onBehind(reason, strikes);
+    dlog('restart', { reason, strike: n });
+    o.onBehind(reason, n);
   }
 
   /** One evaluation; runs on a timer, and is callable directly (the tests do). */
   function check() {
-    if (!healthy() || Date.now() - startedAt < o.warmupMs) { last = quality(); return; }
+    if (!healthy() || Date.now() - startedAt < o.warmupMs) { last = quality(); suspect = 0; return; }
     const now = quality();
-    if (now.at - last.at >= o.windowMs) {
+    if (unseen()) { last = now; suspect = 0; }
+    // (told to the player one check later: a window that has just gone out of sight shows that by then)
+    else if (suspect) { suspect = 0; return report('dropped'); }
+    else if (now.at - last.at >= o.windowMs) {
       const frames = now.total - last.total, dropped = now.dropped - last.dropped;
       last = now;
       if (frames >= 50 && dropped / frames > 0.02) dlog('frames', { dropped, frames });
-      if (frames >= o.minFrames && dropped / frames > o.dropRatio) return report('dropped');
+      if (frames >= o.minFrames && dropped / frames > o.dropRatio) suspect = now.at;
     }
     if (o.minStallMs) longEnough();   // (one still going counts once it's long enough)
     stalls = stalls.filter((t) => Date.now() - t < o.stallSpanMs);
@@ -105,8 +127,9 @@ function PlaybackWatch(video, opts) {
   video.addEventListener('playing', () => { longEnough(); countFrom = 0; });
   video.addEventListener('seeking', () => { countFrom = 0; });   // (stepped over: not a stall of the stream)
   timer = setInterval(() => { check(); driftCheck(); }, 2000);
+  const asking = typeof requestAnimationFrame === 'function' ? setInterval(askDrawn, 250) : null;
   reset(true);
-  return { reset, check, driftCheck, _drift: drift, stop: () => clearInterval(timer), get strikes() { return strikes; } };
+  return { reset, check, driftCheck, _drift: drift, stop: () => { clearInterval(timer); clearInterval(asking); }, get strikes() { return Object.values(strikes).reduce((a, b) => a + b, 0); } };
 }
 
 /* The "Buffering…" overlay goes when the video says 'playing'. When playback picks up again by itself (stepping over a small gap
