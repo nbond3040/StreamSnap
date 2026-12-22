@@ -60,7 +60,7 @@ export async function connect(host, pin) {
   try { v = await ask(host, '/sync/pair', { pin: String(pin).replace(/\D/g, ''), name: model }, { ms: 8000 }); }
   catch (e) { throw e.status ? e : Error('The computer didn’t answer. Is StreamSnap open there, with syncing on, and is the phone on the same Wi-Fi?'); }
   st.links = [...st.links.filter(l => l.id !== v.id), { id: v.id, name: String(v.name || 'Computer').slice(0, 40), token: v.token, host }];
-  delete st.peers[v.id];
+  delete st.peers[v.id]; st.gone = '';
   await keepLinks(); diag.log('sync.connected', { computers: st.links.length });
   tell(); return run();
 }
