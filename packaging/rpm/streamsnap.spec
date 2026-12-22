@@ -7,7 +7,7 @@ AutoReqProv: no
 %global __provides_exclude_from ^%{_libdir}/streamsnap/.*$
 
 Name:           streamsnap
-Version:        %{?pkg_version}%{!?pkg_version:0.2.0}
+Version:        %{?pkg_version}%{!?pkg_version:0.3.0}
 Release:        1%{?dist}
 Summary:        Stream movies, series and live TV with Real-Debrid
 License:        MIT
