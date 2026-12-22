@@ -72,11 +72,15 @@ export async function disconnect(id) {
 }
 
 async function exchange(l, again) {
+  // On somebody else's network another device can have the computer's address: only the computer itself is told anything.
+  if (!again) {
+    const who = await ask(l.host, '/sync/hello').catch(e => { if (e.status !== 404) e.status = 0; throw e; });   // (404: syncing is off there)
+    if (who.id !== l.id) throw Error('Another computer answered.');
+  }
   const { cfg, data } = st.latest;
   st.book = pages.look(st.book, data, cfg, st.group);
   const sent = st.book.n, peer = st.peers[l.id] || {};
   const v = await ask(l.host, '/sync', { ...(st.group ? { group: st.group } : {}), ...(peer.rev ? { since: peer.rev } : {}), ...(peer.n === sent ? {} : { doc: st.book.doc }) }, { token: l.token, ms: 15000 });
-  if (v.id !== l.id) throw Error('Another computer answered.');
   if (/^[0-9a-f]{32}$/.test(v.group || '') && v.group !== st.group) { st.book = pages.regroup(st.book, st.latest.cfg, st.group, v.group); st.group = v.group; keepLinks().catch(() => {}); }
   if (v.again) { if (again) throw Error('No common key.'); return exchange(l, true); }
   if (!v.doc) { st.peers[l.id] = { rev: v.rev, n: sent }; return; }
@@ -98,13 +102,11 @@ export async function run() {
   if (st.busy || !st.links.length || !st.latest) return;
   st.busy = true; clearTimeout(st.timer); st.timer = null; tell();
   try {
-    const net = await Network.getNetworkStateAsync().catch(() => null);
     for (const l of [...st.links]) {
       try {
-        if (net && net.type === 'CELLULAR') throw Error('away');
         try { await exchange(l); }
         catch (e) {
-          if (e.status || Date.now() - st.scanned < 600000) throw e;
+          if (e.status === 401 || Date.now() - st.scanned < 600000) throw e;
           // its address may have changed: looked for on the network, now and then
           st.scanned = Date.now(); let now = null; await find(c => { if (c.id === l.id) now = c; }, () => !!now);
           if (!now || now.host === l.host) throw e;
@@ -114,7 +116,7 @@ export async function run() {
         st.state[l.id] = { at: Date.now() };
       } catch (e) {
         if (e.status === 401) { st.links = st.links.filter(x => x.id !== l.id); st.gone = l.name; keepLinks().catch(() => {}); diag.log('sync.forgotten', {}); }
-        else { if (!st.state[l.id]?.error) diag.log('sync.fail', { status: e.status || null, away: e.message === 'away' }); st.state[l.id] = { ...st.state[l.id], error: e.status ? e.message : 'away' }; }
+        else { if (!st.state[l.id]?.error) diag.log('sync.fail', { status: e.status || null, error: e.name === 'AbortError' ? 'no answer in time' : String(e.message).slice(0, 80) }); st.state[l.id] = { ...st.state[l.id], error: e.status ? e.message : 'away' }; }
       }
     }
     keepBook();

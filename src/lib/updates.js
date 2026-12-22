@@ -40,8 +40,8 @@ function run(cmd, args, { timeout = 60000, ...opts } = {}) {
   });
 }
 
-/** The lines of a release's notes that say what changed: its list, without the marks. */
-const notesOf = (body) => String(body || '').split('\n').map((l) => /^\s*[-*]\s+(.+)$/.exec(l)).filter(Boolean).map((m) => m[1].replace(/\*\*|`/g, '').trim()).slice(0, 20);
+/** The lines of a release's notes that say what changed: its list, without the marks and what is only new on the phone. */
+const notesOf = (body) => String(body || '').split('\n').map((l) => /^\s*[-*]\s+(?!Phone:)(?:Computer:\s*)?(.+)$/.exec(l)).filter(Boolean).map((m) => m[1].replace(/\*\*|`/g, '').trim()).filter(Boolean).slice(0, 20).map((l) => l[0].toUpperCase() + l.slice(1));
 
 /**
  * What puts a new Windows folder in place once StreamSnap has closed. Entry by entry inside the folder (the folder itself may be open in

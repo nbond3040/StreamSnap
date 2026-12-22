@@ -92,7 +92,7 @@ async function release(o = {}) {
   const server = http.createServer((q, r) => {
     if (q.url === '/zip') return r.end(body);
     r.setHeader('content-type', 'application/json');
-    r.end(JSON.stringify({ tag_name: o.tag || 'v1.2.0', body: '## New\n- **Rewind** for live TV\n- Faster', html_url: 'https://github.com/x/y/releases/tag/v1.2.0', assets: o.none ? [] : [{ name: updates.ZIP, size: body.length, digest: o.digest === null ? null : `sha256:${sum}`, browser_download_url: `http://127.0.0.1:${server.address().port}/zip` }] }));
+    r.end(JSON.stringify({ tag_name: o.tag || 'v1.2.0', body: '## New\n- Computer: **rewind** for live TV\n- Phone: a new icon\n- Faster', html_url: 'https://github.com/x/y/releases/tag/v1.2.0', assets: o.none ? [] : [{ name: updates.ZIP, size: body.length, digest: o.digest === null ? null : `sha256:${sum}`, browser_download_url: `http://127.0.0.1:${server.address().port}/zip` }] }));
   });
   await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
   const restarts = [], u = updates.create({ root: path.join(app, 'resources', 'app'), dir: path.join(d, 'home'), latest: `http://127.0.0.1:${server.address().port}/latest`, win: o.win !== false, restart: (s) => { restarts.push(s); return true; } });

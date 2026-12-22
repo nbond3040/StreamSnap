@@ -1,14 +1,13 @@
 # What's new
 
-One section per version, newest first. The section of a version is what the app shows before it updates, and the text of its release on GitHub.
+One section per version, newest first. The section of a version is what the apps show before they update, and the text of its release on GitHub. A line that starts with "Computer:" or "Phone:" is only shown there.
 
 ## 0.3.0
 
-- Live TV on the computer: pause, go back up to 4 hours, start a program over from when you tuned in, and go live again
-- Live TV on the computer has one way to play: Simple and Full are gone
-- Your library, your place in movies and shows, watched marks and favorite channels, the same on the computer and the phone (Settings, Phone)
-- The apps say when there is a newer version, and install it when you ask
-- Logins and keys on the computer are encrypted with the system's password storage
-- Home on the computer shows the sections you choose, and the icons in its menu go in any order you like
-- Electron 45 on Linux and Windows
-- Phone app 0.7.0
+- Your library, your place in movies and shows, watched marks and favorite channels are the same on the computer and the phone. Turn it on in Settings, Phone on the computer
+- The app says when there is a newer version, and installs it when you ask
+- Computer: Live TV can be paused, go back up to 4 hours, start a program over from when you tuned in, and go live again
+- Computer: Live TV has one way to play. Simple and Full are gone
+- Computer: logins and keys are encrypted with the system's password storage
+- Computer: Home shows the sections you choose, and the icons in the menu go in any order you like
+- Computer: Electron 45 on Linux and Windows

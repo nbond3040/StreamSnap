@@ -18,9 +18,10 @@ const type = (r, label, text) => act(() => { r.root.findAll(n => n.type === 'Tex
 const until = async (r, re, ms = 6000) => { for (const t = Date.now(); Date.now() - t < ms;) { await act(async () => { await new Promise(ok => setTimeout(ok, 20)); }); if (re.test(words(r))) return; } has(r, re); };
 
 const film = (id, name) => ({ id, type: 'movie', name, subtitle: '', anime: false, logo: '' });
-let port = 0, latest = null;
+let port = 0, latest = null, stranger = null;
 async function network(url, o) {
   url = String(url);
+  if (stranger && url.startsWith('http://192.168.1.20:7879/')) { stranger.asked.push([url.slice(24), (o.headers || {}).authorization, o.body]); return stranger.answer(); }
   if (url.startsWith('http://192.168.1.20:7879/')) return real(url.replace('192.168.1.20:7879', `127.0.0.1:${port}`), o);
   if (/^http:\/\/192\.168\./.test(url)) throw new TypeError('Network request failed');
   if (url.includes('api.github.com')) return latest ? Response.json(latest) : new Response('{}', { status: 404 });
@@ -51,6 +52,12 @@ test('sync: found on the network, paired with the code, and both have the same; 
   press(r, 'Sync now'); await until(r, /In step, just now/);
   for (let i = 0; i < 50 && !/"position":1500/.test(await Storage.getItem('streamsnap.library')); i++) await act(async () => { await new Promise(ok => setTimeout(ok, 20)); });
   const kept = JSON.parse(await Storage.getItem('streamsnap.library')); assert.deepEqual([kept.history[0].position, kept.saved.map(x => x.name)], [1500, ['From the computer']]);
+  // on somebody else's network, whatever has the computer's address there is told nothing, and the computer isn't forgotten
+  for (const answer of [() => Response.json({ app: 'streamsnap', id: 'another' }), () => new Response('{}', { status: 401 })]) {
+    stranger = { asked: [], answer }; press(r, 'Sync now'); await until(r, /Not reachable right now/, 15000);
+    assert.ok(stranger.asked.length); assert.ok(stranger.asked.every(a => a[0] === '/sync/hello' && !a[1] && !a[2]), JSON.stringify(stranger.asked));
+    stranger = null; press(r, 'Sync now'); await until(r, /In step, just now/);
+  }
   // sent away on the computer: said here
   sync.forget(remote.info().sync.phones[0].id); press(r, 'Sync now'); await until(r, /no longer knows this phone/); has(r, /Connect a computer/);
 });
@@ -64,8 +71,8 @@ test('updates: a newer version is told once on Home, fetched when asked, and han
   const App = require(MOBILE + '/App.js').default, updates = require(MOBILE + '/updates.js');
   let r; await act(async () => { r = TR.create(React.createElement(App)); }); t.after(() => act(() => r.unmount())); await until(r, /Library/);
   press(r, 'Settings'); press(r, 'This phone'); press(r, 'Look for updates'); await until(r, /The newest version, as of just now/);
-  latest = { tag_name: 'v9.1.0', body: '## New\n- **Rewind** live TV\n- Syncs\n\nmore', assets: [{ name: 'x.zip' }, asset] };
-  press(r, 'Look for updates'); await until(r, /StreamSnap 9\.1\.0 is out/); has(r, /Rewind live TV/); has(r, /Update \(62 MB\)/);
+  latest = { tag_name: 'v9.1.0', body: '## New\n- **Rewind** live TV\n- Computer: Electron\n- Phone: syncs\n\nmore', assets: [{ name: 'x.zip' }, asset] };
+  press(r, 'Look for updates'); await until(r, /StreamSnap 9\.1\.0 is out/); has(r, /Rewind live TV/); has(r, /Syncs/); has(r, /Electron/, false); has(r, /Update \(62 MB\)/);
   // the first try breaks off half-way, the second arrives
   const disk = {}; let short = true;
   files.getInfoAsync = async f => (disk[f] ? { exists: true, size: disk[f] } : { exists: false }); files.deleteAsync = async f => { delete disk[f]; }; files.getContentUriAsync = async f => 'content://' + f.split('/').pop();
