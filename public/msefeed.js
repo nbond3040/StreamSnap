@@ -269,6 +269,10 @@ function LiveFeed(video, o) {
       try { reader = await connect(); if (stopped) return; }
       catch (e) {
         if (stopped) return;
+        // the provider closed the stream under us: now and then by mistake, and then it's back within the minute. Asked again every 3 s
+        // while there's picture in hand (carrying on without a hitch if it is), and left for another copy, where there is one, when that gets short
+        const ahead = sb ? bufEnd() - video.currentTime : 0;
+        if (e.body && e.body.closed && ahead > (o.alone && o.alone() ? 1 : 8)) { dlog('live.mse.closed', { ahead: Math.round(ahead) }); await sleep(3000); continue; }
         // nothing played yet, or the server says to tune again differently : the player handles it.
         // Otherwise it's a reconnect: the provider may refuse for a moment after dropping us, so keep trying while there's picture left.
         // the server answering with an error twice running means the channel is gone at the provider: let the player move on
@@ -354,7 +358,7 @@ function LiveFeed(video, o) {
     if (!holding || !sb || !sb.buffered.length) return;
     if (!holdSince) holdSince = Date.now();
     if (bufEnd() - video.currentTime >= (started ? REFILL_TO : CUSHION) || Date.now() - holdSince > holdMax) {
-      holding = false; holdSince = 0;
+      holding = false; holdSince = 0; o.onPlay && o.onPlay();
       // the provider's opening burst can hold half a minute of backlog: start near the live edge rather than jumping there later
       if (!started && (started = true) && bufEnd() - video.currentTime > CUSHION + 3) { dlog('live.edge', { skipped: Math.round(bufEnd() - CUSHION - video.currentTime) }); video.currentTime = bufEnd() - CUSHION; }
       video.play().catch(() => {});
@@ -402,6 +406,11 @@ function LiveFeed(video, o) {
     // (said with a segment's worth still in hand, not 6 s: the switch to the other copy needs a few seconds to start)
     const quiet = Date.now() - lastDataAt, lowAt = segSecs ? Math.max(6, segSecs * 0.9) : 4;
     if (lag < lowAt && quiet > (segSecs ? segSecs * 1000 + 2000 : 4000) && Date.now() - lowSaid > 20000) { lowSaid = Date.now(); dlog('live.low', { ahead: Math.round(lag * 10) / 10, quietS: Math.round(quiet / 1000) }); trouble('low'); o.onLow && o.onLow(); }
+    // ... or it still arrives, but slower than it plays (0.2 to 0.8 of real time for over a minute once, down to an empty buffer, with
+    // nothing done until then, as it was never quiet): loaded over the last 25 s, against the time that took
+    ends.push({ at: Date.now(), end: bufEnd() }); while (ends.length > 1 && Date.now() - ends[1].at >= 25000) ends.shift();
+    const span = (Date.now() - ends[0].at) / 1000, got = bufEnd() - ends[0].end;
+    if (lag < lowAt && span >= 25 && got < span * 0.8 && Date.now() - lowSaid > 20000) { lowSaid = Date.now(); dlog('live.low', { ahead: Math.round(lag * 10) / 10, arriving: Math.round(got / span * 100) / 100 }); trouble('low'); o.onLow && o.onLow({ slow: true }); }
     calmCheck();
     // A segmented channel's cushion is a sawtooth: a whole segment lands every 10-12 s, then drains. Judged on the raw figure, the
     // speed flipped between 0.96 and 1 every few seconds forever (800 changes in a week, a hitch at some). Judge it on the top of
@@ -421,7 +430,7 @@ function LiveFeed(video, o) {
       setRate(1);
     }
   }, 1000);
-  let rate = 1, lastTrim = 0, rateAt = 0, lags = [], lowSaid = 0, holeTimer = null;
+  let rate = 1, lastTrim = 0, rateAt = 0, lags = [], ends = [], lowSaid = 0, holeTimer = null;
   /** The loaded piece `t` is in, and the hole after it (for the log). */
   function rangeAround(t) {
     const b = sb.buffered;

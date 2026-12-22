@@ -366,9 +366,14 @@ http.createServer((req, res) => {
       const first = Math.max(0, now - Math.ceil(Number(process.env.MOCK_HLS_BACK ?? 16) / SEG));   // MOCK_HLS_BACK=0: a playlist listing only the newest segment
       // MOCK_PLACEHOLDER=<ids>: those event slots aren't on yet: a finished one-segment playlist (a "coming up" card), like providers do
       if ((process.env.MOCK_PLACEHOLDER || '').split(',').includes(m[1])) { res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' }); return res.end(`#EXTM3U\n#EXT-X-TARGETDURATION:${SEG + 1}\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:3.0,\nseg/0.ts\n#EXT-X-ENDLIST\n`); }
+      // MOCK_HLS_CLOSE=<s>:<for>: the first channel asked for: its playlist says it's finished from s seconds after that, for so long
+      // (a provider closing a running channel by mistake)
+      const [closeAt, closeFor] = String(process.env.MOCK_HLS_CLOSE || '').split(':').map(Number);
+      flaky.first = flaky.first || { id: m[1], at: Date.now() };
+      const asked = (Date.now() - flaky.first.at) / 1000, closed = closeAt && flaky.first.id === m[1] && asked >= closeAt && asked < closeAt + (closeFor || 1e9);
       const segs = []; for (let q = first; q <= now && q < files.length; q++) segs.push(`#EXTINF:${SEG}.0101,\nseg/${q}.ts`);   // fractional, like real providers
       res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' });
-      return res.end(`#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:${SEG + 1}\n#EXT-X-MEDIA-SEQUENCE:${first}\n${segs.join('\n')}\n${now >= files.length - 1 ? '#EXT-X-ENDLIST\n' : ''}`);
+      return res.end(`#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:${SEG + 1}\n#EXT-X-MEDIA-SEQUENCE:${first}\n${segs.join('\n')}\n${closed || now >= files.length - 1 ? '#EXT-X-ENDLIST\n' : ''}`);
     }
     if ((m = /^\/hlsr\/(\d+)\/tok\d+\/seg\/(\d+)\.ts$/.exec(u.pathname))) {
       const files = fs.readdirSync(hdir).filter((f) => f.endsWith('.ts')).sort();

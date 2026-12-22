@@ -47,6 +47,10 @@ const TAIL_MS = 25000, TAIL_MAX = 60e6;     // what a response remembers of what
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sessions = new Map();
 const PLACEHOLDER = 'This event isn’t on yet: the provider is showing a placeholder.';
+const CLOSED = 'The provider closed this stream.';
+// Channels that were sending lately (id -> when they last ended): one of these with a finished playlist was closed, whichever tune asks
+const livedAt = new Map();
+const livedLately = (id) => Date.now() - (livedAt.get(id) || 0) < 5 * 60000;
 // how long a copy that let the viewer down is passed over, by what happened
 // Which copies carry the same broadcast, as found by sound, kept past the tune (a re-tune used to forget that a copy was another
 // broadcast, and moved onto it again 12 minutes later): "x|y" -> { same, at }
@@ -67,7 +71,7 @@ class Source {
     this.ring = []; this.ringBytes = 0; this.n = 0;   // entries { n, t, buf, epoch }
     this.epoch = 0; this.state = 'idle'; this.lastData = 0; this.firstData = 0; this.via = ''; this.target = 0;
     this.waiters = new Set(); this.ac = null; this.release = null; this.error = null; this.closed = false; this.since = Date.now();
-    this.media = null; this.lag = 0;
+    this.media = null; this.lag = 0; this.pushed = 0;   // pushed: bytes of this connection so far
   }
   /** A segment of `dur` seconds arrived (HLS). Keeps `lag`: how many seconds of broadcast the provider has fallen behind the clock
    *  over the last 2 minutes (what the player's cushion has lost). Measured right after each arrival, against the best moment of
@@ -76,7 +80,7 @@ class Source {
     const now = Date.now();
     if (!this.media) this.media = { t0: now, sum: 0, marks: [], slowSince: 0 };
     const m = this.media;
-    m.sum += dur; this.lastSegDur = dur;
+    m.sum += dur; m.bytes = this.pushed; this.lastSegDur = dur;
     const lead = m.sum - (now - m.t0) / 1000;
     m.marks.push({ t: now, lead });
     while (m.marks.length > 1 && now - m.marks[0].t > 120000) m.marks.shift();
@@ -92,6 +96,12 @@ class Source {
     const quiet = Date.now() - this.lastData;
     if (this.via !== 'hls') return quiet < 4000;
     return quiet < ((this.lastSegDur || this.target || 6) + 3) * 1000 && this.lag < 4;
+  }
+  /** Bytes of this connection per second of broadcast (null: not known yet). */
+  rate() {
+    if (this.via === 'hls') return this.media && this.media.sum > 0 ? this.media.bytes / this.media.sum : null;
+    const e = this.ring.find((x) => x.epoch === this.epoch), s = e ? (Date.now() - e.t) / 1000 : 0;
+    return s > 10 ? (this.pushed - e.end + e.buf.length) / s : null;
   }
   /** Falling behind real time for a while now (not a single late segment). */
   slow() { return this.state === 'live' && !!this.media && this.lag >= SLOW_LAG && !!this.media.slowSince && Date.now() - this.media.slowSince >= SLOW_FOR_MS; }
@@ -114,7 +124,8 @@ class Source {
       this.heldSince = 0;
     }
     this.lastData = now; this.quietWaitLogged = false;
-    this.ring.push({ n: this.n++, t: now, mt: Number.isFinite(mt) ? mt : now, buf, epoch: this.epoch }); this.ringBytes += buf.length;
+    this.pushed += buf.length;
+    this.ring.push({ n: this.n++, t: now, mt: Number.isFinite(mt) ? mt : now, buf, epoch: this.epoch, end: this.pushed }); this.ringBytes += buf.length;
     while (this.ring.length > 2 && (now - this.ring[0].t > RING_MS || this.ringBytes > RING_MAX)) this.ringBytes -= this.ring.shift().buf.length;
     this.wake();
   }
@@ -145,16 +156,16 @@ class Source {
     // the first, whose reader then stops touching this source (`ep`). The provider counted both, answered 509 (too many
     // connections) to every playlist after, and the first went on polling for minutes after the player had moved on.
     if (this.ac) this.ac.abort();
-    const ep = ++this.epoch; this.state = 'connecting'; this.error = null; this.media = null; this.lag = 0;
+    const ep = ++this.epoch; this.state = 'connecting'; this.error = null; this.media = null; this.lag = 0; this.pushed = 0;
     const ac = this.ac = new AbortController();
     const mine = () => ep === this.epoch && !this.closed;
     if (!this.release) this.release = providers.hold(this.p);
     chanquality.cancelChecks();
     const tc = Date.now(), key = this.key;
     let resolveReady; const ready = new Promise((r) => { resolveReady = r; });
-    const fail = (code, reason) => {
+    const fail = (code, reason, closed) => {
       if (this.state === 'failed' || !mine()) { resolveReady(false); return; }
-      this.state = 'failed'; this.error = { code, reason };
+      this.state = 'failed'; this.error = { code, reason, closed };
       if (!this.firstData) chanquality.failed(this.id, reason);
       diag.log('live.fail', { key, code, reason: String(reason || '').slice(0, 160), role: this.role, provider: this.p + 1 });
       if (this.role === 'active') { live.failures.set(this.id, { reason, at: Date.now() }); if (code !== 504 || this.firstData) livehistory.incident(this.p, 'fail'); }
@@ -173,6 +184,9 @@ class Source {
       }
       // a finished playlist is a placeholder clip, not the channel (it played, ended and was reconnected every 2 s, for good)
       if (!mine()) { if (reader) reader.cancel(); return resolveReady(false); }
+      // (one that had been playing isn't: the provider closed it, now and then by mistake, and is back a minute later. It was called an
+      // event that hadn't started, on a news channel)
+      if (reader && reader.complete && livedLately(this.id)) { reader.cancel(); diag.log('live.closed', { key, role: this.role }); fail(502, CLOSED, true); return; }
       if (reader && reader.complete) { reader.cancel(); this.placeholder = true; diag.log('live.placeholder', { key, role: this.role, how: 'finished playlist' }); fail(504, PLACEHOLDER); return; }
       if (!reader) {
         this.via = 'ts'; this.target = 0;
@@ -206,6 +220,7 @@ class Source {
       if (this.via === 'hls') live.noteHlsEnd(key, Date.now() - tc);
       // ended within seconds of connecting, again and again: a short clip on a loop (a placeholder), not a live channel
       this.quickEnds = Date.now() - tc < 15000 ? (this.quickEnds || 0) + 1 : 0;
+      if (!this.quickEnds) { livedAt.delete(this.id); livedAt.set(this.id, Date.now()); if (livedAt.size > 200) livedAt.delete(livedAt.keys().next().value); }
       if (this.quickEnds >= 3) { this.placeholder = true; diag.log('live.placeholder', { key, role: this.role, how: 'keeps ending', times: this.quickEnds }); }
       this.state = 'ended'; this.dropConnection();
       diag.log('live.source.ended', { key, role: this.role, via: this.via, secs: Math.round((Date.now() - tc) / 1000) });
@@ -333,9 +348,21 @@ class Session {
     if (!a.heldSince) { a.heldSince = now; diag.log('live.quiet.wait', { key: a.key, secs: Math.round((now - a.lastData) / 1000), buffered: Math.round(left) }); }
     return true;
   }
-  /** The player says how much it has buffered (with each status poll): what's left now, counting the time since. */
-  noteBuffer(s) { if (s >= 0) this.buffered = { s, at: Date.now() }; }
-  playerBuffer() { const b = this.buffered; return b && Date.now() - b.at < 30000 ? b.s - (Date.now() - b.at) / 1000 : null; }
+  /** The player says how much it has buffered (with each status poll, every 8 s). */
+  noteBuffer(s) {
+    if (!(s >= 0)) return;
+    const p = this.pipe, a = this.active;
+    this.buffered = { s, at: Date.now(), src: a, epoch: a && a.epoch, sent: p && p.src === a && p.epoch === a.epoch ? p.sentTo : null };
+  }
+  /** What it has left now (s): what it said, less the time since, plus what was on its way to it then or has arrived since. (Without
+   *  that it came out 14 to 23 s too low: a segment is 11 s, and enlarging takes most of one to get through. Four moves to the other
+   *  provider in one evening were made for a player "about to run dry" that had 21 to 37 s in hand.) */
+  playerBuffer() {
+    const b = this.buffered;
+    if (!b || Date.now() - b.at > 70000) return null;
+    const a = b.src, rate = a && a === this.active && a.epoch === b.epoch && b.sent != null && a.rate ? a.rate() : null;
+    return Math.max(0, b.s - (Date.now() - b.at) / 1000 + (rate ? Math.max(0, a.pushed - b.sent) / rate : 0));
+  }
   /** The audio delay a channel plays with: the viewer's for it, else the one a switch worked out, else none. */
   effectiveDelay(id) { return livehistory.hasAudioDelay(id) ? livehistory.audioDelay(id) : (this.autoDelay.get(id) || 0); }
   /** The viewer moved the sound on the channel playing (null: back to automatic): applied by rejoining on the same connection. */
@@ -416,7 +443,7 @@ class Session {
     const sb = this.standby, buf = this.playerBuffer(), quiet = now - a.lastData;
     const after = a.via === 'hls' && a.target ? (a.target + 2) * 1000 : 4000;
     if (!sb || !sb.fresh() || quiet < after || buf == null || buf >= 15 || now - this.switchedAt < 30000 || !this.canTake(sb.id)) return false;
-    diag.log('live.early', { key: a.key, quietS: Math.round(quiet / 1000), buffered: Math.round(buf), standby: sb.key });
+    diag.log('live.early', { key: a.key, quietS: Math.round(quiet / 1000), buffered: Math.round(buf), said: Math.round(this.buffered.s), saidS: Math.round((now - this.buffered.at) / 1000), standby: sb.key });
     livehistory.incident(a.p, 'silent');
     return this.switchTo('silent');
   }
@@ -434,9 +461,9 @@ class Session {
     if (p.src === this.active && this.switchedAt && Date.now() - this.switchedAt < 20000 && sb && sb.id === this.leftId && sb.fresh()) this.revert = true;
   }
   refuse(res, err) {
-    const { code = 502, reason = 'Couldn’t play this channel.' } = err || {};
+    const { code = 502, reason = 'Couldn’t play this channel.', closed } = err || {};
     // retry: the player tunes again at once (e.g. without RTX Video Super Resolution after it failed to start)
-    if (!res.headersSent) { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: reason, ...(err && err.retry ? { retry: true } : {}) })); } else res.end();
+    if (!res.headersSent) { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: reason, ...(err && err.retry ? { retry: true } : {}), ...(closed ? { closed: true } : {}) })); } else res.end();
   }
 
   /** Where in `src` the next response should start: lined up by sound with what the player got last, else by the clock. */
@@ -602,7 +629,7 @@ class Session {
         if (a.state === 'ended') livehistory.incident(a.p, 'silent');
         const sb = this.standby;
         if (!(sb && this.canTake(sb.id) && this.switchTo(a.state))) { if (sb) this.hold(a, 'standby not known to carry this broadcast'); this.pipe.finish(); }
-      } else if (a.slow() && now - this.slowAt > 90000) {
+      } else if (a.slow() && (now - this.slowAt > 90000 || (this.slowSoon && now - this.slowLook > 5000))) {
         // still sending, but slower than the broadcast plays: move to a standby that keeps up (the slow one stays as the standby).
         // A standby known to carry a different broadcast only once it's getting serious (the jump in the game is worth it then).
         // Only when it pays: the standby is receiving now and keeping up, isn't behind what the viewer has (when measured), and the
@@ -614,10 +641,12 @@ class Session {
           : !this.canTake(s.id) ? (this.sameAsActive(s.id) === false ? 'standby is a different broadcast' : 'standby not compared yet')
           : ahead != null && ahead < 1 ? `standby not ahead (${ahead} s)`
           : buf != null && buf >= 15 && a.lag < 10 ? `player has ${Math.round(buf)} s buffered` : '';
-        const ok = !why;
-        this.slowAt = now;
-        diag.log('live.slow', { key: a.key, lag: a.lag, via: a.via, standby: s ? s.key : null, switching: ok, ...(why && s ? { why } : {}), ...(ahead != null ? { ahead } : {}) });
-        livehistory.incident(a.p, 'slow');
+        const ok = !why, first = now - this.slowAt > 90000;
+        // (not worth moving for yet: looked at again every 5 s, as the player's cushion drains. It was 90 s, and ran out in between)
+        this.slowLook = now; this.slowSoon = !ok && !!s;
+        if (first || ok) this.slowAt = now;
+        if (first || ok) diag.log('live.slow', { key: a.key, lag: a.lag, via: a.via, standby: s ? s.key : null, switching: ok, ...(why && s ? { why } : {}), ...(ahead != null ? { ahead } : {}) });
+        if (first) livehistory.incident(a.p, 'slow');
         if (ok) this.switchTo('slow', true);
       }
       // keep a standby ready (not in the first seconds of a channel, and not straight after one failed)
@@ -760,7 +789,7 @@ class Pipe {
   constructor(session, res, src, at, note) {
     this.session = session; this.res = res; this.src = src; this.epoch = src.epoch;
     this.cursor = { n: at.n, off: at.off }; this.tail = []; this.tailSize = 0; this.lastSentAt = 0; this.how = at.how || 'start';
-    this.stopped = false; this.finishing = false;
+    this.stopped = false; this.finishing = false; this.sentTo = null;   // bytes of the connection handed to the converter so far
     res.once('close', () => { session.pipeEnded(this); this.kill(); });
     this.start(at, note).catch(() => {
       this.kill();
@@ -864,7 +893,9 @@ class Pipe {
           const buf = this.cursor.off ? e.buf.subarray(this.cursor.off) : e.buf;
           this.cursor = { n: e.n + 1, off: 0 }; this.lastMt = e.mt;
           health.countIn(entry, buf.length); this.remember(buf);
+          if (this.sentTo == null) this.sentTo = e.end - buf.length;
           await write(buf);
+          this.sentTo = e.end;
           continue;
         }
         if (src.state !== 'live' || src.closed) break;
@@ -935,4 +966,4 @@ async function moveOff(p) {
   return true;
 }
 
-module.exports = { Pipe, serve, get, playing, closeAll, activeProviders, reserve, moveOff, Source, Session, _sessions: sessions, _pairs: pairs, DRY_MS };
+module.exports = { Pipe, serve, get, playing, closeAll, activeProviders, reserve, moveOff, Source, Session, _sessions: sessions, _pairs: pairs, _livedAt: livedAt, DRY_MS };
