@@ -80,6 +80,10 @@ test('updates: a newer version is told once on Home, fetched when asked, and han
   press(r, 'Update (62 MB)'); await until(r, /Stop the download \(50%\)/); await until(r, /broke off/); assert.deepEqual(disk, {});
   short = false; press(r, 'Update (62 MB)'); await until(r, /Stop the download/); await until(r, /Update \(62 MB\)/);
   const [, action, how] = launcher._calls.find(c => c[0] === 'startActivityAsync'); assert.equal(action, 'android.intent.action.VIEW'); assert.deepEqual(how, { data: 'content://StreamSnap-9.1.0.apk', type: 'application/vnd.android.package-archive', flags: 1 });
+  // the installer came back without installing: the same file once more, and after that a new one
+  const given = () => launcher._calls.filter(c => c[0] === 'startActivityAsync').length, had = given();
+  press(r, 'Update (62 MB)'); for (let i = 0; i < 100 && given() === had; i++) await act(async () => { await new Promise(ok => setTimeout(ok, 10)); }); assert.equal(given(), had + 1); has(r, /Stop the download/, false);
+  press(r, 'Update (62 MB)'); await until(r, /Stop the download/); await until(r, /Update \(62 MB\)/);
   press(r, 'Home'); await until(r, /StreamSnap 9\.1\.0 is out/); press(r, 'See the update'); await until(r, /Rewind live TV/); press(r, 'Home'); press(r, 'Not now'); has(r, /9\.1\.0 is out/, false);
   assert.equal(JSON.parse(await Storage.getItem('streamsnap.update')).hidden, '9.1.0'); assert.ok(updates.VERSION);
 });

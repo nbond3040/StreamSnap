@@ -11,7 +11,7 @@ import { newer, release } from './release';
 export const VERSION = require('./app.json').expo.version;
 const LATEST = 'https://api.github.com/repos/nbond3040/StreamSnap/releases/latest', key = 'streamsnap.update', EVERY = 6 * 3600000;
 
-const st = { status: 'idle', found: null, at: 0, auto: true, hidden: '', error: '', progress: 0, task: null, watchers: new Set() };
+const st = { status: 'idle', found: null, at: 0, auto: true, hidden: '', error: '', progress: 0, task: null, handed: 0, watchers: new Set() };
 const set = patch => { Object.assign(st, patch); for (const f of st.watchers) f(); };
 const keep = () => Storage.setItem(key, JSON.stringify({ at: st.at, auto: st.auto, hidden: st.hidden, found: st.found })).catch(() => {});
 const ready = (async () => {
@@ -37,7 +37,9 @@ export async function install() {
   const file = `${FS.cacheDirectory}StreamSnap-${f.version}.apk`;
   try {
     const there = await FS.getInfoAsync(file);
-    if (!there.exists || there.size !== f.size) {
+    // (given to the installer twice, and still this version: perhaps the file is damaged)
+    if (!there.exists || there.size !== f.size || st.handed >= 2) {
+      st.handed = 0;
       set({ status: 'loading', progress: 0, error: '' });
       let shown = 0;
       st.task = FS.createDownloadResumable(f.url, file, {}, p => { const v = p.totalBytesWritten / f.size; if (v - shown > 0.01) { shown = v; set({ progress: Math.min(1, v) }); } });
@@ -45,7 +47,7 @@ export async function install() {
       if (!r) return set({ status: 'idle' });   // (stopped)
       if (r.status !== 200 || now.size !== f.size) { await FS.deleteAsync(file, { idempotent: true }); throw Error('The download broke off. Try again.'); }
     }
-    set({ status: 'idle' }); diag.log('update.install', { version: f.version });
+    st.handed++; set({ status: 'idle' }); diag.log('update.install', { version: f.version });
     await IntentLauncher.startActivityAsync('android.intent.action.VIEW', { data: await FS.getContentUriAsync(file), type: 'application/vnd.android.package-archive', flags: 1 });
   } catch (e) { set({ status: 'idle', error: /broke off/.test(e.message) ? e.message : 'That didn’t work. Is there enough free space, and is the phone online?' }); diag.log('update.fail', { error: String(e.message).slice(0, 120) }); }
   finally { st.task = null; }
