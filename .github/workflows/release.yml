@@ -1,8 +1,14 @@
-name: Build packages
+name: Release
+# Everything a release is made of, for each system: RPM, AppImage, Flatpak, the portable Windows ZIP and the Android APK. Pushing a tag
+# (v0.3.0, the version in package.json) also publishes them as a release on GitHub, with that version's part of NEWS.md as its text:
+# that is where StreamSnap on Windows and on phones looks for updates (src/lib/updates.js, mobile/updates.js). Started by hand, it only builds.
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   rpm-appimage:
@@ -11,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      - run: sudo apt-get update && sudo apt-get install -y rpm squashfs-tools desktop-file-utils
+      - run: sudo apt-get update && sudo apt-get install -y rpm squashfs-tools desktop-file-utils ffmpeg
       - run: npm ci
       - run: npm test
       - run: sh packaging/rpm/build.sh
@@ -38,3 +44,55 @@ jobs:
           bundle: StreamSnap.flatpak
           manifest-path: packaging/flatpak/io.github.nbond3040.StreamSnap.yml
           cache-key: flatpak-${{ github.sha }}
+
+  windows:
+    uses: ./.github/workflows/windows.yml
+
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - run: npm ci
+        working-directory: mobile
+      - run: npx expo prebuild --platform android --no-install
+        working-directory: mobile
+      - run: ./gradlew :app:assembleRelease --no-daemon --console=plain
+        working-directory: mobile/android
+      - name: Signed with the same key as before (or it can't be installed over the app that is there)
+        run: |
+          apk=mobile/android/app/build/outputs/apk/release/app-release.apk
+          "$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs "$apk" | tee certs.txt
+          grep -qi 'SHA-256 digest: fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c' certs.txt
+          mkdir -p dist && cp "$apk" "dist/StreamSnap-Android-$(node -p "require('./mobile/app.json').expo.version").apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: dist/*.apk
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [rpm-appimage, flatpak, windows, android]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: built }
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "The tag is $GITHUB_REF_NAME, package.json says $version"; exit 1; }
+          awk -v v="$version" '/^## /{on=($2==v); next} on' NEWS.md > notes.md
+          grep -q '^- ' notes.md || { echo "NEWS.md says nothing about $version"; exit 1; }
+          # (a draft until every file is up: an app that looks in between doesn't find half a release)
+          find built -type f \( -name '*.rpm' -o -name '*.AppImage' -o -name '*.flatpak' -o -name 'StreamSnap-Windows-x64.zip' -o -name '*.apk' \) -print0 \
+            | xargs -0 gh release create "$GITHUB_REF_NAME" --draft --title "StreamSnap $version" --notes-file notes.md
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest

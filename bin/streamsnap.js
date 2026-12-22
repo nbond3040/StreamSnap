@@ -66,7 +66,7 @@ function runElectron() {
     const clog = path.join(config.dir, 'chromium.log');
     let logOut = null; try { require('fs').mkdirSync(config.dir, { recursive: true }); logOut = require('fs').createWriteStream(clog, { flags: 'w' }); } catch { /* read-only */ }
     const tty = process.stdout.isTTY || process.env.STREAMSNAP_LOG;
-    const child = spawn(cmd[0], [...cmd[1], '--class=streamsnap', ...ozone, ...extra, main], { stdio: [tty ? 'inherit' : 'ignore', 'inherit', 'pipe'], env: { ...process.env, STREAMSNAP_PORT: String(port), STREAMSNAP_LAUNCHER: '1', ...(logOut ? { STREAMSNAP_CHROMIUM_LOG: clog } : {}) } });
+    const child = spawn(cmd[0], [...cmd[1], '--class=streamsnap', ...ozone, ...extra, main], { stdio: [tty ? 'inherit' : 'ignore', 'inherit', 'pipe'], env: { ...process.env, STREAMSNAP_PORT: String(port), STREAMSNAP_LAUNCHER: '1', STREAMSNAP_NODE: process.execPath, ...(logOut ? { STREAMSNAP_CHROMIUM_LOG: clog } : {}) } });
     let logged = 0;
     child.stderr.on('data', (d) => { process.stderr.write(d); if (logOut && logged < 20e6) { logged += d.length; logOut.write(d); } });
     child.on('exit', (code, signal) => {

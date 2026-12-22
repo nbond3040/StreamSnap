@@ -281,4 +281,4 @@ function liveCause(from, to) {
 /** The last day, from memory only: cheap enough for the Settings page to ask any time. */
 const recent = () => summarize(ring, Date.now() - 86400000);
 
-module.exports = { recent, scrub, context, log, begin, busyNow, timeSync, start, report, summarize, clear, file, enabled };
+module.exports = { recent, scrub, context, log, flush, begin, busyNow, timeSync, start, report, summarize, clear, file, enabled };

@@ -9,6 +9,7 @@ const crypto = require('crypto');
 const { Readable } = require('stream');
 const { spawn, execFile } = require('child_process');
 const host = require('./lib/host');
+const updates = require('./lib/updates');
 const NO_CONTENT = Symbol('no content');
 const netlogos = require('./lib/netlogos');
 const epgHas = new Map();   // channel id -> whether its provider had listings for it last time (lineup rows ask their copies in that order)
@@ -774,6 +775,8 @@ function createServer(port) {
   vsr.detect();      // the same (it waits for the encoder check, then loads NVIDIA's VFX SDK once if it's installed)
   if (config.loadConfig().remoteEnabled) remote.start(() => selfPort || port).catch((e) => diag.log('remote.fail', { error: String(e.message).slice(0, 120) }));
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
+  // what a restart would cut short: a recording, or something playing
+  const updater = updates.create({ busy: () => ([...offline.active.values()].some((a) => a.kind === 'rec') ? 'recording' : health.active() > 0 ? 'playing' : '') });
   const routes = {
     async 'GET /api/config'() { return redacted(config.loadConfig()); },
     async 'POST /api/config'(req) {
@@ -800,6 +803,10 @@ function createServer(port) {
       setTimeout(() => host.restart(), 300);
       return { ok: true };
     },
+    // a newer StreamSnap (lib/updates.js): what's known, look now, get it, put it in place
+    async 'GET /api/update'() { return updater.state(); },
+    async 'POST /api/update/check'() { await updater.check(); return updater.state(); },
+    async 'POST /api/update/install'() { try { await updater.install(); } catch (e) { throw new HttpError(400, e.message); } return updater.state(); },
     async 'GET /api/info'() {
       await gpuenc.detect();
       return { players: player.available(), encoder: gpuenc.report(), vsr: vsr.report(), desktop: { app: host.desktop(), linux: process.platform === 'linux', windows: process.platform === 'win32', wayland: !!process.env.WAYLAND_DISPLAY }, languages: Object.fromEntries(Object.entries(LANGS).map(([k, v]) => [k, v.name])) };
@@ -1355,6 +1362,7 @@ function createServer(port) {
   diag.log('app.start', { port, pid: process.pid, ...(winTools.length ? { toolsFrom: winTools.join(' ; ').slice(0, 300) } : {}) });
   // the providers' channel lists, fetched once the app is up rather than when a game card or the guide first needs them
   setTimeout(() => { const cfg = config.loadConfig(); if (providers.configured(cfg)) providers.catalog(cfg).catch(() => {}); }, 3000).unref();
+  if (host.desktop()) updater.start(() => config.loadConfig().updateCheck !== false);
   const sampler = setInterval(() => health.sample(), 5000);
   // while nothing plays or records: measure what the channels people choose between really send (lib/qualitysweep.js)
   qualitySweep.start({

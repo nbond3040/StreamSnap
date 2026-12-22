@@ -282,6 +282,8 @@ async function settings(sectionId, focusId) {
     { id: 'pureBlack', sec: 'general', group: 'Appearance', label: 'True black background', hint: 'Dark mode only. Saves power on OLED screens.', keys: 'oled amoled black dark',
       when: () => document.documentElement.dataset.mode === 'dark',
       render: () => { const b = toggle('pureBlack', 'True black background'); b.addEventListener('click', () => applyAppearance({ black: !appearance.black })); return b; } },
+    { id: 'updates', sec: 'general', group: 'Updates', label: 'Updates', bare: true, keys: 'update version new upgrade install latest about what changed release', render: () => Updates.panel() },
+    { id: 'updateCheck', sec: 'general', group: 'Updates', label: 'Look for updates by itself', hint: 'A few times a day, on GitHub. Nothing is installed until you say so.', keys: 'automatic update check notify', render: () => toggle('updateCheck', 'Look for updates by itself', { on: (v) => v !== false }) },
     // Home
     { id: 'homeSections', sec: 'home', group: 'Home', loose: true, bare: true, label: 'What’s on Home', keys: 'home sections layout customize customise order rows carousel banner popular continue watching genre anime tonight game channels drag preview',
       render: () => HomeEdit.render(cfg, save) },

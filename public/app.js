@@ -880,7 +880,7 @@ Promise.allSettled([api('/info'), api('/library'), api('/config')]).then(([info,
   if (cfg.status === 'fulfilled') applyAppearance({ color: cfg.value.themeColor, mode: cfg.value.themeMode, black: cfg.value.pureBlack, hue: cfg.value.themeCustomHue, tint: cfg.value.themeCustomTint, second: cfg.value.themeSecond, hue2: cfg.value.themeSecondHue });
   if (cfg.status === 'fulfilled') { Rail.use(cfg.value.railOrder); lockNotice(cfg.value.vault); }
   SportsView.renderNav(cfg.status === 'fulfilled' ? cfg.value.sportsTabs : ['nba']);
-}).finally(() => { route(); offerRecovery(); });
+}).finally(() => { route(); offerRecovery(); Updates.start(); });
 
 /** The logins are sealed (src/lib/secrets.js) and the system's password storage hasn't opened: said on every page until it has, as
  *  Live TV and streams look "not set up" meanwhile. */

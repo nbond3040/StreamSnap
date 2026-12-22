@@ -43,11 +43,22 @@ if (!SMOKE && !UNLOCK && ozoneArgs(startCfg).length && !process.argv.some((a) =>
 /** Settings' "Restart now", and after an update: StreamSnap again, with the settings (and the files) as they are now. From a source
  *  checkout its launcher does it (bin/streamsnap.js), which also puts a new Electron in place. */
 let markClean = () => {};   // (app.exit skips 'will-quit': without this the next start reported that this run had crashed)
-global.streamsnapRestart = () => {
+global.streamsnapRestart = (swap) => {
   markClean();
+  if (swap && process.platform === 'win32') return putInPlace(swap);
   if (process.env.STREAMSNAP_LAUNCHER) return app.exit(75);
   app.relaunch({ args: relaunchArgs(require('../src/lib/config').loadConfig()) }); app.exit(0);
 };
+
+/** An update of the portable Windows folder: a script waits for StreamSnap to have closed, puts the new files in place and starts it
+ *  again (lib/updates.js, SWAP). */
+function putInPlace({ dir, script }) {
+  const quoted = process.argv.slice(1).map((a) => (/[\s"]/.test(a) ? `"${a.replace(/"/g, '')}"` : a)).join(' ');
+  const env = { ...process.env, STREAMSNAP_SWAP: dir, STREAMSNAP_SWAP_PID: String(process.pid), STREAMSNAP_SWAP_ARGS: quoted };
+  const p = require('child_process').spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script], { cwd: path.dirname(dir), detached: true, windowsHide: true, stdio: 'ignore', env });
+  p.once('spawn', () => { p.unref(); app.exit(0); });
+  p.once('error', () => { app.relaunch(); app.exit(0); });   // (no PowerShell: the version that's here starts again, and says it didn't work)
+}
 
 if (!SMOKE && !UNLOCK && !app.requestSingleInstanceLock()) app.quit();
 // Crash reports stay on this computer (nothing is uploaded): the diagnostics only count new ones, so a crash that takes the
@@ -118,7 +129,7 @@ function startServer(port) {
       if (m.ready) { ready = true; resolve(child); }
       else if (m.failed) reject(new Error(m.failed));
       else if (m.status) serverStatus = m.status;
-      else if (m.restart) global.streamsnapRestart();
+      else if (m.restart) global.streamsnapRestart(m.swap);
       else if (m.ask === 'gpu') {
         let value = null;
         try { value = { status: app.getGPUFeatureStatus(), info: await app.getGPUInfo('complete').catch(() => null) }; } catch { /* no GPU info */ }

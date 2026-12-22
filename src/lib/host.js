@@ -56,9 +56,10 @@ async function gpu() {
   return { status: app.getGPUFeatureStatus(), info: await app.getGPUInfo('complete').catch(() => null) };
 }
 
-function restart() {
-  if (parent) { parent.postMessage({ restart: true }); return true; }
-  if (typeof global.streamsnapRestart === 'function') { global.streamsnapRestart(); return true; }
+/** Start again. swap: { dir, script }, a new Windows folder to put in place in between (lib/updates.js). */
+function restart(swap) {
+  if (parent) { parent.postMessage({ restart: true, swap }); return true; }
+  if (typeof global.streamsnapRestart === 'function') { global.streamsnapRestart(swap); return true; }
   return false;
 }
 
