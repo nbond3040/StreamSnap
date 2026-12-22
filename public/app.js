@@ -217,10 +217,7 @@ function keepTile(c) {
 /** The game to show: one that's on (it stays the same one while it's on; the closest to begin with), else one starting within three hours. */
 async function tonightsGame(maxAge) {
   const all = await Promise.race([SportsView.tonight(maxAge).catch(() => []), new Promise((r) => setTimeout(() => r([]), maxAge ? 15000 : 2500))]);
-  const main = (gs) => { const top = gs.filter((g) => !g.lg.college || SportsView.notable(g)); return top.length ? top : gs; };
-  const live = main(all.filter(SportsView.isOn)), gap = (g) => Math.abs((g.home.score || 0) - (g.away.score || 0));
-  const g = live.find((x) => x.id === tonightsGame.id) || live.sort((a, b) => gap(a) - gap(b))[0]
-    || main(all.filter((x) => x.state === 'scheduled' && !x.postponed && x.start - Date.now() < 3 * 3600000 && x.start > Date.now() - 1800000))[0];
+  const g = GameLook.heroGame(all, tonightsGame.id);
   if (g) { tonightsGame.id = g.id; g.count = all.filter((x) => x.league === g.league && !x.postponed).length; }
   return g || null;
 }

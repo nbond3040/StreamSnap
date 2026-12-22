@@ -97,9 +97,26 @@ const GameLook = (() => {
     const names = (x) => [x.nick, x.short, x.name, x.nick && x.name ? x.name.replace(x.nick, '') : ''].map(plain).filter((n) => n.trim().length > 2);
     return games.find((g) => g.start > start - 90 * 60000 && g.start < end && [g.away, g.home].every((x) => names(x).some((n) => t.includes(n)))) || null;
   }
+  /**
+   * A game's other channels in the order to stand by for the one picked: the same broadcast first (the same network, or the same
+   * team's regional network, so a switch mid-game keeps the same commentary), then the rest best first. The server keeps the first
+   * one it can on the other provider ready (lib/livesession.js).
+   */
+  function sameBroadcastFirst(c, others) {
+    const generic = (w) => !w || /^(Channel for this game|Guide lists this game)$/i.test(w) || /^\S+ (channel|slot)$/i.test(w) || /^Mentions /.test(w) || /^Live: /.test(w);
+    const same = (x) => !generic(c.why) && x.why === c.why;
+    return [...others.filter(same), ...others.filter((x) => !same(x))];
+  }
+  /** The game for the top of Home: one that's on (`keep`, the one shown so far, while it is; else the closest), or one starting within three hours. */
+  function heroGame(all, keep, now = Date.now()) {
+    const main = (gs) => { const top = gs.filter((g) => !(g.lg && g.lg.college) || notable(g)); return top.length ? top : gs; };
+    const live = main(all.filter(isOn)), gap = (g) => Math.abs((g.home.score || 0) - (g.away.score || 0));
+    return live.find((g) => g.id === keep) || [...live].sort((a, b) => gap(a) - gap(b))[0]
+      || main(all.filter((g) => g.state === 'scheduled' && !g.postponed && g.start - now < 3 * 3600000 && g.start > now - 1800000))[0] || null;
+  }
   const PROVIDER_PREFIX = /^\s*(?:[A-Za-z0-9+]{1,5}\s*\||[A-Z]{2,3}:\s)\s*/;
   const chanName = (c) => c.name.replace(PROVIDER_PREFIX, '');
 
-  return { START, ORDER, TH, isOn, notable, clockOf, leadLine, until, titleOf, ranked, record, streak, darkLogo, deep, colours, dress, layout, columns, isBasketball, fallbackPeriods, periodNames, gameFor, chanName };
+  return { START, ORDER, TH, isOn, notable, clockOf, leadLine, until, titleOf, ranked, record, streak, darkLogo, deep, colours, dress, layout, columns, isBasketball, fallbackPeriods, periodNames, gameFor, chanName, sameBroadcastFirst, heroGame };
 })();
 if (typeof module !== 'undefined') module.exports = GameLook;

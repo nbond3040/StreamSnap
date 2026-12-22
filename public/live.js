@@ -865,7 +865,7 @@ const Live = (() => {
     if (!next) return false;
     fo.moves.push(now);
     if (why === 'frozen') fo.softAt = Date.now();
-    const what = { frozen: 'froze', stopped: 'stopped sending', refused: 'refused the stream', failed: 'didn’t play' }[why] || 'stopped';
+    const what = { frozen: 'froze', stopped: 'stopped sending', refused: 'refused the stream', failed: 'stopped' }[why] || 'stopped';
     const fromP = provLabel(providerIdx(mine.id)), toP = provLabel(providerIdx(next.id));
     Diag.log('live.failover', { from: `live:${mine.id}`, to: `live:${next.id}`, why, playedS, otherProvider: providerIdx(mine.id) !== providerIdx(next.id) });
     tune(true, next);

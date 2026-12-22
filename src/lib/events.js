@@ -230,7 +230,14 @@ function teamAt(w, t, team) {
   return -1;
 }
 /** The two teams of a matchup, if both are teams of one league: { league, teams: [{abbr, full, nick}] } in the order written. */
+// (the same few thousand names are asked about over and over, by the event list, its clocks and the game cards: answers are kept)
+const teamsMemo = new Map();
 function teamsOf(title, hint) {
+  const key = `${hint || ''}|${title}`;
+  if (!teamsMemo.has(key)) { if (teamsMemo.size > 20000) teamsMemo.clear(); teamsMemo.set(key, findTeams(title, hint)); }
+  return teamsMemo.get(key);
+}
+function findTeams(title, hint) {
   if (NOT_PRO.test(title)) return null;
   const w = words(String(title).replace(/\b[A-Z]{2,4} - /g, '').replace(/\s@\s/g, ' at '));   // "Islanders @ Flyers"   // "MIA - HEAT VS WAS - WIZARDS": the provider's own abbreviations
   const found = [];

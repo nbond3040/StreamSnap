@@ -409,14 +409,4 @@ const SportsView = (() => {
 })();
 // (the NBA tab's name, for anything that still calls it)
 const NBAView = { view: (sub, id) => SportsView.view('nba', sub, id), openGame: (g) => SportsView.openGame({ league: 'nba', ...g }), openBox: (g) => SportsView.openBox({ league: 'nba', ...g }) };
-
-/**
- * A game's other channels in the order to stand by for the one picked: the same broadcast first (the same network, or the same
- * team's regional network, so a switch mid-game keeps the same commentary), then the rest best first. The server keeps the first
- * one it can on the other provider ready (lib/livesession.js).
- */
-function sameBroadcastFirst(c, others) {
-  const generic = (w) => !w || /^(Channel for this game|Guide lists this game)$/i.test(w) || /^\S+ (channel|slot)$/i.test(w) || /^Mentions /.test(w) || /^Live: /.test(w);
-  const same = (x) => !generic(c.why) && x.why === c.why;
-  return [...others.filter(same), ...others.filter((x) => !same(x))];
-}
+const sameBroadcastFirst = GameLook.sameBroadcastFirst;   // (the phone remote uses it too)
