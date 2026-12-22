@@ -1,6 +1,8 @@
 name: Windows
 # The whole test suite on Windows, the portable ZIP built (with its own FFmpeg and exe icon), and the packaged StreamSnap.exe started
-# for real: its window loads and it finds the FFmpeg that comes with it (with nothing else on PATH).
+# for real: its window loads and it finds the FFmpeg that comes with it (with nothing else on PATH). Then Live TV in it, from two
+# stand-in providers: it plays, moves to the other provider when one dies, and starts again by itself after an outage; screenshots
+# of its pages are kept (StreamSnap-Windows-screens).
 on:
   workflow_dispatch:
   push:
@@ -39,6 +41,15 @@ jobs:
           if ($out -notmatch 'SMOKE OK') { throw 'the window did not load' }
           if ($out -notmatch 'ffmpeg=true' -or $out -notmatch 'ffprobe=true') { throw 'the bundled FFmpeg was not found' }
           (Get-Item out\StreamSnap\StreamSnap.exe).VersionInfo | Format-List FileDescription, ProductName, FileVersion
+      - name: Live TV in the packaged app
+        timeout-minutes: 8
+        run: node packaging/live-check.js screens out/StreamSnap/StreamSnap.exe
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: StreamSnap-Windows-screens
+          path: screens
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: StreamSnap-Windows-x64

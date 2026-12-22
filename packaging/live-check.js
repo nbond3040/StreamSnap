@@ -1,0 +1,75 @@
+'use strict';
+/* The packaged app, watched playing Live TV: two stand-in providers (test/devmock.js) with a generated channel, StreamSnap started
+   for real, and its window driven over its debugging port. It has to play a channel directly, move to the other provider when the
+   one playing dies, say so when neither answers, and start again by itself when one is back. Screenshots of the main pages go to <out>.
+
+     node packaging/live-check.js <out folder> <StreamSnap.exe, or electron and its arguments…>
+
+   Needs ffmpeg on PATH (to make the channel) and Node 22 (its own WebSocket). Used by .github/workflows/windows.yml. */
+const { spawn, execFileSync } = require('child_process');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const [out, exe0, ...exeArgs] = process.argv.slice(2), exe = path.resolve(exe0);
+const ROOT = path.join(__dirname, '..'), tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'streamsnap-check-'));
+const PA = 8190, PB = 8191, APP = 8990, CDP = 9390, T0 = Date.now() - 4000;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const running = new Set();
+const start = (cmd, args, env = {}, log) => {
+  const p = spawn(cmd, args, { cwd: ROOT, env: { ...process.env, ...env }, stdio: ['ignore', log || 'ignore', log || 'ignore'] });
+  running.add(p); p.on('exit', () => running.delete(p)); return p;
+};
+const provider = (port, extra = {}) => start(process.execPath, ['test/devmock.js', String(port)], { MOCK_VIDEO_DIR: tmp, MOCK_LINEUP: '1', MOCK_EPG: 'rich', MOCK_ART: '1', MOCK_NBA_BUSY: '1', MOCK_MAXCONN: '1', MOCK_HLS_T0: String(T0), ...extra });
+
+async function main() {
+  fs.mkdirSync(out, { recursive: true }); fs.mkdirSync(path.join(tmp, 'hls')); fs.mkdirSync(path.join(tmp, 'home'));
+  execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=1280x720:r=30', '-f', 'lavfi', '-i', 'sine=f=440', '-t', '240', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '60', '-pix_fmt', 'yuv420p', '-c:a', 'aac',
+    '-f', 'segment', '-segment_time', '2', '-segment_format', 'mpegts', path.join(tmp, 'hls', '%04d.ts')], { stdio: 'inherit' });
+  fs.writeFileSync(path.join(tmp, 'home', 'config.json'), JSON.stringify({ xtreamUrl: `http://127.0.0.1:${PA}`, xtreamUser: 'u', xtreamPass: 'p', xtreamName: 'Alpha',
+    xtream2Url: `http://127.0.0.1:${PB}`, xtream2User: 'u', xtream2Pass: 'p', xtream2Name: 'Beta', realDebridKey: 'x', sportsTabs: ['nba', 'nfl'] }));
+  const both = { Alpha: () => provider(PA), Beta: () => provider(PB, { MOCK_PROVIDER: '2' }) }, mocks = { Alpha: both.Alpha(), Beta: both.Beta() };
+  const at = `http://127.0.0.1:${PA}`, log = fs.openSync(path.join(out, 'app.log'), 'w');
+  start(exe, [...exeArgs, `--remote-debugging-port=${CDP}`, `--user-data-dir=${path.join(tmp, 'ud')}`], { STREAMSNAP_HOME: path.join(tmp, 'home'), STREAMSNAP_NO_DESKTOP: '1', STREAMSNAP_NO_SWEEP: '1', STREAMSNAP_PORT: String(APP),
+    STREAMSNAP_CINEMETA_URL: at, STREAMSNAP_TORRENTIO_URL: at, STREAMSNAP_SUBS_URL: at, STREAMSNAP_NBA_URL: `${at}/nba`, STREAMSNAP_ESPN_URL: `${at}/espn` }, log);
+
+  let page = null;
+  for (let i = 0; i < 120 && !page; i++) { await sleep(500); page = await fetch(`http://127.0.0.1:${CDP}/json/list`).then((r) => r.json()).then((l) => l.find((x) => x.type === 'page' && x.url.includes(`:${APP}`)), () => null); }
+  if (!page) throw new Error('the window never opened');
+  const ws = new WebSocket(page.webSocketDebuggerUrl), waiting = new Map(), errors = []; let n = 0;
+  await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = no; });
+  ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.id) { waiting.get(m.id)(m); waiting.delete(m.id); } else if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text); };
+  const send = (method, params = {}) => new Promise((ok) => { waiting.set(++n, ok); ws.send(JSON.stringify({ id: n, method, params })); });
+  const run = async (expression) => { const r = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, userGesture: true }); if (r.result.exceptionDetails) throw new Error(r.result.exceptionDetails.exception?.description || 'script error'); return r.result.result.value; };
+  const until = async (what, expression, secs = 30) => { const t = Date.now(); for (;;) { const v = await run(expression); if (v) { console.log(`ok   ${what} (${((Date.now() - t) / 1000).toFixed(1)} s)`); return v; } if (Date.now() - t > secs * 1000) { await shot('failed'); throw new Error(`${what}: not within ${secs} s. On screen: ${await run('document.body.innerText.replace(/\\s+/g, " ").slice(0, 400)')}`); } await sleep(300); } };
+  const shot = async (name) => { const r = await send('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(path.join(out, `${name}.png`), Buffer.from(r.result.data, 'base64')); };
+  const go = async (hash, name, ready) => { await run(`location.hash = ${JSON.stringify(hash)}; 1`); await until(name, ready); await sleep(900); await shot(name); };
+  await send('Runtime.enable'); await send('Page.enable'); await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+
+  await until('the app is up', 'document.querySelector("#top nav a") ? 1 : 0');
+  await go('#/', 'home', '!!document.querySelector("#view").innerText.match(/Your channels right now/)');
+  const font = await run('document.fonts.ready.then(() => [...document.fonts].filter((f) => f.family.includes("Archivo") && f.status === "loaded").length)');
+  if (!font) throw new Error('the app’s own typeface did not load'); console.log('ok   typeface');
+  await go('#/sports/nba', 'game-day', 'document.querySelectorAll(".gc").length > 1');
+  await go('#/settings/live', 'settings', '!!document.querySelector("#view input, #view select")');
+  await go('#/live', 'guide', 'document.querySelectorAll(".ch").length > 5');
+
+  const playing = '(() => { const v = document.querySelector("#liveVideo"); return !document.querySelector("#livePlayer").hidden && document.querySelector("#lpStatus").hidden && v.readyState > 2 && !v.paused && v.currentTime > 1; })()';
+  const from = async () => (await run('document.querySelector("#lpSrc").innerText')).match(/Alpha|Beta/)?.[0];
+  await run('[...document.querySelectorAll(".ch")].find((c) => /FS1/.test(c.title || c.textContent)).click(); 1');
+  await until('a channel plays', playing, 40); await sleep(2500); await shot('playing');
+  const how = await run('document.querySelector("#lpSrc").innerText'); console.log('     ' + how.replace(/\s+/g, ' '));
+  if (!/directly/i.test(how)) throw new Error('it is not played directly');
+  const first = await from(), second = first === 'Alpha' ? 'Beta' : 'Alpha';
+  mocks[first].kill();
+  await until(`${first} dies: on to ${second}`, `new RegExp("Now on ${second}").test(document.querySelector("#lpMoved").innerText) && !document.querySelector("#lpMoved").hidden`, 60); await sleep(1200); await shot('moved');
+  await until('the picture is back', playing, 30);
+  mocks[second].kill();
+  await until('neither answers: it says so', '/answering/.test(document.querySelector("#lpStatus").innerText)', 90); await shot('outage');
+  mocks[first] = both[first]();
+  await until(`${first} is back: it starts by itself`, playing, 60); await shot('back');
+  if (errors.length) throw new Error('script errors in the window:\n' + errors.slice(0, 5).join('\n'));
+  console.log('LIVE OK');
+}
+const stopAll = () => { for (const p of running) { try { p.kill(); } catch { /* gone */ } } };
+main().then(() => { stopAll(); process.exit(0); }, (e) => { console.error('FAILED', e.message); stopAll(); process.exit(1); });
