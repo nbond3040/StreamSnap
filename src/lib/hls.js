@@ -2,12 +2,15 @@
 // Live TV over the provider's HLS output (…/live/<user>/<pass>/<id>.m3u8) instead of one endless .ts connection. HLS cuts the channel
 // into numbered few-second segments listed in a playlist. Fetched one request at a time (still a single connection, for one-connection
 // plans), that changes what a hiccup at the provider costs:
-//   - a dropped request resumes at exactly the next segment: nothing is skipped and the stream needn't be re-joined
-//   - a segment that fails is fetched again; one that keeps failing is skipped (a moment of picture lost, not the channel)
+//   - a dropped request goes on at exactly the byte it had reached: nothing is skipped and the stream needn't be re-joined
+//   - a segment the provider doesn't have is skipped (a moment of picture lost, not the channel)
+//   - with this computer's own internet gone, it waits, and goes on with the next segment: the provider still has it for most of a minute
 //   - the playlist lists the provider's last 20-60 s, so playback can start that far back (Settings > Live delay)
 // The bytes handed on are plain MPEG-TS, exactly like the .ts stream, so the rest of Live TV doesn't know the difference.
 // A provider (or channel) whose HLS doesn't work is detected on the first playlist, and the caller falls back to .ts.
 const diag = require('./diag');
+
+const QUIET_MS = 4000;   // how long a line may be silent in the middle of something
 
 // timers/promises removes the abort listener on normal completion too. A tune can poll for hours.
 const { setTimeout: delay } = require('node:timers/promises');
@@ -54,26 +57,43 @@ function parse(text, base) {
  * @param backlog  seconds of the provider's backlog to start with (0: the usual 2-3 segments from the live edge)
  * @param extra    seconds more than that (a channel that keeps stalling starts further back)
  * @param tries    how often a refused first playlist is asked for again
- * @param get(url, signal)  fetches for it (the provider's kept line, lib/lines.js; plain fetch otherwise)
+ * @param get(url, signal, headers)  fetches for it (the provider's kept line, lib/lines.js; plain fetch otherwise)
+ * @param onDead()  a line was found dead: the next request should take a new one
+ * @param busy  answers (statuses) that mean every connection of the account is in use: they pass, once the provider lets go of the old one
+ * @param home(signal)  asked when nothing gets through: is it this computer's own internet? Then it waits until that is back, and says how
+ *                 long it took (ms; 0: it isn't, or nobody can say). That time counts against nobody.
  * @param onSegment(seconds, seq)  called as each segment has been handed on, with its length (how fast the provider delivers, in
  *                 broadcast time) and its number
  * @param after    the number of the last segment had from this channel a moment ago: carry on with the next one, if the playlist still
  *                 has it (`resumed` in the result), instead of asking for its last half minute again
  */
-async function open(url, { signal, backlog = 0, key = '', ua = '', giveUpMs = 20000, onSegment = null, after = null, extra = 0, tries = 3, get: ask = null } = {}) {
+async function open(url, { signal, backlog = 0, key = '', ua = '', giveUpMs = 20000, onSegment = null, after = null, extra = 0, tries = 3, get: ask = null, onDead = null, busy = new Set(), home = null } = {}) {
   const controller = new AbortController();
   signal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
   let media = null;   // the media playlist's address (after redirects and the master playlist)
-  // (whole milliseconds: segment lengths are fractional, like 10.0101 s, and a fractional timeout threw for every segment)
-  const until = (ms) => AbortSignal.any([signal || new AbortController().signal, AbortSignal.timeout(Math.ceil(ms))]);
-  const get = (u, ms) => (ask ? ask(u, until(ms)) : fetch(u, { signal: until(ms), headers: { 'user-agent': ua }, redirect: 'follow' }));
+  // A line can go dead without a word: the computer changed rooms, or the Wi-Fi dropped out for a moment. Whole-request timeouts found
+  // out after 15 to 33 s, longer than the player had in hand. So every request is watched while it waits: nothing for `quiet` ms, and it
+  // is hung up and asked again on a new line, from the byte it had reached.
+  let quiet = QUIET_MS, now1 = null, wakeUp = null;
+  const dead = (why) => Object.assign(new Error(why), { dead: true });
+  async function request(u, ms, headers = {}) {
+    const c = new AbortController(), s = AbortSignal.any([signal, c.signal]); let timer = null;
+    const q = { beat(t = quiet) { clearTimeout(timer); timer = setTimeout(() => c.abort(dead(`nothing for ${Math.round(t / 1000)} s`)), t); }, rest() { clearTimeout(timer); }, hangUp(why) { clearTimeout(timer); c.abort(dead(why)); }, r: null };
+    now1 = q; q.beat(ms);
+    try { q.r = await (ask ? ask(u, s, headers) : fetch(u, { signal: s, headers: { 'user-agent': ua, ...headers }, redirect: 'follow' })); return q; }
+    catch (e) { q.rest(); throw e; }
+  }
+  /** This computer's network changed: whatever is under way is asked again now, and nothing waits for its turn. */
+  function kick() { if (now1) now1.hangUp('the network changed'); if (wakeUp) wakeUp(); }
+  /** A pause that kick() ends. */
+  async function pause(ms) { const c = new AbortController(); wakeUp = () => c.abort(); await sleep(ms, AbortSignal.any([signal, c.signal])); wakeUp = null; }
 
   async function playlist() {
     let u = media || url;
     for (let hop = 0; hop < 4; hop++) {
-      const r = await get(u, 6000);
-      if (!r.ok) { r.body && r.body.cancel().catch(() => {}); throw Object.assign(new Error(`The provider answered ${r.status} for the playlist`), { status: r.status }); }
-      const text = await r.text();
+      const q = await request(u, first ? quiet : 6000), r = q.r;
+      if (!r.ok) { q.rest(); r.body && r.body.cancel().catch(() => {}); throw Object.assign(new Error(`The provider answered ${r.status} for the playlist`), { status: r.status }); }
+      let text; try { text = await r.text(); } finally { q.rest(); }
       const p = parse(text, r.url || u);
       if (!p) throw Object.assign(new Error('Not an HLS playlist'), { notHls: true });
       if (p.variants.length) {   // master playlist: the best variant (and what the provider says it is: worth knowing whether they say)
@@ -89,7 +109,7 @@ async function open(url, { signal, backlog = 0, key = '', ua = '', giveUpMs = 20
   }
 
   // first playlist: a refusal is retried like a .ts connect is (providers still count a just-closed connection for a moment)
-  let first;
+  let first = null;
   for (let attempt = 0; ; attempt++) {
     try { first = await playlist(); break; }
     catch (e) {
@@ -103,20 +123,27 @@ async function open(url, { signal, backlog = 0, key = '', ua = '', giveUpMs = 20
   // When each piece was broadcast (ms, this computer's clock), worked out from the playlist: its last segment ends at the live edge
   // as it was read, and each segment before it that much earlier. Arrival time says nothing for the burst a new connection opens
   // with (30 s of backlog arriving in a second), and joining by it replayed what the viewer had already seen, once per reconnect.
-  const where = { mt: null };
+  const where = { mt: null, edge: false };
   // (the number of the next one is in the playlist, or is the one that comes next: the provider's list has just run on)
   const seqs = first.segments, resumed = after != null && first.hasSeq && seqs.length > 0 && seqs[0].seq <= after + 1 && seqs[seqs.length - 1].seq >= after;
   const startOf = (pl, s) => { let acc = 0; for (let k = pl.segments.length - 1; k >= 0 && pl.segments[k].seq >= s.seq; k--) acc += pl.segments[k].dur || pl.target; return pl.at - acc * 1000; };
   async function* segments() {
-    let p = first, last = null, playlistFails = 0, segFails = 0, failingSince = 0, lastNew = Date.now(), seen = 0, due = 0, asks = 0;
+    let p = first, last = null, playlistFails = 0, segFails = 0, failingSince = 0, lastNew = Date.now(), seen = 0, due = 0, asks = 0, soon = false;
+    // nothing gets through: if that's this computer's own internet, wait for it. The time that took is taken off every clock here
+    const ours = async () => {
+      const ms = home ? await home(signal) : 0;
+      if (ms) { failingSince = 0; playlistFails = 0; lastNew += ms; due = 0; soon = true; if (onDead) onDead(); }
+      return ms;
+    };
     if (resumed) { last = after; diag.log('hls.resume', { key, after, waiting: seqs.filter((s) => s.seq > after).length }); }
     for (;;) {
       let list = p.segments;
       if (last == null && list.length) {
         // where to start: `backlog` seconds back from the live edge (at least two target durations, like any HLS player)
+        // (not with the oldest of a longer list: it goes off the list, and with it from the provider's disk, while it's being fetched)
         let acc = 0, i = list.length;
-        const want = Math.max(backlog, p.target * 2) + extra;
-        while (i > 0 && acc < want) { i--; acc += list[i].dur || p.target; }
+        const want = Math.max(backlog, p.target * 2) + extra, oldest = list.length > 3 ? 1 : 0;
+        while (i > oldest && acc < want - 0.5) { i--; acc += list[i].dur || p.target; }
         list = list.slice(i);
         diag.log('hls.start', { key, segments: p.segments.length, startAt: i, behindLive: Math.round(acc), target: p.target });
       } else if (last != null) {
@@ -126,47 +153,66 @@ async function open(url, { signal, backlog = 0, key = '', ua = '', giveUpMs = 20
       for (const s of list) {
         if (signal && signal.aborted) return;
         // Handed on as it downloads (in pieces of 128 KB or more): waiting for each 11 s segment whole held every channel's start
-        // up by its whole download (1.5 s typical) when the converter needs the first megabyte or two. A segment that fails before
-        // anything of it was passed on is fetched again; one that fails partway is not (that would repeat what was sent): the rest
-        // of it is skipped, and the next segment starts cleanly on its own keyframe.
-        let sent = 0, cut = false, got = false, total = 0;
+        // up by its whole download (1.5 s typical) when the converter needs the first megabyte or two. A download that breaks off goes
+        // on from the byte it had reached (a provider that can't do that sends it whole, and what's known of it is passed over), for as
+        // long as there's a point: until the provider says no, or nothing at all has got through for `giveUpMs`.
+        let sent = 0, total = 0, got = false, fails = 0, noes = 0, broke = 0, stuck = 0, stuckAt = 0;
         const t0 = startOf(p, s), dur = (s.dur || p.target) * 1000;
-        for (let a = 0; a < 3 && !got && !cut; a++) {
-          let reader = null, parts = [], size = 0;
+        while (!got) {
+          let q = null, reader = null, parts = [], size = 0, over = 0; const from = sent;
+          const flush = function* () {
+            if (!size) return;
+            const piece = parts.length === 1 ? parts[0] : Buffer.concat(parts, size); parts = []; size = 0;
+            for (let o = 0; o < piece.length; o += 256 * 1024) {
+              const sub = piece.subarray(o, Math.min(piece.length, o + 256 * 1024));
+              where.mt = t0 + (total ? Math.min(1, sent / total) : 0) * dur;   // (where in the segment this piece starts)
+              sent += sub.length; yield sub;
+            }
+          };
           try {
-            const r = await get(s.url, Math.max(15000, (s.dur || p.target) * 3000));
-            if (!r.ok) { r.body && r.body.cancel().catch(() => {}); throw new Error(`segment answered ${r.status}`); }
+            q = await request(s.url, sent ? quiet : Math.max(quiet, 6000), sent ? { range: `bytes=${sent}-` } : {});
+            const r = q.r;
+            if (!r.ok) { q.rest(); r.body && r.body.cancel().catch(() => {}); throw Object.assign(new Error(`segment answered ${r.status}`), { status: r.status }); }
+            const part = r.status === 206 ? /bytes (\d+)-\d+\/(\d+)/.exec(r.headers.get('content-range') || '') : null, size1 = part ? +part[2] : Number(r.headers.get('content-length')) || 0;
+            // (not the same file any more, or not where it broke off: the rest of it is no use)
+            if (sent && ((r.status === 206 && (!part || +part[1] !== sent)) || (total && size1 && size1 !== total))) { q.rest(); r.body.cancel().catch(() => {}); throw Object.assign(new Error('it changed meanwhile'), { status: 404 }); }
+            over = sent && r.status !== 206 ? sent : 0; total = size1 || total;
             reader = r.body.getReader();
-            total = Number(r.headers.get('content-length')) || total;
             for (;;) {
+              q.beat();
               const { value, done } = await reader.read();
-              if (value && value.length) { parts.push(value); size += value.length; }
-              if (size && (size >= 128 * 1024 || done)) {
-                const piece = parts.length === 1 ? parts[0] : Buffer.concat(parts, size);
-                parts = []; size = 0;
-                for (let o = 0; o < piece.length; o += 256 * 1024) {
-                  const sub = piece.subarray(o, Math.min(piece.length, o + 256 * 1024));
-                  where.mt = t0 + (total ? Math.min(1, sent / total) : 0) * dur;   // (where in the segment this piece starts)
-                  sent += sub.length; yield sub;
-                }
-              }
+              q.rest();   // (while what came is being used nothing is read, and nothing is late)
+              let v = value;
+              if (v && over) { const cut = Math.min(over, v.length); over -= cut; v = v.subarray(cut); }
+              if (v && v.length) { parts.push(v); size += v.length; }
+              if (size && (size >= 128 * 1024 || done)) yield* flush();
               if (done) break;
             }
             reader = null;
-            if (!sent) throw new Error('Empty HLS segment');
+            if (!sent) throw Object.assign(new Error('Empty HLS segment'), { status: 204 });
             got = true;
           } catch (e) {
+            if (q) q.rest();
             if (reader) reader.cancel().catch(() => {});
-            if (signal && signal.aborted) return;
-            // what had arrived before it broke is good data: passed on, not dropped (only once something was already passed on:
-            // otherwise the whole segment is fetched again)
-            if (sent && size) { const piece = Buffer.concat(parts, size); parts = []; size = 0; where.mt = t0 + (total ? Math.min(1, sent / total) : 0) * dur; sent += piece.length; yield piece; }
-            if (sent) { cut = true; diag.log('hls.cut', { key, seq: s.seq, sentKB: Math.round(sent / 1024), error: why(e) }); break; }
-            diag.log('hls.retry', { key, seq: s.seq, attempt: a + 1, error: why(e) });
-            await sleep(400 * (a + 1), signal);
+            if (signal.aborted) return;
             if (/out of range|must be an integer|is not a function|undefined/i.test(String(e.message))) throw e;   // a bug here, not the provider: don't hide it as a skip
+            if (sent || size >= 64 * 1024) yield* flush();   // what had arrived before it broke is good data, and it goes on from there
+            fails = sent > from ? 1 : fails + 1; stuck = sent > from ? 0 : stuck || Date.now();
+            // two lines in a row that went quiet at the same place: a slow provider, not a dead line. More patience with it from now on
+            if (e.dead && sent === stuckAt && fails > 1 && quiet < 12000 && !/network/.test(e.message)) quiet += 4000;
+            stuckAt = sent;
+            const no = e.status && !busy.has(e.status) && e.status < 500 ? ++noes : noes;
+            diag.log('hls.retry', { key, seq: s.seq, attempt: fails, ...(sent ? { fromKB: Math.round(sent / 1024) } : {}), error: why(e) });
+            // (it answers and then always breaks off at the same place: the piece itself is broken)
+            broke = sent > from ? 0 : broke + (q && q.r && q.r.ok && !e.dead ? 1 : 0);
+            if (no >= 3 || broke >= 3 || (e.status && !busy.has(e.status) && fails >= 3)) break;
+            if (!e.status && !(q && q.r && q.r.ok && !e.dead)) { const ms = await ours(); if (signal.aborted) return; if (ms) { fails = 0; stuck = 0; continue; } }
+            if (stuck && Date.now() - stuck > giveUpMs) { diag.log('hls.gaveup', { key, why: 'nothing gets through', secs: Math.round((Date.now() - stuck) / 1000) }); return; }
+            if (!e.status && onDead) onDead();
+            await pause(e.dead && fails < 3 ? 50 : Math.min(2500, 400 * fails));
           }
         }
+        if (sent && !got) diag.log('hls.cut', { key, seq: s.seq, sentKB: Math.round(sent / 1024) });
         last = s.seq;
         if (!sent) { diag.log('hls.skip', { key, seq: s.seq }); if (++segFails >= 6) { diag.log('hls.gaveup', { key, why: 'segments' }); return; } continue; }
         segFails = 0;
@@ -186,20 +232,23 @@ async function open(url, { signal, backlog = 0, key = '', ua = '', giveUpMs = 20
       }
       // a playlist that still answers but stopped getting new segments: the feed has stalled at the provider, end like above
       else if (Date.now() - lastNew > Math.max(giveUpMs, p.target * 3000)) { diag.log('hls.gaveup', { key, why: 'no new segments', secs: Math.round((Date.now() - lastNew) / 1000) }); return; }
-      seen = p.at;
-      if (!list.length || due > Date.now()) await sleep(Math.max(1000, due - Date.now(), Math.min(3000, p.target * 140) * (++asks > 12 ? 2 : 1)), signal);   // caught up with the live edge
+      seen = p.at; if (last != null) where.edge = true;
+      if (soon) soon = false;
+      else if (!list.length || due > Date.now()) await pause(Math.max(1000, due - Date.now(), Math.min(3000, p.target * 140) * (++asks > 12 ? 2 : 1)));   // caught up with the live edge
       if (signal && signal.aborted) return;
       try { p = await playlist(); playlistFails = 0; failingSince = 0; }
       catch (e) {
         if (signal && signal.aborted) return;
-        // Give up after ~20 s of a playlist that won't answer: by then the player's cushion is about gone, and ending here lets it
-        // reconnect, then try the game's next channel. (8 tries took ~100 s once: a 2-minute freeze on a feed the provider had dropped.)
+        if (!e.status && !e.notHls) { const ms = await ours(); if (signal.aborted) return; if (ms) { p = { ...p, segments: [], end: false }; continue; } }
+        // Give up once it hasn't answered for `giveUpMs`: ending here lets the player try the game's next channel. (8 tries took ~100 s
+        // once: a 2-minute freeze on a feed the provider had dropped. The session moves on before this where it has something better.)
         failingSince = failingSince || Date.now(); playlistFails++;
         if (Date.now() - failingSince > giveUpMs) { diag.log('hls.gaveup', { key, why: why(e), tries: playlistFails }); return; }
         media = null;   // the playlist address may carry a token that expired, or point at a server that's gone: start again from the channel's own
         diag.log('hls.playlist', { key, attempt: playlistFails, error: why(e) });
         p = { ...p, segments: [], end: false };
-        await sleep(Math.min(5000, 700 * playlistFails), signal);
+        if (!e.status && onDead) onDead();
+        await pause(e.dead && playlistFails < 3 ? 50 : Math.min(3000, 700 * playlistFails));
       }
     }
   }
@@ -208,7 +257,7 @@ async function open(url, { signal, backlog = 0, key = '', ua = '', giveUpMs = 20
   // `target`: the provider's segment length; the player keeps at least two of them ready (a new one only appears every `target` s)
   // `complete`: the playlist says it's finished (#EXT-X-ENDLIST) on the first look: a fixed clip, not a live channel. Event slots do
   // this before the event: a few seconds of a "coming up" card, at a couple of hundred kbit/s, that ends and starts over.
-  return { target: first.target, complete: !!first.end, resumed, read: () => it.next().then((r) => (r.done ? { done: true } : { done: false, value: r.value, mt: where.mt })), cancel: () => { controller.abort(); return it.return().catch(() => {}); } };
+  return { target: first.target, complete: !!first.end, resumed, kick, /** It has caught up: the opening backlog is all handed on. */ get edge() { return where.edge; }, read: () => it.next().then((r) => (r.done ? { done: true } : { done: false, value: r.value, mt: where.mt })), cancel: () => { controller.abort(); return it.return().catch(() => {}); } };
 }
 
 const masterSeen = new Set();

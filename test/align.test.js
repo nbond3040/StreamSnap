@@ -79,3 +79,15 @@ test('align: ffprobe\'s packet list read the same with Windows line endings (eve
   assert.deepEqual(win, unix);
   assert.deepEqual(win.map((p) => [p.v, p.key]), [[true, true], [false, true], [true, false]]);
 });
+
+test('sound that fits everywhere (a tone, a loop) says nothing against a backup; a tone against a program does', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-steady-')), make = (name, sound) => { const f = path.join(dir, name); execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', sound, '-t', '24', '-c:a', 'aac', '-f', 'mpegts', f]); return fs.readFileSync(f); };
+  let tone, tone2, loop, loop2, talk;
+  try {
+    tone = make('a.ts', 'sine=f=440'); tone2 = make('b.ts', 'sine=f=440:r=48000'); loop = make('c.ts', 'aevalsrc=0.4*sin(880*PI*t)*lt(mod(t\\,1)\\,0.5)'); loop2 = make('d.ts', 'aevalsrc=0.4*sin(880*PI*t)*lt(mod(t+0.3\\,1)\\,0.5)');
+    talk = make('e.ts', 'aevalsrc=(random(0)*2-1)*abs(sin(t*3.1)*sin(t*7.7)*sin(t*1.3))');
+  } catch { return t.skip('no ffmpeg'); }
+  return (async () => {
+    assert.equal(await align.lineup(tone, tone2), null); assert.equal(await align.lineup(loop, loop2), null); assert.deepEqual(await align.lineup(tone, talk), { same: false });
+  })();
+});

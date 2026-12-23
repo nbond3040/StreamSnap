@@ -129,7 +129,7 @@ test('HLS: a feed the provider stopped is given up on in good time (a 2-minute f
   } finally { q.srv.close(); }
 });
 
-test('hls: a segment is handed on as it downloads; one that breaks partway is not fetched again (no repeated bytes)', async (t) => {
+test('hls: a segment is handed on as it downloads; one that always breaks at the same place is left there, with no repeated bytes', async (t) => {
   const http = require('http');
   const hls = require('../src/lib/hls');
   let s0Requests = 0;
@@ -139,7 +139,7 @@ test('hls: a segment is handed on as it downloads; one that breaks partway is no
       s0Requests++;
       res.writeHead(200, { 'content-length': String(600 * 1024) });
       res.write(Buffer.alloc(300 * 1024, 0x47));
-      return setTimeout(() => res.destroy(), 1500);
+      return setTimeout(() => res.destroy(), s0Requests === 1 ? 1500 : 50);
     }
     res.writeHead(200); res.end(Buffer.alloc(200 * 1024, 0x48));
   });
@@ -154,7 +154,7 @@ test('hls: a segment is handed on as it downloads; one that breaks partway is no
   for (;;) { const x = await r.read(); if (x.done) break; if (x.value[0] === 0x47) a += x.value.length; else b += x.value.length; }
   assert.equal(a, 300 * 1024, 'what arrived of the broken segment, once');
   assert.equal(b, 200 * 1024, 'then the next segment');
-  assert.equal(s0Requests, 1, 'not fetched again');
+  assert.equal(s0Requests, 4, 'the rest of it asked for three times');
 });
 
 test('hls: each piece says when it was broadcast, from the playlist (a backlog that arrives at once is still dated right)', async (t) => {
@@ -191,7 +191,7 @@ test('HLS: the next segment is asked for as it falls due: found within two secon
   };
   const src = fs.readFileSync(path.join(__dirname, '../src/lib/hls.js'), 'utf8'), mod = { exports: {} };
   class FakeDate extends Date { static now() { return now; } }
-  vm.runInNewContext(src, { module: mod, Date: FakeDate, URL, Buffer, AbortController, AbortSignal, Error, Map, Set, Math, Number, String, Object,
+  vm.runInNewContext(src, { module: mod, Date: FakeDate, URL, Buffer, AbortController, AbortSignal, setTimeout, clearTimeout, Error, Map, Set, Math, Number, String, Object,
     require: (m) => (m === './diag' ? { log() {} } : m === 'node:timers/promises' ? { setTimeout: async (ms) => { sleeps.push(ms); now += ms; } } : require(m)) });
   const r = await mod.exports.open('http://p/1.m3u8', { get });
   while (now < 1_000_000 + 20 * 11000) { const x = await r.read(); if (x.done) break; }
@@ -214,4 +214,11 @@ test('HLS: a connection opened again goes on with the next segment, when the pla
     assert.ok(order(await drain(b, 400))[0] > 15, 'from near the live edge, as ever');
     await b.cancel();
   } finally { p.srv.close(); }
+});
+
+test('HLS: “Distance from live” counts with a provider’s 11 s pieces too: further back for each step, and never at the oldest one listed', async (t) => {
+  const srv = http.createServer((q, r) => (/\.ts/.test(q.url) ? r.end(Buffer.alloc(188, +/(\d+)\.ts/.exec(q.url)[1])) : r.end(`#EXTM3U\n#EXT-X-TARGETDURATION:11\n#EXT-X-MEDIA-SEQUENCE:50\n${[0, 1, 2, 3, 4, 5].map((i) => `#EXTINF:11.0,\n/${50 + i}.ts\n`).join('')}`)));
+  await new Promise((ok) => srv.listen(0, '127.0.0.1', ok)); t.after(() => { srv.closeAllConnections(); srv.close(); });
+  const first = async (backlog) => { const s = await hls.open(`http://127.0.0.1:${srv.address().port}/live/u/p/1.m3u8`, { backlog }), { value } = await s.read(); s.cancel(); return (56 - value[0]) * 11; };
+  assert.deepEqual([await first(12), await first(40), await first(55)], [22, 44, 55]);
 });

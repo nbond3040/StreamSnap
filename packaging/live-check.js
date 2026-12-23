@@ -10,11 +10,12 @@ const { spawn, execFileSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const appwindow = require('./appwindow');
+const { sleep } = appwindow;
 
 const [out, exe0, ...exeArgs] = process.argv.slice(2), exe = path.resolve(exe0);
 const ROOT = path.join(__dirname, '..'), tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'streamsnap-check-'));
 const PA = 8190, PB = 8191, APP = 8990, CDP = 9390, T0 = Date.now() - 4000;
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const running = new Set();
 const start = (cmd, args, env = {}, log) => {
   const p = spawn(cmd, args, { cwd: ROOT, env: { ...process.env, ...env }, stdio: ['ignore', log || 'ignore', log || 'ignore'] });
@@ -32,19 +33,8 @@ async function main() {
     xtream2Url: `http://127.0.0.1:${PB}`, xtream2User: 'u', xtream2Pass: 'p', xtream2Name: 'Beta', realDebridKey: 'x', sportsTabs: ['nba', 'nfl'] }));
   const both = { Alpha: () => provider(PA), Beta: () => provider(PB, { MOCK_PROVIDER: '2' }) }, mocks = { Alpha: both.Alpha(), Beta: both.Beta() };
   const at = `http://127.0.0.1:${PA}`, log = fs.openSync(path.join(out, 'app.log'), 'w');
-  start(exe, [...exeArgs, `--remote-debugging-port=${CDP}`, `--user-data-dir=${path.join(tmp, 'ud')}`], { STREAMSNAP_HOME: path.join(tmp, 'home'), STREAMSNAP_NO_DESKTOP: '1', STREAMSNAP_NO_SWEEP: '1', STREAMSNAP_PORT: String(APP),
-    STREAMSNAP_CINEMETA_URL: at, STREAMSNAP_TORRENTIO_URL: at, STREAMSNAP_SUBS_URL: at, STREAMSNAP_NBA_URL: `${at}/nba`, STREAMSNAP_ESPN_URL: `${at}/espn` }, log);
-
-  let page = null;
-  for (let i = 0; i < 120 && !page; i++) { await sleep(500); page = await fetch(`http://127.0.0.1:${CDP}/json/list`).then((r) => r.json()).then((l) => l.find((x) => x.type === 'page' && x.url.includes(`:${APP}`)), () => null); }
-  if (!page) throw new Error('the window never opened');
-  const ws = new WebSocket(page.webSocketDebuggerUrl), waiting = new Map(), errors = []; let n = 0;
-  await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = no; });
-  ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.id) { waiting.get(m.id)(m); waiting.delete(m.id); } else if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text); };
-  const send = (method, params = {}) => new Promise((ok) => { waiting.set(++n, ok); ws.send(JSON.stringify({ id: n, method, params })); });
-  const run = async (expression) => { const r = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, userGesture: true }); if (r.result.exceptionDetails) throw new Error(r.result.exceptionDetails.exception?.description || 'script error'); return r.result.result.value; };
-  const until = async (what, expression, secs = 30) => { const t = Date.now(); for (;;) { const v = await run(expression); if (v) { console.log(`ok   ${what} (${((Date.now() - t) / 1000).toFixed(1)} s)`); return v; } if (Date.now() - t > secs * 1000) { await shot('failed'); throw new Error(`${what}: not within ${secs} s. On screen: ${await run('document.body.innerText.replace(/\\s+/g, " ").slice(0, 400)')}`); } await sleep(300); } };
-  const shot = async (name) => { const r = await send('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(path.join(out, `${name}.png`), Buffer.from(r.result.data, 'base64')); };
+  const { send, run, until, shot, errors } = await appwindow.open({ start, exe, args: exeArgs, port: APP, cdp: CDP, profile: path.join(tmp, 'ud'), out, log, env: { STREAMSNAP_HOME: path.join(tmp, 'home'),
+    STREAMSNAP_CINEMETA_URL: at, STREAMSNAP_TORRENTIO_URL: at, STREAMSNAP_SUBS_URL: at, STREAMSNAP_NBA_URL: `${at}/nba`, STREAMSNAP_ESPN_URL: `${at}/espn` } });
   const go = async (hash, name, ready) => { await run(`location.hash = ${JSON.stringify(hash)}; 1`); await until(name, ready); await sleep(900); await shot(name); await looks(name); };
   // the design as it really came out: the app's own typeface in its own dark blue, and nothing running off the side of the page
   const looks = async (name) => {
@@ -53,7 +43,6 @@ async function main() {
     if (!/Archivo/.test(l.font) || !(b > r && b > g && b < 70)) throw new Error(`${name} doesn’t look right: ${JSON.stringify(l)}`);
     if (l.scroll > 0 || l.wide.length) throw new Error(`${name} runs off the page: ${JSON.stringify(l)}`);
   };
-  await send('Runtime.enable'); await send('Page.enable'); await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
 
   await until('the app is up', 'document.querySelector("#top nav a") ? 1 : 0');
   // Home as it comes: the carousel, then the rows (nothing of Live TV until it's put there)
@@ -100,6 +89,7 @@ async function main() {
   await key(' '); await until('paused', 'document.querySelector("#liveVideo").paused && /Paused/.test(document.querySelector("#lpSrc").innerText)', 5);
   await sleep(6000); await shot('paused'); near('paused for 6 s', await behind(), b0 + 6, 3);
   await key(' '); await until('plays on from there', playing, 5); await sleep(1500); near('playing on', await behind(), b0 + 6, 3);
+  await key('j'); await sleep(1500); { const b = await behind(); console.log(`     back once more: ${b} s behind live`); if (b < b0 + 4) throw new Error(`going back from behind live led to ${b} s behind live`); }
   await key('Home'); await until('from the start of what there is', playing, 10); await sleep(1200); const b1 = await behind(); console.log(`     ${b1} s behind live`); if (b1 < b0 + 3) throw new Error(`the start is only ${b1} s behind live`);
   await key('End'); await until('live again', '!document.querySelector("#livePlayer").classList.contains("behind")', 10); await until('and it plays', playing, 10);
   const first = await from(), second = first === 'Alpha' ? 'Beta' : 'Alpha';

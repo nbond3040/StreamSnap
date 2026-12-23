@@ -444,11 +444,16 @@ const Live = (() => {
   let outage = null;
   let waits = { n: 0 };             // waits for a free connection since a channel last played (at most 3)
 
-  // Settings > Live delay: seconds kept ready ahead of what's shown; the server starts a segmented (HLS) channel a little further back
-  const cushion = () => ({ low: 4, balanced: 8, stable: 20 })[cfg.liveDelay] || 8;
+  // Settings > Distance from live: the seconds kept ready ahead of what's shown, and how far back from the newest the server starts a
+  // channel that lists its last minute (HLS). At a provider with pieces of 11 s: 3 of them (about 30 s behind live), 4, or 5 (55 s).
+  // (It was 4, 8 and 20 s. Two pieces and a bit are the least that plays, so all three came to the same 30 s there, and on Dec 23 the
+  // gaps, up to 24 s, met 20 to 28 s in hand.)
+  const DISTANCE = { low: [8, 12], balanced: [30, 40], stable: [45, 55] };
+  const distance = () => DISTANCE[cfg.liveDelay] || DISTANCE.balanced;
+  const cushion = () => distance()[0];
   // 50/60 fps channels at 30 when this computer can't show 60 without dropping frames (Settings > Live TV frame rate)
   const fps30 = () => cfg.liveFps === '30' || (cfg.liveFps !== 'original' && cfg.liveFpsCut === true);
-  const streamUrl = () => `/api/live/stream/${current.id}?t=${Date.now()}` + (liveMaxH < 1080 ? `&q=${liveMaxH}` : '') + `&backlog=${cushion() + 4}` + (fps30() ? '&fps=30' : '') + (reencode ? '&reencode=1' : '') + vsrParam();
+  const streamUrl = () => `/api/live/stream/${current.id}?t=${Date.now()}` + (liveMaxH < 1080 ? `&q=${liveMaxH}` : '') + `&backlog=${distance()[1]}` + (fps30() ? '&fps=30' : '') + (reencode ? '&reencode=1' : '') + vsrParam();
 
   // ---- RTX Video Super Resolution (server: lib/vsr.js): NVIDIA's AI model enlarges channels under 1080p to 1080p on the graphics
   // card. The AI button (or Settings > Live TV) picks Off, Streaming ultra or Ultra; U turns it on and off. Shown only when the server
@@ -538,8 +543,9 @@ const Live = (() => {
     const late = feed && feed.behind ? Math.max(0, edge() - feed.at) : 0;
     let kind = 'good', head, sub = pic ? `${p}, ${pic}` : p;
     if (phase === 'err') { kind = 'bad'; head = 'No picture'; sub = `${p}, not playing`; }
-    else if (phase === 'out') { kind = 'bad'; head = 'No picture'; sub = `${p}, not answering`; }
+    else if (phase === 'out') { kind = 'bad'; head = 'No picture'; sub = cardId === 'home' ? 'waiting for the internet' : `${p}, not answering`; }
     else if (phase === 'wait') { kind = 'warn'; head = 'Buffering'; }
+    else if (sess && sess.home && !late) { kind = 'warn'; head = sess.home.text; sub = `${Math.round(inHand())} s of picture left`; }
     else if (phase === 'spin') { kind = 'warn'; head = 'Starting'; sub = p; }
     else if (late) { kind = 'past'; head = feed.paused ? 'Paused' : 'Behind live'; sub = `by ${span(late)}`; }
     else if (sess && sess.standIn) { kind = 'warn'; head = 'Another broadcast'; sub = 'until yours is back'; }
@@ -584,13 +590,28 @@ const Live = (() => {
   const openMenu = (sel, build) => (e) => { e.stopPropagation(); const m = $(sel), was = m.hidden; menus.forEach((x) => { $(x).hidden = true; }); if (was) { build(); m.hidden = false; } };
   document.addEventListener('click', () => menus.forEach((x) => { $(x).hidden = true; }));
   $('#lpSrc').onclick = openMenu('#lpSrcMenu', buildSrcMenu);
+  const inHand = () => { const v = $('#liveVideo'); return v && v.buffered.length ? Math.max(0, v.buffered.end(v.buffered.length - 1) - v.currentTime) : 0; };
+  let homeSince = 0, wifiSaid = 0;
+  /** This computer's own internet is gone (the server found out: lib/homenet.js). What's in hand plays on; if that runs out, the player
+   *  says so and waits, on the same stream: it goes on with the piece that comes next. */
+  function athome() {
+    const home = sess && sess.home;
+    if (home) {
+      homeSince = homeSince || Date.now();
+      if (phase === 'wait' || (phase === 'out' && cardId === 'home')) status('card', `${disp(station)} goes on by itself as soon as it’s back.`, { id: 'home', kind: 'out', title: home.text, since: homeSince });
+    } else if (homeSince) { homeSince = 0; if (phase === 'out' && cardId === 'home') status('wait', 'One moment…'); }
+    if (sess && sess.wifi != null && !home && Date.now() - wifiSaid > 30 * 60000) {
+      wifiSaid = Date.now(); Diag.log('live.wifi.weak', { signal: sess.wifi });
+      toast(`The Wi-Fi is weak here (${sess.wifi}%), and that makes Live TV stall. Closer to the router, or a cable, helps.`);
+    }
+  }
   async function pollSession() {
     if (!sid || !isOn()) return;
-    const mine = sid;
-    const v = $('#liveVideo'), ahead = v && v.buffered.length ? Math.max(0, v.buffered.end(v.buffered.length - 1) - v.currentTime) : 0;
-    try { const st = await api(`/live/session?sid=${mine}&ahead=${ahead.toFixed(1)}${feed && (feed.behind || feed.paused) ? '&behind=1' : ''}`); if (mine === sid) { sess = st; if (st.want) chosen = st.want; if (st.tape) kept = { ...st.tape, seen: Date.now() }; paintTime(); showSource({ provider: st.provider, providerIdx: st.providerIdx }); } } catch { /* next time */ }
+    const mine = sid, ahead = inHand();
+    try { const st = await api(`/live/session?sid=${mine}&ahead=${ahead.toFixed(1)}${feed && (feed.behind || feed.paused) ? '&behind=1' : ''}`); if (mine === sid) { sess = st; if (st.want) chosen = st.want; if (st.tape) kept = { ...st.tape, seen: Date.now() }; paintTime(); showSource({ provider: st.provider, providerIdx: st.providerIdx }); athome(); } } catch { /* next time */ }
   }
-  setInterval(pollSession, 8000);
+  // (every 4 s; quicker while something is wrong)
+  let polls = 0; setInterval(() => { if (++polls % 3 === 0 || phase === 'wait' || (sess && sess.home)) pollSession(); }, 1400);
   // Audio delay for the channel playing ([ earlier, ] later, \ back to 0): remembered per channel (copies of a channel carry the
   // sound at different offsets), applied a moment after the last press by a seamless rejoin
   let delayNow = 0, delayTimer = null;
@@ -650,7 +671,7 @@ const Live = (() => {
     if (err.dead) return revive(err);
     if (b.retry) { toast(err.message); return tune(true, mine); }   // the server asks for another try
     if (err.mse && !reencode && window.MediaSource) { Diag.log('live.reencode', { key: `live:${mine.id}`, error: String(err.message || err).slice(0, 120) }); reencode = true; return tune(true, mine); }
-    if (b.kind === 'network') { halt(); return waitForNetwork(err.message, b.down || []); }
+    if (b.kind === 'network') { halt(); return waitForNetwork(err.message, b.down || [], b.home); }
     if (b.kind === 'refused' && waits.n++ < 3) { halt(); return waitForConnection(err.message, channelOf(b.channel), Date.now()); }
     giveUp(err.message || 'Couldn’t play this channel.', b.kind);
   }
@@ -689,7 +710,7 @@ const Live = (() => {
   /** No copy could be reached: the internet, or the provider, is down. It asks every few seconds whether the provider answers (a call
    *  that takes no connection) and starts the channel again when it does, for up to 15 minutes. @param down  one copy per provider that
    *  didn't answer */
-  function waitForNetwork(msg, down) {
+  function waitForNetwork(msg, down, home) {
     const mine = current, gen = generation, sides = down.length ? down.map(channelOf) : [mine];
     if (!outage) { outage = { since: Date.now(), n: 0 }; Diag.log('live.outage', { key: `live:${mine.id}`, providers: sides.length }); }
     const secs = Math.round((Date.now() - outage.since) / 1000);
@@ -700,14 +721,14 @@ const Live = (() => {
       const up = await Promise.all(sides.map((c) => api(`/live/reachable?id=${c.id}`).then((r) => !!r.reachable, () => false)));
       if (!on()) return;
       const back = sides[up.indexOf(true)];   // (whichever provider answers first plays it)
-      if (!back) return waitForNetwork(msg, down);
+      if (!back) return waitForNetwork(msg, down, home);
       outage.n++;   // (it answers, but the stream may still not come: each try after that waits longer)
       Diag.log('live.outage.back', { key: `live:${back.id}`, secs, attempt: outage.n });
       autoTunes.length = 0; autoRetries = 0; retryFor = null;
       tune(true, back);
     };
-    status('card', `${disp(station)} starts again by itself as soon as ${sides.length > 1 ? 'one' : 'it'} does. StreamSnap checks every few seconds, and that takes no connection.`,
-      { id: 'outage', kind: 'out', title: navigator.onLine === false ? 'This computer is offline' : sides.length > 1 ? 'Neither provider is answering' : `${provName(sides[0])} isn’t answering`, since: outage.since,
+    status('card', home ? `${disp(station)} starts again by itself as soon as it’s back.` : `${disp(station)} starts again by itself as soon as ${sides.length > 1 ? 'one' : 'it'} does. StreamSnap checks every few seconds, and that takes no connection.`,
+      { id: 'outage', kind: 'out', title: home ? msg.replace(/\.$/, '') : navigator.onLine === false ? 'This computer is offline' : sides.length > 1 ? 'Neither provider is answering' : `${provName(sides[0])} isn’t answering`, since: outage.since,
         go: ['Try now', () => { clearTimeout(waitTimer); check(); }] });
     waitTimer = setTimeout(check, Math.min(30000, 3000 * (outage.n + 1)));
   }
@@ -948,7 +969,9 @@ const Live = (() => {
   function goTo(t) {
     if (!canRewind()) return;
     wake();
-    if (t == null || t > edge() - (feed.cushion + 4) * 1000) { if (feed.behind || t == null) feed.go(null); }
+    // (going back is going back, however close to live it is: from live, and more so from behind it, where it once jumped ahead instead)
+    const back = t != null && feed.at > 1e12 && t < feed.at + (feed.behind ? 1000 : -3000);
+    if (t == null || (!back && t > edge() - (feed.cushion + 4) * 1000)) { if (feed.behind || t == null) feed.go(null); }
     else feed.go(Math.max(t, kept ? kept.start + 500 : 0));
     pausedAt = feed.paused ? pausedAt || Date.now() : 0;
     info(); setTimeout(pollSession, 300);
@@ -1138,7 +1161,8 @@ const Live = (() => {
   /** Give up on a channel that never starts or stalls for too long, and free the provider connection. */
   function watchdog(ms) {
     clearTimeout(startTimer);
-    startTimer = setTimeout(() => giveUp('This channel isn’t responding. The provider may be busy, or you may be at your connection limit.'), ms);
+    // (without internet at home there's nothing to give up on: it waits, see athome())
+    startTimer = setTimeout(() => (sess && sess.home ? watchdog(ms) : giveUp('This channel isn’t responding. The provider may be busy, or you may be at your connection limit.')), ms);
   }
   /** @param kind  why, as the server says it (lib/livecopies.js): an event that isn't on yet, or a channel that isn't broadcasting,
    *  answers the same a second later and isn't tried again; one the provider closed, often by mistake, is asked for a little longer. */
@@ -1243,7 +1267,7 @@ const Live = (() => {
   const resume = ResumeWatch(video, playingAgain);   // (when 'playing' never comes: watch.js)
   video.addEventListener('playing', playingAgain);
   // (a channel still starting keeps its card: it hasn't stopped, it hasn't begun)
-  video.addEventListener('waiting', () => { if (!phase) status('wait', 'Buffering…'); watchdog(25000); watchBuffering(); resume.start(); });
+  video.addEventListener('waiting', () => { if (!phase) { status('wait', 'Buffering…'); setTimeout(pollSession, 200); } watchdog(25000); watchBuffering(); resume.start(); });
   video.addEventListener('click', () => wake());
   video.addEventListener('dblclick', () => fullscreen());
 

@@ -65,7 +65,7 @@ const DEFAULTS = {
   liveFormat: 'auto',          // auto (HLS segments when the provider offers them, else the continuous .ts stream) | ts
   updateCheck: true,            // look for a newer StreamSnap a few times a day (lib/updates.js); nothing is installed without a click
   liveRewind: '2h',            // how much of the channel being watched is kept on disk, to pause and go back: off | 30m | 1h | 2h | 4h
-  liveDelay: 'balanced',       // low (4 s behind live) | balanced (8 s) | stable (20 s)
+  liveDelay: 'balanced',       // how far behind live: low (about 30 s) | balanced (45 s) | stable (55 s), see public/live.js DISTANCE
   liveFps: 'auto',             // auto (60 fps channels at 30 once this computer is seen dropping frames) | 30 | original
   liveFpsCutAt: 0,             // when that was noted
   liveFpsCutRule: 0,           // ... and by which rule (2: three times in a row, in a window that was being drawn)

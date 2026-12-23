@@ -72,7 +72,7 @@ function parsePackets(text) {
  * (B behind or ahead of A) as long as `minOverlap` values overlap. null when nothing stands out: a different broadcast (another
  * commentary team, the other team's feed), silence, or too little in common.
  */
-function match(a, b, { minOverlap = 6 * RATE, minScore = 0.6, margin = 0.08 } = {}) {
+function match(a, b, { minOverlap = 6 * RATE, minScore = 0.6, margin = 0.08, why = {} } = {}) {
   const n = a.length, m = b.length;
   if (n < minOverlap || m < minOverlap) return null;
   let best = { lag: 0, score: -2 };
@@ -94,8 +94,13 @@ function match(a, b, { minOverlap = 6 * RATE, minScore = 0.6, margin = 0.08 } = 
   // the runner-up away from the peak: a pattern that repeats (music, a test tone) matches several places equally well
   let second = -2;
   for (const [lag, s] of scores) if (Math.abs(lag - best.lag) > RATE / 2 && s > second) second = s;
-  if (best.score - second < margin) return null;
+  if (best.score - second < margin) { why.alike = true; return null; }
   return best;
+}
+/** Hardly any louder or softer from one moment to the next (a tone, a hum, silence): nothing to recognize a broadcast by. (The loudest
+ *  and softest twentieth don't count: a stretch that starts in the middle of a stream has a click there.) */
+function steady(e) {
+  const l = Float64Array.from(e).sort(); return l[Math.floor(l.length * 0.95)] - l[Math.floor(l.length * 0.05)] < 0.05;
 }
 
 /**
@@ -128,15 +133,17 @@ async function joinPoint(aTail, bBuf, { lead = 1.5 } = {}) {
 /**
  * Do A and B carry the same broadcast (checked in the background while both play, so a switch already knows)? Sound only, no
  * packet list: cheaper than joinPoint. { same: true, score, aheadBy } (aheadBy: seconds B has past where A's tail ends; negative:
- * B is behind), { same: false } when both have enough sound and nothing lines up, null when there's too little to tell.
+ * B is behind), { same: false } when both have enough sound and nothing lines up, null when there's too little to tell: too short, or a
+ * sound that fits everywhere (a steady one, a loop), which says nothing against B.
  */
 async function lineup(aTail, bBuf) {
   const [ea, eb] = await Promise.all([envelope(aTail), envelope(bBuf)]);
   if (!ea || !eb || ea.length < 12 * RATE || eb.length < 15 * RATE) return null;
   // all of A's tail (up to 30 s), not just its last 20 s: a B running well behind A still overlaps it
   const a = ea.length > 30 * RATE ? ea.subarray(ea.length - 30 * RATE) : ea;
-  const hit = match(a, eb);
-  if (!hit) return { same: false };
+  if (steady(a) && steady(eb)) return null;
+  const why = {}, hit = match(a, eb, { why });
+  if (!hit) return why.alike ? null : { same: false };
   return { same: true, score: Math.round(hit.score * 100) / 100, aheadBy: Math.round(((eb.length - hit.lag - a.length) / RATE) * 10) / 10 };
 }
 

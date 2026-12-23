@@ -266,7 +266,7 @@ test('a slow provider: moved off as soon as the player’s cushion gets short, n
   t.after(() => s.close());
   clearInterval(s.timer);
   const real = Date.now; let now = real(); Date.now = () => now; t.after(() => { Date.now = real; });
-  const src = (id, lag) => ({ id, key: String(id), p: id === 10 ? 0 : 1, label: 'P', via: 'hls', target: 11, state: 'live', lag, lastData: now, firstData: now - 60000, slow: () => lag >= 6, fresh: () => true, healthy: () => true, silentMs: () => 17000, close() {} });
+  const src = (id, lag) => ({ id, key: String(id), p: id === 10 ? 0 : 1, label: 'P', via: 'hls', target: 11, state: 'live', lag, lastData: now, firstData: now - 60000, slow: () => lag >= 6, overdue: () => false, quiet: () => 0, settled: true, fresh: () => true, healthy: () => true, silentMs: () => 17000, close() {} });
   const a = src(10, 7), b = src(20, 0);
   s.active = a; s.standby = b; s.lineUp(20, 10, true); s.lining = true; s.upgrades = 9;
   s.switchedAt = now - 120000; s.standbyAt = now;
@@ -326,4 +326,27 @@ test('a stream still arriving, but slower than it plays, says so before the play
   assert.equal(lows[0].slow, true);
   assert.ok(lows[0].at > 4, `${lows[0].at} s still in hand`);
   feed.stop();
+});
+
+test('a browser that is full: what waits, waits at the server. Nothing is dropped or skipped, and it goes on as the picture is watched', async (t) => {
+  const vm = require('node:vm');
+  let source, start = 0, end = 0, reads = 0, refused = 0; const LIMIT = 40, seeks = [];
+  const video = Object.assign(new EventTarget(), { paused: false, readyState: 4, error: null, playbackRate: 1, async play() {} });
+  let at = 0; Object.defineProperty(video, 'currentTime', { get: () => at, set(v) { seeks.push([at, v]); at = v; } });
+  const sb = {
+    buffered: { get length() { return end ? 1 : 0; }, start: () => start, end: () => end },
+    appendBuffer() { if (end - start >= LIMIT) { refused++; throw new DOMException('Full', 'QuotaExceededError'); } end += 2; },
+    remove(_, cut) { start = Math.max(start, cut); },
+  };
+  class MediaSource extends EventTarget { static isTypeSupported() { return true; } addSourceBuffer() { return sb; } }
+  const sandbox = { MediaSource, window: { MediaSource }, AbortController, clearInterval, setInterval, clearTimeout, setTimeout: (f, ms) => setTimeout(f, ms / 25), URL: { createObjectURL(ms) { source = ms; return 'blob:x'; }, revokeObjectURL() {} },
+    fetch: async () => ({ ok: true, headers: { get: () => null }, body: { getReader: () => ({ cancel: async () => {}, async read() { await new Promise((r) => setTimeout(r, 2)); reads++; return { value: new Uint8Array(65536), done: false }; } }) } }) };
+  vm.runInNewContext(fs.readFileSync(require.resolve('../public/msefeed'), 'utf8'), sandbox); sandbox.LiveFeed.mimeOf = () => 'video/mp4';
+  let fatal = null; const feed = sandbox.LiveFeed(video, { url: () => '/t', cushion: 45, onFatal: (e) => { fatal = e; } }); t.after(() => feed.stop());
+  source.dispatchEvent(new Event('sourceopen'));
+  await new Promise((r) => setTimeout(r, 300)); seeks.length = 0;
+  const watched = setInterval(() => { at = Math.min(end, at + 0.5); }, 20); t.after(() => clearInterval(watched));   // (25 times as fast as it is)
+  const from = end; await new Promise((r) => setTimeout(r, 1800));
+  assert.equal(fatal, null); assert.ok(refused > 0, 'it was full'); assert.ok(end > from + 20, `it goes on (${from} -> ${end} s)`);
+  assert.ok(reads * 2 <= end + 4, `all that was read is in the picture (${reads * 2} s read, ${end} s in)`); assert.ok(seeks.every(([a, b]) => b - a < 1), `nothing skipped: ${JSON.stringify(seeks.slice(0, 3))}`);
 });

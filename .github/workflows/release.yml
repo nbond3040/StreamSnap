@@ -3,6 +3,8 @@ name: Release
 # (v0.3.0, the version in package.json) also publishes them as a release, with that version's part of NEWS.md as its text. Started by
 # hand, it only builds.
 #
+# Nothing is published unless the packaged app has played bad streams first, on Linux and on Windows (packaging/stream-check.js).
+#
 # Releases go to nbond3040/StreamSnap-Downloads, which anyone can read: StreamSnap on Windows and on phones looks there for updates
 # without signing in (src/lib/updates.js, mobile/updates.js), and can't see this repository, which is private. That takes the secret
 # DOWNLOADS_TOKEN: a fine-grained token for StreamSnap-Downloads alone, with "Contents: read and write" (downloads-key.yml tries it).
@@ -24,7 +26,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      - run: sudo apt-get update && sudo apt-get install -y rpm squashfs-tools desktop-file-utils ffmpeg
+      - run: sudo apt-get update && sudo apt-get install -y rpm squashfs-tools desktop-file-utils ffmpeg xvfb
       - run: npm ci
       - run: npm test
       - run: sh packaging/rpm/build.sh
@@ -32,6 +34,18 @@ jobs:
           curl -sSLo appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x appimagetool
           APPIMAGETOOL=$PWD/appimagetool sh packaging/appimage/build.sh
+      - name: Bad streams in the packaged app
+        timeout-minutes: 8
+        run: |
+          mkdir out && (cd out && ../dist/StreamSnap-*-x86_64.AppImage --appimage-extract > /dev/null)
+          xvfb-run -a node packaging/stream-check.js screens out/squashfs-root/AppRun
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: StreamSnap-Linux-screens
+          retention-days: 7
+          path: screens
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: rpm-appimage

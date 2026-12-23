@@ -22,6 +22,7 @@ const tmdb = require('./lib/tmdb');
 const xtream = require('./lib/xtream');
 const providers = require('./lib/providers');
 const livesession = require('./lib/livesession');
+const homenet = require('./lib/homenet');
 const livecopies = require('./lib/livecopies');
 const livehistory = require('./lib/livehistory');
 const qualitySweep = require('./lib/qualitysweep');
@@ -969,6 +970,7 @@ function createServer(port) {
       if (!ss) throw new HttpError(404, 'Nothing is playing.');
       const reason = ['manual', 'stalls'].includes(b.reason) ? b.reason : 'manual';
       // the player asking on its own (stalls) gets the same rule as the server's own switches; the viewer's button always switches
+      if (reason === 'stalls' && homenet.down) throw new HttpError(409, homenet.say(homenet.where));
       if (reason === 'stalls' && ss.byHand()) throw new HttpError(409, 'The viewer has just chosen this one.');
       if (reason === 'stalls' && ss.standby && !ss.canTake(ss.standby.id)) throw new HttpError(409, 'The other stream isn’t known to carry the same broadcast yet.');
       if (!ss.switchTo(reason, true)) throw new HttpError(409, ss.standby ? 'The other stream isn’t ready yet.' : 'There’s no other stream to switch to.');

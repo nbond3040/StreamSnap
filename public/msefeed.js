@@ -140,16 +140,20 @@ MseFeed.supported = (mime) => !!(mime && window.MediaSource && MediaSource.isTyp
 function LiveFeed(video, o) {
   // A live stream arrives at the pace it's broadcast, so what's loaded ahead is only what came before playback started. Start (and
   // resume after running dry) with a few seconds in hand, so a provider hiccup or a reconnect is absorbed instead of shown.
-  // `cushion` is Settings > Live delay: 8 s by default (one provider went quiet for 3-4 s every minute or so, which 4 s couldn't ride
-  // out); 20 s for Extra stable, taken from the backlog the provider sends (or that the HLS playlist lists) when a channel opens.
+  // `cushion` is Settings > Distance from live: 30 s by default, 45 for Extra stable, about what TV services on the internet keep. (On
+  // Dec 23 the providers' gaps were up to 24 s long, and 20 to 28 s in hand left no time to find out what was wrong. Changing rooms costs
+  // a laptop 5 to 15 s of its connection.) It comes from the backlog the provider sends, or that the HLS playlist lists, when a channel
+  // opens. Playing doesn't wait for all of it: a few seconds are enough while the rest arrives faster than it plays (filling()).
   // A segmented (HLS) channel delivers in whole segments, a new one every few seconds (10-12 s at one provider): the cushion must hold
   // at least two of them plus a little, or playback that caught up with the newest segment runs dry before the next is published.
   let CUSHION, BEHIND, MAX_LAG, HOLD_MAX_MS, REFILL_TO;
-  const REFILL_MAX_MS = 8000;
+  const REFILL_MAX_MS = 8000, START_WITH = 5, MOST = 60, BUILD_TO = 25;
   function setCushion(c) {
-    CUSHION = Math.max(3, Math.min(50, c));
-    BEHIND = Math.max(30, CUSHION + 10); MAX_LAG = Math.max(24, CUSHION * 2 + 8);
-    HOLD_MAX_MS = CUSHION >= 15 ? 8000 : 3000;
+    CUSHION = Math.max(3, Math.min(MOST, c));
+    // (what was watched is kept for going back 15 s at once; the hours before are on the server's disk. The browser holds 150 MB of video,
+    // about two minutes of a good channel: what's ahead matters more)
+    BEHIND = 20; MAX_LAG = Math.max(24, Math.min(CUSHION * 2 + 8, CUSHION + 40));
+    HOLD_MAX_MS = CUSHION >= 40 ? 8000 : CUSHION >= 15 ? 4000 : 3000;
     REFILL_TO = Math.min(CUSHION, 8);   // after running dry, resume once this much is back (the slow-down rebuilds the rest)
   }
   setCushion(o.cushion || 8);
@@ -163,7 +167,7 @@ function LiveFeed(video, o) {
   function trouble(why) {
     const now = Date.now();
     troubles = troubles.filter((t) => now - t < TROUBLE_MS); troubles.push(now);
-    if (!boosted && troubles.length >= 2 && CUSHION < 50) {
+    if (!boosted && troubles.length >= 2 && CUSHION < MOST) {
       boosted = CUSHION; unwinding = false;
       setCushion(CUSHION + BOOST); keepRefill();
       dlog('live.boost', { on: true, from: boosted, to: CUSHION, why, events: troubles.length });
@@ -174,6 +178,9 @@ function LiveFeed(video, o) {
     dlog('live.boost', { on: false, from: CUSHION, to: boosted, calmMin: Math.round(CALM_MS / 60000) });
     setCushion(boosted); keepRefill(); boosted = 0; unwinding = true;
   }
+  /** What the cushion is built back up to by playing 4% slower. A channel that opens with less than the cushion (a continuous stream sends
+   *  no backlog) isn't slowed down for a quarter of an hour because of that, only up to BUILD_TO; after trouble, all of it is wanted. */
+  const target = () => (Date.now() - (troubles[troubles.length - 1] || 0) < CALM_MS ? CUSHION : Math.min(CUSHION, Math.max(BUILD_TO, segSecs ? segSecs * 2 + 3 : 0)));
   // (setCushion resets the refill target: a segmented channel keeps a segment's worth and more, see connect())
   const keepRefill = () => { if (segSecs > 0) REFILL_TO = Math.min(CUSHION, Math.max(REFILL_TO, Math.ceil(segSecs + 4))); };
   // The past (Settings > Live TV > Rewind): the server keeps the last hours of the channel on disk (lib/livetape.js), so the viewer can
@@ -185,7 +192,7 @@ function LiveFeed(video, o) {
   let went = false;                       // (they went back, rather than paused)
   let stay = !!o.paused;                  // paused by the viewer: nothing starts playing by itself
   let want = o.from > 0 ? { at: o.from } : null, landing = null;   // a moment asked for ({ at: null }: live); where it goes in the element
-  const PAST_START = 1.5; let pastAhead = 30;
+  const PAST_START = 1.5; let pastAhead = 30, room = Infinity;   // (room: the seconds ahead that fit in the browser, once that was found out)
   const times = [];                       // { el, at }: where each response starts in the element, and when that was broadcast (ms)
   const timeAt = (el) => { let x = null; for (const t of times) if (!x || t.el <= el + 0.01) x = t; return x ? x.at + (el - x.el) * 1000 : null; };
   /** Where a moment is in the element, if it's loaded. */
@@ -255,8 +262,10 @@ function LiveFeed(video, o) {
       if (cut > 1 && loadedNow().start(0) < cut) { sb.remove(0, cut); await waitIdle(); }
       return;
     }
-    const retained = pressure ? CUSHION + 3 : MAX_LAG + keep;
-    const cut = Math.max(video.currentTime - keep, end - retained);
+    // (short of room while it plays: only what has been watched goes. Moving ahead to make some would skip what's in hand, and that's the
+    // point of having it: it waits at the server instead, see append())
+    const idle = video.paused && !holding;
+    const cut = pressure && !idle ? video.currentTime - keep : Math.max(video.currentTime - keep, end - (pressure ? CUSHION + 3 : MAX_LAG + keep));
     if (cut <= 1 || loadedNow().start(0) >= cut) return;
     if (cut >= video.currentTime) video.currentTime = Math.max(0, end - CUSHION);
     sb.remove(0, cut);
@@ -269,8 +278,16 @@ function LiveFeed(video, o) {
       try { sb.appendBuffer(buf); await waitIdle(); return; }
       catch (e) {
         // A chunk may end halfway through an MP4 box. Never silently skip bytes.
-        if (e.name !== 'QuotaExceededError' || (i >= 2 && !behind)) throw e;
+        if (e.name !== 'QuotaExceededError') throw e;
         await trim(3, true);
+        if (!behind) {
+          if (i > (video.paused && !holding ? 1 : 200)) throw e;   // (paused: nothing gets watched, so no room comes)
+          // the browser is full (a 4K channel fills it with less than a minute): the rest stays with the server until some has been watched
+          const have = bufEnd() - video.currentTime;
+          if (i === 1) { room = Math.max(10, have - 5); dlog('live.full', { ahead: Math.round(have) }); }
+          if (i) { release(true); lastDataAt = Date.now(); await sleep(500); if (want) return; }
+          continue;
+        }
         // (in the past there's no hurry: less of it at once, and the rest when what's loaded has been watched)
         if (behind) { pastAhead = Math.max(8, Math.min(pastAhead, bufEnd() - video.currentTime) - 5); await sleep(500); if (want) return; }
         await sleep(200);
@@ -311,7 +328,8 @@ function LiveFeed(video, o) {
     // played it out before the next was published: a 3 s stall every 13 s, over and over, once a provider fell behind.
     // a channel that has stalled again and again lately: the server starts it further back, and the player keeps that much more
     const extra = Number(res.headers.get('x-cushion')) || 0;
-    const want = Math.min(40, Math.max(o.cushion || 8, seg > 0 ? Math.ceil(seg * 2 + 3) : 0) + extra);
+    if (seg > 0 && !started) holdMax = Math.max(holdMax, 8000);   // (its backlog is on its way: filling() ends the wait)
+    const want = Math.min(MOST, Math.max(o.cushion || 8, seg > 0 ? Math.ceil(seg * 2 + 3) : 0) + extra);
     if (extra && CUSHION < want) { dlog('live.cushion', { extra, from: CUSHION, to: want, why: 'stalls here lately' }); setCushion(want); holdMax = HOLD_MAX_MS; }
     // setCushion(extra) can change the refill target too.
     if (seg > 0) REFILL_TO = Math.min(CUSHION, Math.max(REFILL_TO, Math.ceil(seg + 4)));
@@ -375,6 +393,7 @@ function LiveFeed(video, o) {
       try {
         for (;;) {
           while (behind && !want && !stopped && bufEnd() - video.currentTime > pastAhead) { held = true; lastData = lastDataAt = Date.now(); await sleep(250); }
+          while (!behind && !want && !stopped && bufEnd() - video.currentTime > room) { lastData = lastDataAt = Date.now(); await sleep(250); }
           if (want) break;
           const { value, done } = await reader.read();
           lastData = lastDataAt = Date.now();
@@ -436,11 +455,11 @@ function LiveFeed(video, o) {
   }
 
   /** Let playback go once the cushion is there (or it has waited long enough: then play what there is). */
-  function release() {
+  function release(full = false) {
     if (!holding || !sb || !loadedNow().length) return;
     if (!holdSince) holdSince = Date.now();
     if (landing != null) return;
-    if (bufEnd() - video.currentTime >= enough() || Date.now() - holdSince > holdMax) {
+    if (bufEnd() - video.currentTime >= enough() || filling() || full || Date.now() - holdSince > holdMax) {
       holding = false; holdSince = 0; o.onPlay && o.onPlay();
       if (behind) started = true;
       // the provider's opening burst can hold half a minute of backlog: start near the live edge rather than jumping there later
@@ -451,8 +470,10 @@ function LiveFeed(video, o) {
   }
   /** What has to be in hand (s) before it plays. */
   const enough = () => (behind ? PAST_START : started ? REFILL_TO : CUSHION);
+  /** The first start: a few seconds in hand, and the rest of the cushion coming in clearly faster than it plays. */
+  const filling = () => { const have = bufEnd() - video.currentTime, s = (Date.now() - holdSince) / 1000; return !started && !behind && CUSHION > START_WITH * 2 && have >= START_WITH && s > 0.3 && have / s >= 1.6; };
   // while holding, the player's own play() mustn't start it early
-  const onPlaying = () => { if (holding && !stopped && bufEnd() - video.currentTime < enough()) video.pause(); };
+  const onPlaying = () => { if (holding && !stopped && bufEnd() - video.currentTime < enough() && !filling()) video.pause(); };
   // paused by the viewer (the button, a media key, the small window): what comes in from here waits on the server's disk. Carrying on after
   // a moment is as good as live still; after longer it goes on from where it was
   const onPause = () => { if (stopped || holding || !video.paused) return; stay = true; if (tape && started && !behind) { behind = true; held = false; setRate(1); } };
@@ -518,16 +539,17 @@ function LiveFeed(video, o) {
     if (lag > MAX_LAG) { dlog('live.catchup', { lag: Math.round(lag) }); video.currentTime = bufEnd() - CUSHION; lags = []; setRate(1); }
     // Rebuild the cushion slowly after a reconnect cost some of it (a few % slower is not noticeable, pitch is kept), and drift
     // back toward the live edge the same way after a burst, rather than stalling or jumping.
-    else if (level < CUSHION - 1.5 && (settled || rate > 1)) setRate(0.96);
-    else if (level > CUSHION * 2 && (settled || rate < 1)) setRate(1.04);
+    // (not while the first cushion is still coming in)
+    else if (level < target() - 1.5 && (settled || rate > 1) && Date.now() - beganAt > 20000) setRate(0.96);
+    else if (level > Math.min(CUSHION * 2, CUSHION + 25) && (settled || rate < 1)) setRate(1.04);
     // after a deeper cushion is let go: back toward the live edge at 4% faster, down to the usual target (and a segment's tooth)
     else if (unwinding && level > CUSHION + (segSecs || 0) + 2 && (settled || rate < 1)) setRate(1.04);
-    else if ((rate < 1 && level >= CUSHION) || (rate > 1 && level <= CUSHION + 1) || (unwinding && rate > 1 && level <= CUSHION + (segSecs || 0) + 2)) {
+    else if ((rate < 1 && level >= target()) || (rate > 1 && level <= CUSHION + 1) || (unwinding && rate > 1 && level <= CUSHION + (segSecs || 0) + 2)) {
       if (unwinding && level <= CUSHION + (segSecs || 0) + 2) unwinding = false;
       setRate(1);
     }
   }, 1000);
-  let rate = 1, lastTrim = 0, rateAt = 0, lags = [], ends = [], lowSaid = 0, holeTimer = null;
+  let beganAt = Date.now(), rate = 1, lastTrim = 0, rateAt = 0, lags = [], ends = [], lowSaid = 0, holeTimer = null;
   /** The loaded piece `t` is in, and the hole after it (for the log). */
   function rangeAround(t) {
     const b = loadedNow();
@@ -575,7 +597,8 @@ function LiveFeed(video, o) {
     const live = at == null, el = live ? (behind && held ? null : Math.max(loadedNow().length ? loadedNow().start(0) : 0, bufEnd() - CUSHION)) : loaded(at);
     if (el != null && landing == null && !want) {
       dlog('live.rewind', { to: live ? 'live' : Math.round((at - timeAt(video.currentTime)) / 1000), loaded: true });
-      if (live || (!held && bufEnd() - el <= CUSHION + 3)) behind = went = false; else { went = true; if (!behind) { behind = true; held = false; } }
+      // (moving up to where live plays is being live again; from behind, only a move forward is)
+      if (live || (!held && bufEnd() - el <= CUSHION + 3 && el > video.currentTime + (behind ? 0.5 : -2))) behind = went = false; else { went = true; if (!behind) { behind = true; held = false; } }
       if (live) stay = false;
       setRate(1); video.currentTime = el; if (!stay && !holding) video.play().catch(() => {});
       return;

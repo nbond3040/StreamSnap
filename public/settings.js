@@ -324,7 +324,7 @@ async function settings(sectionId, focusId) {
     { id: 'providers', sec: 'live', group: 'Providers', label: 'Providers', bare: true, loose: true, keys: 'xtream iptv provider server url username password login second backup connection test', render: connections },
     { id: 'liveFps', sec: 'live', group: 'Watching', label: 'Frame rate', hint: fpsNote, keys: 'fps 60fps 30fps frames smooth stutter dropped frame rate picture quality original automatic',
       render: () => seg('liveFps', [['auto', 'Automatic'], ['original', 'As sent'], ['30', '30']], { onSet: async (v) => { await save({ liveFps: v, liveFpsCut: false }); render(); } }) },
-    { id: 'liveDelay', sec: 'live', group: 'Watching', label: 'Distance from live', hint: 'Further back rides out longer hiccups at the provider: 4, 8 or 20 seconds.', keys: 'delay buffer behind live latency stutter buffering',
+    { id: 'liveDelay', sec: 'live', group: 'Watching', label: 'Distance from live', hint: 'How much is kept ready: you watch about 30, 45 or 55 seconds behind live, and trouble shorter than that passes unseen. A score on your phone can be ahead of the picture.', keys: 'delay buffer behind live latency stutter buffering wifi spoiler',
       render: () => seg('liveDelay', [['low', 'Close'], ['balanced', 'Balanced'], ['stable', 'Extra stable']]) },
     { id: 'liveRewind', sec: 'live', group: 'Watching', label: 'Rewind', keys: 'rewind pause dvr timeshift start over catch up disk space replay back',
       hint: 'Pause the channel you’re watching, go back, or start a game over from when you tuned in. Kept on this computer’s disk while you watch, about 4 GB an hour, and deleted afterwards.',

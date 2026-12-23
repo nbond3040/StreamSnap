@@ -174,6 +174,12 @@ function summarize(events, sinceMs) {
     const procs = ((c.last && c.last.procs) || []).map((p) => `${p.type} ${p.mb} MB${p.fds != null ? `, ${p.fds} files` : ''}${p.maps != null ? `, ${p.maps} maps` : ''}`).join('; ');
     findings.push(`Before the app went down (last sample ${c.lastSampleAgoS} s earlier): ${procs || 'no process data'}${c.last && c.last.shm ? `; shared memory ${c.last.shm.usedMB} of ${c.last.shm.sizeMB} MB` : ''}${(c.grew || []).length ? `; growing: ${c.grew.map((g) => `${g.what} ${g.from} → ${g.to}`).join(', ')}` : '; nothing was growing'}.`);
   }
+  const away = events.filter((e) => e.type === 'net.home'), back = events.filter((e) => e.type === 'net.home.back'), wk = events.filter((e) => e.type === 'live.wifi.weak');
+  if (away.length) {
+    const at = {}; for (const e of away) at[e.where] = (at[e.where] || 0) + 1; const say = { link: 'off the network', router: 'the router didn’t answer', internet: 'the router answered, the internet didn’t' };
+    findings.push(`This computer’s own internet was gone ${away.length} time(s) while Live TV played (${Object.entries(at).map(([k, n]) => `${say[k] || k} ×${n}`).join(', ')})${back.length ? `, ${Math.round(Math.max(...back.map((e) => e.secs)))} s at the longest` : ''}: not the providers’ doing.`);
+  }
+  if (wk.length) findings.push(`The Wi-Fi was weak when Live TV had trouble ${wk.length} time(s) (down to ${Math.min(...wk.map((e) => e.signal))}%).`);
   const holds = ev.filter((e) => e.type === 'live.hold');
   if (holds.length) findings.push(`Live TV: stayed on (reconnected) the channel playing ${holds.length} time(s) rather than move to a backup not known to carry the same broadcast.`);
   const cards = ev.filter((e) => e.type === 'nba.card'), nchecks = ev.filter((e) => e.type === 'nba.check');

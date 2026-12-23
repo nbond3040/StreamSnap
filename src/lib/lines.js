@@ -33,14 +33,19 @@ function line(p) {
 
 const LOST = new Set(['UND_ERR_SOCKET', 'ECONNRESET', 'EPIPE']);
 /** GET `url` from provider `p` (its index), as VLC, over its kept line. */
-async function get(p, url, { signal } = {}) {
+async function get(p, url, { signal, headers = {} } = {}) {
   const l = line(p);
-  const go = (fresh) => fetch(url, { headers: { 'user-agent': PROVIDER_UA }, redirect: 'follow', signal, ...(l.agent && !fresh ? { dispatcher: l.agent } : {}) });
+  const go = (fresh) => fetch(url, { headers: { 'user-agent': PROVIDER_UA, ...headers }, redirect: 'follow', signal, ...(l.agent && !fresh ? { dispatcher: l.agent } : {}) });
   try { return await go(false); }
   catch (e) {
     if ((signal && signal.aborted) || !LOST.has(e && e.cause && e.cause.code)) throw e;
     return go(true);
   }
+}
+/** The line to provider `p` went dead (or, without `p`, all of them: this computer's network changed): the next request opens a new one.
+ *  What still goes on over the old one isn't disturbed. */
+function renew(p) {
+  for (const k of p == null ? [...lines.keys()] : [p]) { const l = lines.get(k); if (!l) continue; clearTimeout(l.timer); lines.delete(k); if (l.agent) l.agent.close().catch(() => {}); }
 }
 /** Nothing of ours plays on provider `p` any more: its idle lines close in a few seconds (not at once: the next channel uses them). */
 function letGo(p) {
@@ -50,4 +55,4 @@ function letGo(p) {
   if (l.timer.unref) l.timer.unref();
 }
 
-module.exports = { get, letGo, _lines: lines };
+module.exports = { get, letGo, renew, _lines: lines };
