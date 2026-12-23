@@ -103,3 +103,12 @@ test('diagnostics: the home internet’s outages are said to be that', () => {
   const t = Date.now(), f = require('../src/lib/diag').summarize([{ t, type: 'net.home', where: 'internet' }, { t, type: 'net.home.back', secs: 31.2, where: 'internet' }, { t, type: 'net.home', where: 'link' }, { t, type: 'live.wifi.weak', signal: 38 }], 0).findings.join('\n');
   assert.match(f, /own internet was gone 2 time\(s\).*31 s at the longest: not the providers’ doing/); assert.match(f, /Wi-Fi was weak.*38%/);
 });
+
+test('Windows: the router and the Wi-Fi signal of the connection in use, in any language; not of a Wi-Fi that is only on beside a cable', async () => {
+  const w = homenet._windows, route = 'IPv4-Routentabelle\r\n===\r\nAktive Routen:\r\n     Netzwerkziel    Netzwerkmaske          Gateway    Schnittstelle Metrik\r\n          0.0.0.0          0.0.0.0      192.168.1.1     192.168.1.50     50\r\n          0.0.0.0          0.0.0.0      192.168.1.1     192.168.1.20     25\r\n===\r\n';
+  const ifaces = { 'Wi-Fi': [{ address: 'fe80::1' }, { address: '192.168.1.50' }], Ethernet: [{ address: '192.168.1.20' }] };
+  assert.deepEqual(w.route(route, ifaces), { host: '192.168.1.1', dev: 'Ethernet' }); assert.deepEqual(w.route(route, { 'Wi-Fi': ifaces['Wi-Fi'] }).dev, null); assert.equal(w.route('', ifaces), null);
+  const wlan = 'Es ist 1 Schnittstelle auf dem System vorhanden:\r\n\r\n    Name                   : Wi-Fi\r\n    Beschreibung           : Adapter #2\r\n    Physische Adresse      : 00:00:00:00:00:00\r\n    Status                 : Verbunden\r\n    Signal                 : 38% \r\n    Profil                 : x\r\n';
+  assert.equal(w.signal(wlan, 'Wi-Fi'), 38); assert.equal(w.signal(wlan, 'Ethernet'), null); assert.equal(w.signal(wlan, null), null); assert.equal(w.signal('', 'Wi-Fi'), null);
+  if (process.platform === 'win32') { const r = await homenet._router(); assert.ok(r && net.isIPv4(r.host) && r.dev, 'on a real Windows'); }
+});

@@ -13,6 +13,7 @@
    says nothing at all; and as soon as anything arrives from a provider, the internet is there, whatever the rest says. */
 const net = require('net');
 const fs = require('fs');
+const os = require('os');
 const { execFile } = require('child_process');
 const diag = require('./diag');
 const netwatch = require('./netwatch');
@@ -46,10 +47,20 @@ async function router() {
       return rows.length ? { host: rows[0][2].match(/../g).reverse().map((h) => parseInt(h, 16)).join('.'), dev: rows[0][0] } : null;
     }
     if (process.platform === 'win32') {   // (the numbers are the same in every language)
-      const out = await run('route', ['print', '-4', '0.0.0.0']), rows = [...out.matchAll(/^\s*0\.0\.0\.0\s+0\.0\.0\.0\s+(\d+\.\d+\.\d+\.\d+)\s+\S+\s+(\d+)/gm)].sort((a, b) => a[2] - b[2]);
-      return rows.length ? { host: rows[0][1] } : null;
+      return windowsRoute(await run('route', ['print', '-4', '0.0.0.0']), os.networkInterfaces());
     }
   } catch { /* no way to tell */ }
+  return null;
+}
+/** The way out from `route print`: { host: the router, dev: the name of the connection it's reached by }. */
+function windowsRoute(text, ifaces) {
+  const rows = [...text.matchAll(/^\s*0\.0\.0\.0\s+0\.0\.0\.0\s+(\d+\.\d+\.\d+\.\d+)\s+(\S+)\s+(\d+)/gm)].sort((a, b) => a[3] - b[3]); if (!rows.length) return null;
+  return { host: rows[0][1], dev: (Object.entries(ifaces).find(([, l]) => (l || []).some((x) => x.address === rows[0][2])) || [null])[0] };
+}
+/** The signal (%) of one connection from `netsh wlan show interfaces`; null when that one isn't Wi-Fi (a cable, with the Wi-Fi on as well). */
+function windowsSignal(text, dev) {
+  let mine = false;
+  for (const l of text.split(/\r?\n/)) { const v = l.slice(l.indexOf(':') + 1).trim(), m = /^(\d{1,3})\s*%$/.exec(v); if (dev && v === dev) mine = true; else if (mine && m) return Math.min(100, Number(m[1])); }
   return null;
 }
 const run = (cmd, args) => new Promise((ok) => { try { execFile(cmd, args, { timeout: 3000, windowsHide: true, env: { ...process.env, LC_ALL: 'C' } }, (e, out) => ok(String(out || ''))); } catch { ok(''); } });
@@ -70,7 +81,7 @@ async function signal() {
         if (dbm < 0) v = percent(dbm);
         else { const m = /^\*:(\d+)/m.exec(await run('nmcli', ['-t', '-f', 'IN-USE,SIGNAL', 'device', 'wifi', 'list', '--rescan', 'no'])); if (m) v = Number(m[1]); }
       }
-    } else if (process.platform === 'win32') { const m = /:\s*(\d{1,3})\s*%/.exec(await run('netsh', ['wlan', 'show', 'interfaces'])); if (m) v = Math.min(100, Number(m[1])); }
+    } else if (process.platform === 'win32') v = windowsSignal(await run('netsh', ['wlan', 'show', 'interfaces']), ((await router()) || {}).dev);
   } catch { /* not known */ }
   return (signalIs = v);
 }
@@ -148,5 +159,5 @@ module.exports = { check, wait, back, alive, watch, signal,
   /** The internet is gone right now, as far as anyone can tell. */ get down() { return !!down; }, get where() { return down ? down.where : ''; },
   /** When it came back (0: it hasn't been away), and whether that was just now: what stopped then is nobody else's doing. */ get upSince() { return upSince; }, recent() { return !!down || Date.now() - upSince < RECENT_MS; },
   /** The Wi-Fi comes in too weakly to rely on (as last measured). */ get weak() { return signalIs != null && signalIs <= WEAK; }, get lastSignal() { return signalIs; },
-  say: (where) => SAY[where] || SAY.internet, percent, _router: router,
+  say: (where) => SAY[where] || SAY.internet, percent, _router: router, _windows: { route: windowsRoute, signal: windowsSignal },
   _reset() { clearTimeout(timer); timer = null; down = last = running = null; upSince = heard = signalAt = 0; signalIs = null; proven = routerAnswered = false; waiting.clear(); } };
