@@ -107,7 +107,9 @@ test('which copy is next: one that carries the same broadcast, then the other pr
   s.lineUp(B + 21, 10, true); s.lineUp(B + 20, 10, false);
   assert.deepEqual(await next(), [B + 21, 11, B + 20]);
   livecopies.note(B + 21, { kind: 'stopped' });
-  assert.deepEqual(await next(), [11, B + 21, B + 20], 'one that just failed after one that didn’t');
+  assert.deepEqual(await next(), [B + 21, 11, B + 20], 'the right broadcast is asked again before one that may be another');
+  s.lineUp(11, 10, true);
+  assert.deepEqual(await next(), [11, B + 21, B + 20], 'of two that carry it, one that just failed after one that didn’t');
   const release = providers.hold(1); t.after(release);
   assert.deepEqual(await next(), [11], 'a provider whose connection is taken isn’t asked');
 });

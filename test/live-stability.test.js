@@ -285,6 +285,7 @@ test('a channel that had been playing and whose playlist is then finished was cl
   await new Promise((ok) => srv.listen(0, ok));
   t.after(() => srv.close());
   const cfg = { xtreamUrl: `http://127.0.0.1:${srv.address().port}`, xtreamUser: 'u', xtreamPass: 'p' };
+  livedAt.clear();
   const a = new Source(cfg, 10); t.after(() => a.close());
   assert.equal(await a.open(), false);
   assert.equal(a.placeholder, true);

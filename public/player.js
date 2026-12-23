@@ -170,12 +170,20 @@ const Player = (() => {
       Diag.log('hevc.fallback', { key: `vod:${stream.ref}`, code: video.error ? video.error.code : null }); hevcFailed();
       forceTx.add(stream.ref); info.copyVideo = false; const t = cur(); stopFeed(); return setSource(t, true);
     }
+    // A picture the window can't decode, in video that is passed on as it is (a recording of a channel with packets lost, a damaged file).
+    // Played again from there it would stop at the same picture: converted, it's a smear for a moment.
+    if (mode === 'compat' && info.copyVideo && video.error && video.error.code === 3 && !forceTx.has(stream.ref)) {
+      Diag.log('decode.fallback', { key: `vod:${stream.ref}`, at: Math.round(cur()), error: String(video.error.message || '').slice(0, 160) });
+      forceTx.add(stream.ref); info.copyVideo = false; const t = cur(); stopFeed(); return setSource(t, true);
+    }
     if (feed) {                                            // fed through MSE and the browser choked on it: play it the plain way
       Diag.log('mse.fallback', { key: `vod:${stream.ref}`, code: video.error ? video.error.code : null });
       mseOff.add(stream.ref); const t = cur(); stopFeed(); return setSource(t, true);
     }
     const my = token, bad = stream;
     if (mode === 'direct' && !fellBack && info.ffmpeg !== false && (window.APPINFO || {}).players?.ffmpeg) {
+      // (it had been playing, so the format is fine: it's one picture. Passed on as it is, it would stop at the same one)
+      if (video.error && video.error.code === 3 && video.currentTime > 1) { forceTx.add(stream.ref); info.copyVideo = false; Diag.log('decode.fallback', { key: `vod:${stream.ref}`, at: Math.round(cur()), direct: true }); }
       fellBack = true; mode = 'compat'; setSource(cur(), true); return;
     }
     // Find out why before giving up: a stale link is fixed by asking the provider again, and anything else gets a real reason.

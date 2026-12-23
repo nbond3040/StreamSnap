@@ -74,7 +74,7 @@ test('the backup: copies of the same broadcast first, one carrying another broad
   assert.equal(await ss.pickStandby(), P2 + 7, '...but is still better than no backup');
 
   // the background check: the standby (P2+7) doesn't line up, twice: it's swapped for P2+8 (not known to differ)
-  ss.group = new Map([[1, true]]);
+  livesession._pairs.clear();
   const sb = ss.standby = fakeSource(P2 + 7); sb.role = 'standby'; sb.firstData = Date.now() - 30000; sb.push(Buffer.alloc(10));
   ss.pipe = { src: ss.active, lastSentAt: Date.now(), tailBytes: () => Buffer.alloc(2_000_000), finish() {}, kill() {} };
   const results = [{ same: false }, { same: false }];
@@ -148,6 +148,7 @@ test('a provider falling behind: playing moves to a backup that keeps up, and th
 test('never moved back onto a feed just left for stalling, even if its picture is better (the picture flipped between the two)', async (t) => {
   const chanquality = require('../src/lib/chanquality');
   const ss = session(t, [P2 + 7]);
+  ss.lineUp(P2 + 7, 1, true);
   const hd = fakeSource(1), sd = ss.standby = fakeSource(P2 + 7);
   ss.active = hd; sd.role = 'standby'; hd.firstData = sd.firstData = Date.now() - 60000;
   ss.pipe = { src: hd, finishing: false, lastSentAt: Date.now(), tailBytes: () => Buffer.alloc(300_000), finish() {}, kill() {} };
@@ -285,6 +286,7 @@ test('back to the better copy once it has been receiving steadily for a while (n
   const clock = withClock(t);
   const chanquality = require('../src/lib/chanquality');
   const ss = session(t, [P2 + 7]);
+  ss.lineUp(P2 + 7, 1, true);
   const lo = ss.active = fakeSource(P2 + 7), hi = ss.standby = fakeSource(1);
   for (const s of [lo, hi]) { s.via = 'hls'; s.target = 11; s.lastSegDur = 11; }
   hi.role = 'standby';

@@ -35,6 +35,9 @@ const probeBuffer = (buf) => chanquality.analyze(buf);
 /** Whether the picture can go through untouched: a codec the browser plays, and no lower frame rate asked for. */
 const copiesVideo = (info, maxFps = 0) => COPYABLE.has(info.video) && !info.noCopy && !(maxFps && info.fps > maxFps + 1);
 
+// Copies whose pictures the window's decoder gave up on although nothing was missing (channel -> when): converted for the next few hours
+const brittle = new Map(), isBrittle = (key) => Date.now() - (brittle.get(String(key)) || 0) < 3 * 3600000;
+
 const LIVE_THREADS = Math.max(2, Math.min(4, Math.floor(require('os').cpus().length / 4)));
 
 function ffmpegArgs(url, info, delayMs = 0, maxH = 1080, encoder = 'cpu', maxFps = 0) {
@@ -62,7 +65,8 @@ function ffmpegArgs(url, info, delayMs = 0, maxH = 1080, encoder = 'cpu', maxFps
 function opusArgs(delayMs = 0) {
   const d = Math.max(-5000, Math.min(5000, Math.round(delayMs) || 0));
   const afilters = ['aresample=async=1000:first_pts=0', ...(d > 0 ? [`adelay=${d}:all=1`] : d < 0 ? [`atrim=start=${(-d / 1000).toFixed(3)}`, 'asetpts=PTS-STARTPTS'] : [])];
-  return ['-c:a', 'libopus', '-b:a', '128k', '-ac', '2', '-strict', '-2', '-af', afilters.join(',')];
+  // (48 kHz whatever comes in: the window refuses the whole stream over sound at 16 or 24 kHz, as some radio and small channels send)
+  return ['-c:a', 'libopus', '-b:a', '128k', '-ar', '48000', '-ac', '2', '-strict', '-2', '-af', afilters.join(',')];
 }
 
 /** ffmpeg's input options for the provider's stream (`dec`: decoding options, which go before -i). */
@@ -111,7 +115,7 @@ function reasonFrom(text) {
 
 // Which channels' HLS works: a channel whose playlist failed is fetched as .ts for a while, and after five channels fail with none
 // working this session, the provider is taken not to offer HLS at all (no point trying a playlist first every time).
-const hlsState = { bad: new Map(), worked: false, failedChannels: 0, short: new Map() };
+const hlsState = { bad: new Map(), worked: false, failedChannels: 0, short: new Map(), quiet: new Map() };
 // HLS that plays but keeps dropping out (a playlist that half-answers): two connections in three minutes that each lasted 5-90 s,
 // and the channel's next connection uses the continuous stream instead. Shorter ones don't count: those are the player turning
 // down a picture it can't decode (.ts carries the same picture, so it would only cost the channel its HLS for nothing) or
@@ -123,6 +127,15 @@ function noteHlsEnd(key, ms) {
   if (ends.length >= 2) { hlsState.short.delete(k); hlsState.bad.set(k, now); diag.log('hls.fellback', { key, reason: 'kept dropping out' }); }
   else hlsState.short.set(k, ends);
 }
+// A copy that stopped sending while it was watched. Its playlist not moving on, three times in ten minutes, while the provider's own
+// stream usually still does (Dec 23: an hour of that, then the continuous stream of the same channel ran without a single gap): the
+// continuous stream for the next hour. If that goes quiet too, the playlist is as good.
+function noteQuiet(key, via) {
+  const k = String(key), now = Date.now();
+  if (via !== 'hls') { if (hlsState.quiet.delete(k)) hlsState.bad.delete(k); return; }
+  const at = (hlsState.quiet.get(k) || []).filter((t) => now - t < 600000); at.push(now); hlsState.quiet.set(k, at);
+  if (at.length >= 3) { hlsState.bad.set(k, now - 5 * 3600 * 1000); diag.log('hls.fellback', { key, reason: 'kept going quiet' }); }
+}
 const hlsWorth = (key) => {
   if (!hlsState.worked && hlsState.failedChannels >= 5) return false;
   const b = hlsState.bad.get(String(key));
@@ -131,4 +144,4 @@ const hlsWorth = (key) => {
 
 module.exports = { waitForDrain, ffmpegArgs, _hlsState: hlsState, _noteHlsEnd: noteHlsEnd,
   // for lib/livesession.js, which plays the channels
-  hlsState, hlsWorth, noteHlsEnd, reasonFrom, probes, copiesVideo, probeBuffer, FIRST_BYTE_MS, vsrArgs };
+  brittle, isBrittle, hlsState, hlsWorth, noteHlsEnd, noteQuiet, reasonFrom, probes, copiesVideo, probeBuffer, FIRST_BYTE_MS, vsrArgs };

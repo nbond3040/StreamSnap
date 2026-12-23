@@ -542,6 +542,7 @@ const Live = (() => {
     else if (phase === 'wait') { kind = 'warn'; head = 'Buffering'; }
     else if (phase === 'spin') { kind = 'warn'; head = 'Starting'; sub = p; }
     else if (late) { kind = 'past'; head = feed.paused ? 'Paused' : 'Behind live'; sub = `by ${span(late)}`; }
+    else if (sess && sess.standIn) { kind = 'warn'; head = 'Another broadcast'; sub = 'until yours is back'; }
     else {
       head = vsrActive() ? 'AI upscaling' : 'Playing';
       const st = conv && (conv.standby || (sess && sess.standby && sess.standby.state === 'ready' ? sess.standby.label : ''));
@@ -564,6 +565,7 @@ const Live = (() => {
     const mine = current, list = await ranked(copiesOf(mine).concat(mine).filter((c) => providerIdx(c.id) !== playingFrom()));
     if (current !== mine || !isOn()) return;
     Diag.log('live.moved', { from: `live:${mine.id}`, to: `live:${list[0].id}`, by: 'viewer' });
+    chosen = list[0].id;
     tune(true, list[0]);
   }
   function buildSrcMenu() {
@@ -586,7 +588,7 @@ const Live = (() => {
     if (!sid || !isOn()) return;
     const mine = sid;
     const v = $('#liveVideo'), ahead = v && v.buffered.length ? Math.max(0, v.buffered.end(v.buffered.length - 1) - v.currentTime) : 0;
-    try { const st = await api(`/live/session?sid=${mine}&ahead=${ahead.toFixed(1)}${feed && (feed.behind || feed.paused) ? '&behind=1' : ''}`); if (mine === sid) { sess = st; if (st.tape) kept = { ...st.tape, seen: Date.now() }; paintTime(); showSource({ provider: st.provider, providerIdx: st.providerIdx }); } } catch { /* next time */ }
+    try { const st = await api(`/live/session?sid=${mine}&ahead=${ahead.toFixed(1)}${feed && (feed.behind || feed.paused) ? '&behind=1' : ''}`); if (mine === sid) { sess = st; if (st.want) chosen = st.want; if (st.tape) kept = { ...st.tape, seen: Date.now() }; paintTime(); showSource({ provider: st.provider, providerIdx: st.providerIdx }); } } catch { /* next time */ }
   }
   setInterval(pollSession, 8000);
   // Audio delay for the channel playing ([ earlier, ] later, \ back to 0): remembered per channel (copies of a channel carry the
@@ -612,6 +614,7 @@ const Live = (() => {
   }
   let srcInfo = { fps: 0, capped: false };   // what the server said about the channel playing (frame rate, and whether it was halved)
   let generation = 0, retryTimer;
+  let chosen = null;   // the copy the viewer picked: the server keeps to its broadcast, whichever copy plays (lib/livesession.js tier)
   function stopFeed() {
     keepStill();
     generation++;
@@ -644,11 +647,29 @@ const Live = (() => {
    *  itself is waited for: a free connection, or the line coming back. The rest is tried again a little, and then said. */
   function failed(err) {
     const b = err.body || {}, mine = current;
+    if (err.dead) return revive(err);
     if (b.retry) { toast(err.message); return tune(true, mine); }   // the server asks for another try
     if (err.mse && !reencode && window.MediaSource) { Diag.log('live.reencode', { key: `live:${mine.id}`, error: String(err.message || err).slice(0, 120) }); reencode = true; return tune(true, mine); }
     if (b.kind === 'network') { halt(); return waitForNetwork(err.message, b.down || []); }
     if (b.kind === 'refused' && waits.n++ < 3) { halt(); return waitForConnection(err.message, channelOf(b.channel), Date.now()); }
     giveUp(err.message || 'Couldn’t play this channel.', b.kind);
+  }
+  /** The window's decoder gave up on a picture, and with it on the whole video (Electron 45 does; before, it was a smear for a moment).
+   *  A new player takes over at once, on the same connection, from just after that picture: a second of a still picture. When it happened
+   *  right where a stream begins, or for a second time in five minutes, it's how this copy is made: the server converts it from now on
+   *  (`convert`), as its converter gets over what the window doesn't. */
+  let deaths = [];
+  function revive(err) {
+    const now = Date.now(), mine = current;
+    deaths = deaths.filter((t) => now - t < 5 * 60000); deaths.push(now);
+    const convert = !reencode && (deaths.length >= 2 || err.into < 3);
+    Diag.log('live.player.dead', { key: `live:${mine.id}`, code: err.code, error: String(err.message).slice(0, 200), at: err.el, into: err.into, ahead: err.ahead, behind: !!err.behind, paused: !!err.paused, times: deaths.length, ...(convert ? { convert: true } : {}) });
+    if (deaths.length > 4) return giveUp('This channel’s picture keeps breaking up.', 'stopped');
+    const at = err.at > 1e12 ? Math.round(err.at) : 0;
+    startFeed({ from: err.behind && at ? at : 0, past: at || 1, convert, paused: err.paused });
+    status('wait', 'One moment…');
+    if (!err.paused) video.play().catch(() => {});
+    watchdog(35000);
   }
   /** Stop the stream (its last picture stays). */
   function halt() { clearTimeout(startTimer); stopFeed(); video.removeAttribute('src'); video.load(); }
@@ -693,8 +714,11 @@ const Live = (() => {
   // why playing moved to another copy, as the server says it (lib/livesession.js)
   const LEFT = { silent: 'stopped sending', ended: 'dropped the channel', failed: 'dropped the channel', stopped: 'dropped the channel', closed: 'closed the channel', missing: 'dropped the channel', off: 'stopped sending', network: 'stopped answering',
     refused: 'refused the stream', stalls: 'kept stalling', placeholder: 'was only showing a placeholder', slow: 'was falling behind', rescue: 'stopped on both providers' };
-  /** Start the current channel: a new tune, a new session at the server. */
-  function startFeed() {
+  /** Start the current channel: a new tune, a new session at the server.
+   *  @param on  the same tune, going on in a new player: { from: the moment to go on from, when the viewer was in the past; past: the
+   *             moment the last player broke down at; convert: this copy is to be converted; paused } */
+  function startFeed(on = null) {
+    const same = on && { sid, sess, kept };
     stopFeed();
     vsrNow = ''; vsrSource = '';
     if (!vsrInfo || !vsrInfo.checked) refreshVsrInfo();
@@ -703,17 +727,20 @@ const Live = (() => {
     const mine = current, alts = copiesOf(mine).map((c) => c.id).slice(0, 12);
     srcInfo = { fps: 0, capped: false };
     sid = Math.random().toString(36).slice(2, 12) + Date.now().toString(36); sess = null;
+    if (same && same.sid) ({ sid, sess, kept } = same);
+    if (!chosen) chosen = mine.id;
+    let past = on ? on.past : 0;   // (said once: from then on it's an ordinary stream)
     health();
     feed = LiveFeed(video, {
-      cushion: cushion(), from: resumeAt,
-      url: (x = {}) => streamUrl() + `&sid=${sid}` + (alts.length ? `&alts=${alts.join(',')}` : '') + (x.ahead ? `&ahead=${x.ahead.toFixed(1)}` : '') + (x.from ? `&from=${x.from}` : x.live ? '&live=1' : x.carry ? '&carry=1' : ''),
+      cushion: cushion(), from: on ? on.from : resumeAt, paused: !!(on && on.paused),
+      url: (x = {}) => streamUrl() + `&sid=${sid}` + (alts.length ? `&alts=${alts.join(',')}` : '') + (chosen !== mine.id ? `&want=${chosen}` : '') + (past ? `&past=${past}${on.from || x.live ? '' : '&live=1'}${on.convert ? '&convert=1' : ''}` : '') + (x.ahead ? `&ahead=${x.ahead.toFixed(1)}` : '') + (x.from ? `&from=${x.from}` : x.live ? '&live=1' : x.carry ? '&carry=1' : ''),
       // going somewhere that isn't loaded: the last picture stays, with a word if it takes a moment
       onSeek: () => { clearTimeout(seekTimer); seekTimer = setTimeout(() => { if (current === mine && !phase) status('wait', 'One moment…'); }, 900); paintTime(); },
       onReady: () => { if (current === mine) playingAgain(); },   // (there, and paused: nothing will start by itself)
       onReconnect: (n) => { watch.reset(false); Diag.log('live.reconnected', { key: `live:${mine.id}`, attempt: n }); },
       onInfo: (i) => {
         if (current !== mine) return;
-        resumeAt = 0; if (!kept) setTimeout(pollSession, 1500);
+        past = 0; resumeAt = 0; if (!kept) setTimeout(pollSession, 1500);
         if (i.switched || i.channel !== (sess && sess.channel)) { sess = null; setTimeout(pollSession, 1500); }   // what stood by has changed
         const was = conv && conv.provider;
         srcInfo = i; showSource(i);
@@ -721,7 +748,7 @@ const Live = (() => {
         if (i.vsr === 'off' && vsrNow !== 'off') toast('RTX Video Super Resolution paused for this channel: the graphics card fell behind. Tune in again to retry it.');
         vsrNow = i.vsr || ''; vsrSource = i.source || ''; paintVsr();
         if (i.switched === 'manual') toast(`Now on ${i.provider}`);
-        else if (i.switched) moved(i.switched === 'recording' ? 'The other provider’s connection is recording.' : i.switched === 'better' ? 'The other provider has a better picture.' : `${was || 'The other stream'} ${LEFT[i.switched] || 'stopped'}.`, `Now on ${was === i.provider ? `another copy from ${i.provider}` : i.provider}.`);
+        else if (i.switched) moved(i.switched === 'recording' ? 'The other provider’s connection is recording.' : i.switched === 'better' ? 'The other provider has a better picture.' : i.switched === 'right' ? 'Your stream is back.' : `${was || 'The other stream'} ${LEFT[i.switched] || 'stopped'}.`, i.standIn ? 'This is another broadcast, until yours is back.' : `Now on ${was === i.provider ? `another copy from ${i.provider}` : i.provider}.`);
       },
       // The order when a stream falters (see msefeed.js for the steps before these): low with the provider quiet -> the other
       // provider's copy, if it's ready (no stall at all); ran dry -> the same; otherwise hold and refill, then reconnect (server);
@@ -835,7 +862,8 @@ const Live = (() => {
     const pick = !ch && next ? next : null;
     if (next && next.copies) next = expand(next);
     else if (!ch && gameList && !gameList.some((c) => c.id === (next && next.id))) gameList = null;   // stepped to another channel
-    if (!keep) { liveMaxH = 1080; reencode = false; localStrikes = 0; waits = { n: 0 }; }
+    if (!keep) { liveMaxH = 1080; reencode = false; localStrikes = 0; waits = { n: 0 }; deaths = []; }
+    if (!ch) chosen = null;   // (picked by the viewer: not a restart, or another copy of what they picked)
     if (!keep && !ch) outage = null;   // (another channel picked)
     resumeAt = keep && feed && feed.behind ? feed.at : 0;   // (started again by itself while the viewer is in the past: back to where they were)
     if (!retryFor || !next || retryFor !== next.id) { autoRetries = 0; retryFor = next && next.id; }

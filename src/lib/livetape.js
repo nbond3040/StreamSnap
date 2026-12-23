@@ -109,6 +109,8 @@ class Run {
     for (let i = at; i >= 0 && at - i < 60; i--) if (m[i].key) return Math.max(this.start, m[i].pos);
     return Math.max(this.start, m[at].pos);
   }
+  /** Where the first picture after the moment `t` is that can be started from (none yet: the end of what's there). */
+  keyAfter(t) { const m = this.shift == null ? null : this.marks.find((x) => x.key && x.c + this.shift > t); return m ? Math.max(this.start, m.pos) : this.end; }
   /** The stream's tables (which stream is the picture, which the sound) as they stood at `pos`: a start at a keyframe comes just after
    *  them, and without them ffmpeg would throw that keyframe away. */
   tables(pos) { let r = null; for (const x of this.psi) if (!r || x.pos <= pos) r = x; return r ? r.buf : null; }
@@ -236,11 +238,12 @@ class Tape {
   }
   /** The run of a connection, while its bytes from `pos` on are still kept. */
   runOf(src, epoch, pos) { return this.failed ? null : this.runs.find((r) => of(r, src, epoch) && pos >= r.start && pos <= r.end) || null; }
-  /** Where the moment `t` is: { run, pos }, at a picture that can be started from. Before all of it: the oldest there is. */
-  find(t) {
+  /** Where the moment `t` is: { run, pos }, at a picture that can be started from (the one before it, or with `after` the next one).
+   *  Before all of it: the oldest there is. */
+  find(t, after = false) {
     if (this.failed) return null;
     const r = this.runs.find((x) => x.t1 != null && x.t1 > t && x.bytes > 0); if (!r) return null;
-    return { run: r, pos: r.posAt(Math.max(t, r.t0)) };
+    return { run: r, pos: after ? r.keyAfter(t) : r.posAt(Math.max(t, r.t0)) };
   }
   after(run) { const i = this.runs.indexOf(run); return i < 0 ? this.runs.find((r) => r.bytes) || null : this.runs[i + 1] || null; }
 

@@ -561,7 +561,7 @@ function compatArgs(url, info, { t = 0, delay = 0, maxH = 1080, transcode = fals
     ...(copyVideo ? ['-c:v', 'copy', ...(info.video === 'hevc' ? ['-tag:v', 'hvc1'] : [])]
       : gpu ? [...gpuVf, ...gpuenc.nvencArgs(maxH)]
         : ['-c:v', 'libx264', '-preset', big ? 'ultrafast' : 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p', ...vf]),
-    ...(copyAudio ? ['-c:a', 'copy'] : ['-c:a', 'libopus', '-b:a', '160k', '-ac', '2', '-strict', '-2', '-af', 'aresample=async=1']),
+    ...(copyAudio ? ['-c:a', 'copy'] : ['-c:a', 'libopus', '-b:a', '160k', '-ar', '48000', '-ac', '2', '-strict', '-2', '-af', 'aresample=async=1']),
     '-avoid_negative_ts', 'make_zero', '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', 'pipe:1'] };
 }
 
@@ -969,6 +969,7 @@ function createServer(port) {
       if (!ss) throw new HttpError(404, 'Nothing is playing.');
       const reason = ['manual', 'stalls'].includes(b.reason) ? b.reason : 'manual';
       // the player asking on its own (stalls) gets the same rule as the server's own switches; the viewer's button always switches
+      if (reason === 'stalls' && ss.byHand()) throw new HttpError(409, 'The viewer has just chosen this one.');
       if (reason === 'stalls' && ss.standby && !ss.canTake(ss.standby.id)) throw new HttpError(409, 'The other stream isn’t known to carry the same broadcast yet.');
       if (!ss.switchTo(reason, true)) throw new HttpError(409, ss.standby ? 'The other stream isn’t ready yet.' : 'There’s no other stream to switch to.');
       return ss.status();
@@ -1434,9 +1435,10 @@ function createServer(port) {
         const sid = /^[\w-]{6,40}$/.test(sp.get('sid') || '') ? sp.get('sid') : `t${crypto.randomBytes(8).toString('hex')}`;
         const alts = (sp.get('alts') || '').split(',').map(Number).filter((x) => Number.isInteger(x) && x > 0).slice(0, 12);
         // ahead: the seconds the player still has buffered (a reconnect): how long a join may search
-        return await livesession.serve(res, cfg, Number(m[1]), sid, { ...opts, alts, reencode: sp.get('reencode') === '1' }, { ahead: Math.max(0, Math.min(120, Number(sp.get('ahead')) || 0)),
+        return await livesession.serve(res, cfg, Number(m[1]), sid, { ...opts, alts, want: Number(sp.get('want')) || null, reencode: sp.get('reencode') === '1' }, { ahead: Math.max(0, Math.min(120, Number(sp.get('ahead')) || 0)),
           // from: a moment on the tape (ms); carry: on from where the last response ended, in the past; live: back to live
-          from: Number(sp.get('from')) > 0 ? Number(sp.get('from')) : null, carry: sp.get('carry') === '1', live: sp.get('live') === '1' });
+          from: Number(sp.get('from')) > 0 ? Number(sp.get('from')) : null, carry: sp.get('carry') === '1', live: sp.get('live') === '1',
+          past: Number(sp.get('past')) > 0 ? Number(sp.get('past')) : null, convert: sp.get('convert') === '1' });
       }
       if ((m = /^\/api\/compat\/([0-9a-f]{20})$/.exec(url.pathname)) && req.method === 'GET') return await compatStream(req, res, m[1], parseFloat(url.searchParams.get('t')) || 0, parseFloat(url.searchParams.get('a')) || 0, [1080, 720, 480].includes(Number(url.searchParams.get('q'))) ? Number(url.searchParams.get('q')) : 1080, /^[a-z]{2,3}$/.test(url.searchParams.get('al') || '') ? url.searchParams.get('al') : undefined, url.searchParams.get('tx') === '1');
       if ((m = /^\/api\/embsub\/([0-9a-f]{20})\/(\d{1,2})\.vtt$/.exec(url.pathname)) && req.method === 'GET') {

@@ -174,3 +174,44 @@ test('hls: each piece says when it was broadcast, from the playlist (a backlog t
   assert.ok(mts[1] > mts[0] && mts[2] >= mts[1], 'later pieces later');
   assert.ok(mts[3] - mts[0] >= 9000, 'the next segment starts 10 s on');
 });
+
+test('HLS: the next segment is asked for as it falls due: found within two seconds, a late one doesn’t delay those after it, few questions', async (t) => {
+  // eleven-second segments at 1/20 of the time: the module's clock and sleeps are told a faster one
+  const vm = require('node:vm'), fs = require('node:fs'), path = require('node:path');
+  let now = 1_000_000; const sleeps = [];
+  const appear = (n) => 1_000_000 + (n - 5) * 11000 + (n === 9 ? 8000 : 0) + 4000;   // (segment 9 comes 8 s late)
+  let looks = 0; const found = [];
+  const get = async (u) => {
+    if (/m3u8/.test(u)) {
+      looks++; let last = 4; while (appear(last + 1) <= now) last++;
+      return { ok: true, url: u, status: 200, text: async () => `#EXTM3U\n#EXT-X-TARGETDURATION:11\n#EXT-X-MEDIA-SEQUENCE:${last - 5}\n${Array.from({ length: 6 }, (_, i) => `#EXTINF:11.0,\n${last - 5 + i}.ts`).join('\n')}\n` };
+    }
+    const n = Number(/(\d+)\.ts/.exec(u)[1]); found.push([n, now]); let sent = false;
+    return { ok: true, status: 200, headers: { get: () => null }, body: { getReader: () => ({ read: async () => (sent ? { done: true } : (sent = true, { value: Buffer.alloc(300000), done: false })), cancel: async () => {} }) } };
+  };
+  const src = fs.readFileSync(path.join(__dirname, '../src/lib/hls.js'), 'utf8'), mod = { exports: {} };
+  class FakeDate extends Date { static now() { return now; } }
+  vm.runInNewContext(src, { module: mod, Date: FakeDate, URL, Buffer, AbortController, AbortSignal, Error, Map, Set, Math, Number, String, Object,
+    require: (m) => (m === './diag' ? { log() {} } : m === 'node:timers/promises' ? { setTimeout: async (ms) => { sleeps.push(ms); now += ms; } } : require(m)) });
+  const r = await mod.exports.open('http://p/1.m3u8', { get });
+  while (now < 1_000_000 + 20 * 11000) { const x = await r.read(); if (x.done) break; }
+  await r.cancel();
+  const late = found.filter(([n]) => n >= 5).map(([n, at]) => [n, Math.round((at - appear(n)) / 100) / 10]);
+  assert.ok(late.length > 12, `${late.length} segments`);
+  assert.ok(late.every(([, s]) => s >= 0 && s <= 2.1), JSON.stringify(late));
+  assert.ok(looks < late.length * 4.5, `${looks} looks for ${late.length} segments`);
+});
+
+test('HLS: a connection opened again goes on with the next segment, when the playlist still has it', async () => {
+  const p = await provider({ window: 20, total: 60 });
+  try {
+    const a = await hls.open(p.url, { after: 9 });
+    assert.equal(a.resumed, true);
+    assert.equal(order(await drain(a, 2000))[0], 10);
+    await a.cancel();
+    const b = await hls.open(p.url, { after: 900 });   // (numbered anew since)
+    assert.equal(b.resumed, false);
+    assert.ok(order(await drain(b, 400))[0] > 15, 'from near the live edge, as ever');
+    await b.cancel();
+  } finally { p.srv.close(); }
+});
