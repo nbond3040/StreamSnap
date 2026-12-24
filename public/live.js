@@ -794,8 +794,11 @@ const Live = (() => {
     gameList = row.copies.map((c, i) => ({ ...c, num: row.num, logo: c.logo || row.logo, name: row.name }));
     return gameList[0];
   }
-  function play(ch, list) {
+  function play(ch, list, started) {
     if (!gameList || !gameList.some((c) => c.id === ch.id)) gameList = null;   // picked from the channel list: no game to fall back within
+    // Picked while the app is still starting (trying out the graphics card takes a second or two): it isn't known yet what is installed.
+    // That used to drop the pick, saying that ffmpeg was missing.
+    if (!(window.APPINFO || {}).players?.ffmpeg && !started && window.APPREADY) { const at = location.hash; APPREADY.then(() => { if (location.hash === at) play(ch, list, true); }); return; }
     if (!(window.APPINFO || {}).players?.ffmpeg) return toast('Live TV needs ffmpeg installed (sudo dnf install ffmpeg, or apt install ffmpeg).');
     playlist = list.length ? list : [ch];
     idx = Math.max(0, playlist.findIndex((c) => c.id === ch.id));

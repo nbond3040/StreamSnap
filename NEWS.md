@@ -16,6 +16,7 @@ One section per version, newest first. The section of a version is what the apps
 - Computer: when a provider sends a channel with parts missing, Live TV goes straight on instead of standing still in silence, says so, and moves to the other provider's copy if that one has more of it
 - Computer: sound and picture stay together when Live TV moves between copies that have parts missing
 - Computer: when your own internet or Wi-Fi drops out, Live TV says so, plays what it has and goes on by itself, instead of moving to another provider
+- Computer: a channel picked right after the app starts plays, instead of saying that ffmpeg is missing
 - Computer: Electron 45 on Linux and Windows
 - Phone: Live TV keeps much more in hand, so changing rooms or a gap at the provider doesn't stop it. With Extra stable it plays about 55 seconds behind live, with Balanced 45, with Close 30 (Settings, Live TV, Distance from live)
 - Phone: a dead connection is noticed in five seconds, and a new one starts at once when the phone changes from Wi-Fi to mobile data or back

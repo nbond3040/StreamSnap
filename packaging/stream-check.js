@@ -123,6 +123,8 @@ async function madeBadly() {
   const mock = await new Promise((ok) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => ok(port)); }); });
   start(process.execPath, ['test/devmock.js', String(mock)], { MOCK_VIDEO_DIR: path.join(tmp, 'film') }); const at = `http://127.0.0.1:${mock}`;
   const w = await app('made badly', await provider({ 101: ['US| ESPN HD', 'lossy'], 102: ['US| CNN HD', 'odd'], 103: ['US| FOX NEWS HD', 'radio'] }), null, { cfg: { realDebridKey: 'x' }, env: { STREAMSNAP_CINEMETA_URL: at, STREAMSNAP_TORRENTIO_URL: at, STREAMSNAP_SUBS_URL: at } });
+  // (the first one is picked while the app is still starting, when it isn't known yet what is installed: on a slow computer that pick was lost)
+  await w.run('(async () => { await APPREADY; const was = APPINFO; APPINFO = { players: {}, languages: {} }; APPREADY = new Promise((ok) => setTimeout(() => { APPINFO = was; ok(); }, 1500)); return 1; })()');
   for (const [channel, what, secs, still] of [['ESPN', 'pictures lost on the way', 13, 1.5], ['CNN', 'made so that the window can’t start on it', 11, 2.5], ['FOX NEWS', 'radio sound, 16 kHz', 7, 1]]) {
     await w.tune(channel); await sleep(secs * 1000); const s = await w.seen(); await w.shot(`stream-${channel.replace(/\W+/g, '').toLowerCase()}`);
     need(s.began < 6 && s.still <= still && !s.last.dead && !s.last.says, `made badly: ${what}: plays after ${s.began.toFixed(1)} s, stood still for ${s.still} s (at most ${still})${s.last.says ? `, says “${s.last.says}”` : ''}`);

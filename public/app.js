@@ -874,7 +874,8 @@ function hevcFailed() {
   try { localStorage.setItem('ss.hevcBroken', JSON.stringify({ ua: navigator.userAgent, at: Date.now() })); } catch { /* optional */ }
   api('/caps', { hevc: false, hevc10: false, mse: !!window.MediaSource, reason: 'failed' }).catch(() => {});
 }
-Promise.allSettled([api('/info'), api('/library'), api('/config')]).then(([info, lib, cfg]) => {
+// (Live TV waits for it when a channel is picked before it's through: live.js play())
+var APPREADY = Promise.allSettled([api('/info'), api('/library'), api('/config')]).then(([info, lib, cfg]) => {
   if (info.status === 'fulfilled') APPINFO = info.value;
   if (lib.status === 'fulfilled') lib.value.library.forEach((m) => libraryIds.add(m.id));
   if (cfg.status === 'fulfilled') applyAppearance({ color: cfg.value.themeColor, mode: cfg.value.themeMode, black: cfg.value.pureBlack, hue: cfg.value.themeCustomHue, tint: cfg.value.themeCustomTint, second: cfg.value.themeSecond, hue2: cfg.value.themeSecondHue });
