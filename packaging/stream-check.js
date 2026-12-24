@@ -33,7 +33,7 @@ const need = (ok, what) => { if (!ok) throw new Error(what); console.log(`ok   $
 
 // ---- broadcasts: a test picture and irregular sound (so that two can be told apart by ear, as StreamSnap does) ----
 const SEG = 6;
-let seed = 1; const random = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+let seed = 1; const random = () => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
 function sound(file, secs) {
   const RATE = 16000, n = secs * RATE, b = Buffer.alloc(44 + n * 2);
   b.write('RIFF', 0); b.writeUInt32LE(36 + n * 2, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(RATE, 24); b.writeUInt32LE(RATE * 2, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(n * 2, 40);
@@ -119,16 +119,29 @@ async function app(name, a, b, { cfg = {}, env = {} } = {}) {
 }
 
 // ---- what is looked at ----
+/** As some relays send it: a picture that is whole in itself where a piece begins, and every second one that a player can't always start from,
+ *  marked as if it could. (Going back, and back to live, killed the player there: Dec 24.) */
+async function relayed(name, secs) {
+  const d = path.join(tmp, name); fs.mkdirSync(d); sound(path.join(d, 'a.wav'), secs);
+  await ffmpeg(['-f', 'lavfi', '-i', `testsrc2=s=640x360:r=30:d=${secs}`, '-i', path.join(d, 'a.wav'), '-t', String(secs), '-c:v', 'libx264', '-preset', 'veryfast', '-refs', '4', '-bf', '3', '-g', '30', '-force_key_frames', `expr:gte(t,n_forced*${SEG})`, '-forced-idr', '1', '-b:v', '2500k',
+    '-x264-params', 'scenecut=0:b-adapt=0:open-gop=1:b-pyramid=2', '-pix_fmt', 'yuv420p', '-c:a', 'aac', path.join(d, 'a.mkv')]);
+  await ffmpeg(['-i', path.join(d, 'a.mkv'), '-c', 'copy', '-f', 'segment', '-segment_format', 'mpegts', '-segment_time', String(SEG), path.join(d, '%d.ts')]);
+}
 async function madeBadly() {
   const mock = await new Promise((ok) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => ok(port)); }); });
   start(process.execPath, ['test/devmock.js', String(mock)], { MOCK_VIDEO_DIR: path.join(tmp, 'film') }); const at = `http://127.0.0.1:${mock}`;
-  const w = await app('made badly', await provider({ 101: ['US| ESPN HD', 'lossy'], 102: ['US| CNN HD', 'odd'], 103: ['US| FOX NEWS HD', 'radio'] }), null, { cfg: { realDebridKey: 'x' }, env: { STREAMSNAP_CINEMETA_URL: at, STREAMSNAP_TORRENTIO_URL: at, STREAMSNAP_SUBS_URL: at } });
+  const w = await app('made badly', await provider({ 101: ['US| ESPN HD', 'lossy'], 102: ['US| CNN HD', 'odd'], 103: ['US| FOX NEWS HD', 'radio'], 104: ['US| TNT HD', 'relay', 10] }), null, { cfg: { realDebridKey: 'x' }, env: { STREAMSNAP_CINEMETA_URL: at, STREAMSNAP_TORRENTIO_URL: at, STREAMSNAP_SUBS_URL: at } });
   // (the first one is picked while the app is still starting, when it isn't known yet what is installed: on a slow computer that pick was lost)
   await w.run('(async () => { while (!window.APPREADY) await new Promise((ok) => setTimeout(ok, 50)); await APPREADY; const was = APPINFO; APPINFO = { players: {}, languages: {} }; APPREADY = new Promise((ok) => setTimeout(() => { APPINFO = was; ok(); }, 1500)); return 1; })()');
   for (const [channel, what, secs, still] of [['ESPN', 'pictures lost on the way', 13, 1.5], ['CNN', 'made so that the window can’t start on it', 11, 2.5], ['FOX NEWS', 'radio sound, 16 kHz', 7, 1]]) {
     await w.tune(channel); await sleep(secs * 1000); const s = await w.seen(); await w.shot(`stream-${channel.replace(/\W+/g, '').toLowerCase()}`);
     need(s.began < 6 && s.still <= still && !s.last.dead && !s.last.says, `made badly: ${what}: plays after ${s.began.toFixed(1)} s, stood still for ${s.still} s (at most ${still})${s.last.says ? `, says “${s.last.says}”` : ''}`);
   }
+  // back, back again and to live, where only some of the pictures marked as places to start from are
+  await w.tune('TNT'); await sleep(8000); const go = async (id, n = 1) => { await w.run(`for (let i = 0; i < ${n}; i++) document.querySelector("${id}").click(); 1`); await sleep(2500); };
+  for (let i = 0; i < 2; i++) { await go('#lpBack15'); await go('#lpBack15', 2); await go('#lpLive'); }
+  const s = await w.seen(), broke = (await w.events('live.player.dead', 'live.convert')).filter((e) => /104$/.test(e.key));   // (another channel in here is converted, and should be)
+  need(!broke.length && !s.last.dead && !s.last.says && s.last.hand > 1, `made badly: back and to live, twice, where a start is not always one: goes on, as it is sent${broke.length ? ` (${broke.map((e) => e.type).join(', ')})` : ''}`);
   await w.run('document.querySelector("#lpBack").click(); location.hash = "#/detail/movie/tt0000001"; 1');
   await w.until('a recording with a hole in it', '(() => { const b = [...document.querySelectorAll("button")].find((x) => /Play 1080p/.test(x.innerText)); if (b) b.click(); return !!b; })()', 20);
   await w.until('it plays past the hole', '(() => { const v = document.querySelector("#video"); return v.currentTime > 9 && !v.paused && !v.error; })()', 35);
@@ -166,7 +179,7 @@ async function away() {
 
 async function main() {
   fs.mkdirSync(out, { recursive: true }); fs.mkdirSync(path.join(tmp, 'film')); const t0 = Date.now();
-  await Promise.all([broadcast('game', 126), broadcast('match', 132), broadcast('station', 132, { picture: 'smptehdbars' }), broadcast('lossy', 66), broadcast('odd', 60, { x264: 'open-gop=1:b-pyramid=2', refs: 4, bf: 3 }), broadcast('radio', 60, { rate: 16000 })]);
+  await Promise.all([broadcast('game', 126), broadcast('match', 132), broadcast('station', 132, { picture: 'smptehdbars' }), broadcast('lossy', 66), broadcast('odd', 60, { x264: 'open-gop=1:b-pyramid=2', refs: 4, bf: 3 }), broadcast('radio', 60, { rate: 16000 }), relayed('relay', 90)]);
   for (let n = 2; n < 11; n++) damage(path.join(tmp, 'lossy', `${n}.ts`));
   const whole = path.join(tmp, 'film', 'whole.ts'); fs.writeFileSync(whole, Buffer.concat([0, 1, 2, 3, 4, 5].map((n) => fs.readFileSync(path.join(tmp, 'lossy', `${n}.ts`)))));
   await ffmpeg(['-i', whole, '-c', 'copy', '-f', 'matroska', path.join(tmp, 'film', 'b.mkv')]); for (const f of ['a.webm', 'c.webm', 'd.mkv']) fs.copyFileSync(path.join(tmp, 'film', 'b.mkv'), path.join(tmp, 'film', f));   // (whichever of the film's releases is picked)

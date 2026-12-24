@@ -13,6 +13,7 @@
    joinPoint()  which byte of B to start from (a keyframe a little before the match), and how much of what it sends repeats what
                 the viewer already has: the player lays that part over the end of its buffer, so the picture carries straight on */
 const { spawn } = require('child_process');
+const { places } = require('./tsguard');
 
 const RATE = 100;           // loudness values per second
 const SR = 8000, HOP = SR / RATE;
@@ -125,10 +126,11 @@ function steady(e) {
  * Where to start B so it carries on from the end of A.
  * @param aTail  the last stretch (bytes) of what the viewer was sent from A
  * @param bBuf   what B has (bytes), oldest first
+ * @param room   up to this many seconds may repeat, to start at a picture that is whole in itself (lib/tsguard.js); 0: any keyframe will do
  * @returns { pos, overlap, score, shift } pos: the byte of bBuf to start from (a keyframe), overlap: seconds at the start of what B
  *          will send that the viewer already has; or null (no clear match: join at the end of B's buffer as before)
  */
-async function joinPoint(aTail, bBuf, { lead = 1.5 } = {}) {
+async function joinPoint(aTail, bBuf, { lead = 1.5, room = 0 } = {}) {
   const [ea, eb, pk] = await Promise.all([envelope(aTail), envelope(bBuf), packets(bBuf)]);
   if (!ea || !eb || !pk || !pk.length) return null;
   const a = ea.length > 20 * RATE ? ea.subarray(ea.length - 20 * RATE) : ea;   // its last 20 s at most
@@ -139,8 +141,9 @@ async function joinPoint(aTail, bBuf, { lead = 1.5 } = {}) {
   const endPts = firstAudio.pts + (hit.lag + a.length) / RATE;   // B's time for "where A left off"
   // the last keyframe at least `lead` s before that point (the player needs a keyframe to start from)
   const keys = pk.filter((p) => p.v && p.key && p.pts <= endPts - lead);
-  const k = keys[keys.length - 1];
+  let k = keys[keys.length - 1];
   if (!k) return null;
+  if (room > 0) { const own = new Set(places(bBuf).filter((x) => x.whole).map((x) => x.pos)), w = keys.filter((p) => endPts - p.pts <= room && own.has(Math.floor(p.pos / 188) * 188)).pop(); if (w) k = w; }
   const pos = Math.floor(k.pos / 188) * 188;
   // what the converter will stamp as 0: the earliest packet from that byte on (audio is often muxed a little ahead of video)
   let t0 = k.pts;

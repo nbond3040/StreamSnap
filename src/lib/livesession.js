@@ -46,7 +46,7 @@ const livecopies = require('./livecopies');
 const lines = require('./lines');
 const livetape = require('./livetape');
 const broadcasts = require('./broadcasts');
-const { TsGuard } = require('./tsguard');
+const { TsGuard, places } = require('./tsguard');
 const { TsHoles } = require('./tsholes');
 const { PROVIDER_UA } = require('./xtream');
 
@@ -497,13 +497,19 @@ class Session {
     // A late close from the previous response must never expire its replacement.
     this.response = res;
     this.detachedAt = 0; this.ahead0 = req.ahead || 0;
-    if (req.convert && this.active) { live.brittle.set(this.active.key, Date.now()); diag.log('live.convert', { key: this.active.key }); }
+    if (req.convert && this.active) {
+      // (it began with a picture that isn't whole in itself, for want of time, and there are others: with one of those it plays. Tried once in
+      // five minutes)
+      const p = this.lastPipe, end = this.active.ring[this.active.ring.length - 1];
+      if (p && p.guard && p.guard.began === 'between' && !(Date.now() - this.beganAnew < 5 * 60000) && (p.run ? p.run.marks.some((m) => m.whole) : end && ((this.around(this.active, end.end - 1) || { l: [] }).l.some((x) => x.whole)))) { this.beganAnew = Date.now(); diag.log('live.begin', { key: p.src.key, was: 'between' }); }
+      else { live.brittle.set(this.active.key, Date.now()); diag.log('live.convert', { key: this.active.key }); }
+    }
     res.once('close', () => {
       if (this.response === res) { this.response = null; this.detachedAt = Date.now(); }
     });
     if (this.pipe) { this.pipe.kill(); this.pipe = null; }
     if (this.tape && (req.from != null || req.carry)) {
-      const at = req.from != null ? this.tape.find(req.from, req.past != null) : await this.carryOn(req.ahead);
+      const at = req.from != null ? this.tape.find(req.from, req.past != null, this.passes()) : await this.carryOn(req.ahead);
       if (this.closed || this.response !== res) return res.destroy();
       if (at) {
         if (!this.active) this.startSource().catch(() => {});   // (a new tune that starts in the past: the channel itself is opened meanwhile)
@@ -558,6 +564,32 @@ class Session {
     if (this.closed) return res.destroy();
     return this.startPipe(res, src, at);
   }
+  /** Is this copy passed on as it's sent? Then a response has to begin with a picture that is whole in itself, or the window's decoder dies
+   *  of what follows (lib/tsguard.js). What is converted can begin anywhere: ffmpeg gets over it. */
+  passes(src = this.active) {
+    const o = this.opts, info = src && (live.probes.get(src.key) || {}).info;
+    if (!info || !info.video) return true;
+    if (o.reencode || live.isBrittle(src.key) || !live.copiesVideo(info, o.maxFps)) return false;
+    return !(o.vsr && !this.vsrOff && vsr.plan(info, { mode: o.vsr, maxH: o.maxH, maxFps: o.maxFps, skip: o.vsrSkip }));
+  }
+  /** The pictures around byte `pos` of a connection, 25 s back and 5 s on (its ring may hold minutes): { l: [{ at, t (s), key, whole }], next } */
+  around(src, pos) {
+    const all = src.ring.filter((x) => x.epoch === src.epoch), here = all.find((x) => x.end > pos); if (!here) return null;
+    const e = all.filter((x) => x.mt >= here.mt - 25000 && x.mt <= here.mt + 5000), begin = e[0].end - e[0].buf.length;
+    const l = places(Buffer.concat(e.map((x) => x.buf)), true).filter((x) => x.pts != null).map((x) => ({ at: begin + x.pos, t: x.pts / 90000, key: x.key, whole: x.whole }));
+    return { l, next: l.findIndex((x) => x.at >= pos), locate: (x) => src.locate(e[0].n, x.at - begin) };
+  }
+  /** Going on at byte `pos` of a connection: from the last picture before it that is whole in itself, as far as the player has the seconds
+   *  in between in hand, to lay them over (`ahead`, s); else from the next one, if that comes soon. { n, off, overlap }, or null: from
+   *  `pos` on, then. */
+  stepBack(src, pos, ahead) {
+    const near = this.passes(src) ? this.around(src, pos) : null; if (!near || near.next < 0) return null;
+    const { l, next } = near, now = l[next].t, room = Math.min(20, (ahead || 0) - 3), later = l.slice(next).find((x) => x.whole), wait = later ? later.t - now : Infinity;
+    if (wait >= 0 && wait < 0.5) return null;   // (it begins with that one anyway)
+    const w = l.slice(0, next).filter((x) => x.whole).pop(), over = w ? now - w.t : 0;
+    if (over > 0 && over <= room) return { ...near.locate(w), overlap: Math.round(over * 1000) / 1000 };
+    return wait > 0 && wait <= 2.5 ? { ...near.locate(later), overlap: 0 } : null;
+  }
   /** The channel's connection for a tune that starts on the tape. */
   async startSource() {
     const start = await this.pickStart();
@@ -578,8 +610,10 @@ class Session {
   liveEdge(src, past = null) {
     const r = src.ring.filter((x) => x.epoch === src.epoch); if (!r.length || src.state !== 'live') return null;
     const back = Math.max(this.opts.backlog, src.via === 'hls' && src.target ? src.target * 2 + 4 : 0) + this.extra, run = this.tape && this.tape.runOf(src, src.epoch, src.pushed);
-    if (run && run.t1 != null) { const pos = past != null && past > run.t1 - back * 1000 ? run.keyAfter(past) : run.posAt(run.t1 - back * 1000), e = r.find((x) => x.end > pos) || r[0]; return { n: e.n, off: Math.max(0, pos - (e.end - e.buf.length)), overlap: 0, how: 'live' }; }
-    const e = r.find((x) => x.mt >= Math.max(r[r.length - 1].mt - back * 1000, past || 0)) || r[r.length - 1];
+    if (run && run.t1 != null) { const t = run.t1 - back * 1000, w = this.passes(src), later = past != null && past > t, pos = later ? run.keyAfter(past, w) : run.posAt(t, w), e = r.find((x) => x.end > pos) || r[0], off = Math.max(0, pos - (e.end - e.buf.length)), at = run.timeAt(e.end - e.buf.length + off); return { n: e.n, off, overlap: 0, how: 'live', lead: later || at == null ? 0 : Math.max(0, t - at) / 1000 }; }
+    const e = r.find((x) => x.mt >= Math.max(r[r.length - 1].mt - back * 1000, past || 0)) || r[r.length - 1], near = this.passes(src) ? this.around(src, e.end - e.buf.length) : null;
+    const w = near && near.next >= 0 ? (past != null ? near.l.slice(near.next).find((x) => x.whole) : near.l.slice(0, near.next + 1).filter((x) => x.whole).pop()) : null;
+    if (w) return { ...near.locate(w), overlap: 0, how: 'live', lead: Math.max(0, near.l[near.next].t - w.t) };
     return { n: e.n, off: 0, overlap: 0, how: 'live' };
   }
   /** The viewer is in the past and the response ended: what comes next on the tape. The same connection goes on at the next byte; at
@@ -587,21 +621,24 @@ class Session {
   async carryOn(ahead) {
     const prev = this.lastPipe, tape = this.tape; if (!prev || !prev.firstAt) return null;
     const run = prev.run || (prev.sentTo != null ? tape.runOf(prev.src, prev.epoch, prev.sentTo) : null), t = prev.lastMt;
-    if (run && tape.runs.includes(run) && prev.sentTo != null && (prev.sentTo < run.end || !run.over)) return { run, pos: prev.sentTo, how: 'continue' };
+    const whole = this.passes(run || undefined);
+    // (a little earlier, laid over what the player has in hand, where a picture is whole in itself)
+    const from = (r, pos, how) => { const at = r.timeAt(pos), w = whole && at != null ? r.posAt(at, true) : pos, over = w < pos ? (at - r.timeAt(w)) / 1000 : 0; return over > 0 && over <= Math.min(20, (ahead || 0) - 3) ? { run: r, pos: w, overlap: Math.round(over * 1000) / 1000, how } : { run: r, pos, how }; };
+    if (run && tape.runs.includes(run) && prev.sentTo != null && (prev.sentTo < run.end || !run.over)) return from(run, prev.sentTo, 'continue');
     let next = run && tape.runs.includes(run) ? tape.after(run) : null;
     if (!next && run === tape.runs[tape.runs.length - 1]) {   // (nothing after it yet: the channel is being reconnected)
       const t0 = Date.now();
       while (!this.closed && !next && Date.now() - t0 < 20000) { await sleep(300); next = tape.after(run); }
     }
-    if (!next) return t != null ? tape.find(t) : null;
+    if (!next) { const f = t != null ? tape.find(t) : null; return f && from(f.run, f.pos, 'clock'); }
     const tail = prev.tailBytes(), wait = Date.now();
     while (next.t1 != null && !next.over && next.t1 < (t || 0) && Date.now() - wait < Math.min(15000, Math.max(1500, (ahead - 4) * 1000 || 0))) await next.wait(500);
     if (tail && tail.length > 200_000) {
-      const buf = await next.read(next.start, 40e6), t0 = Date.now(), j = buf && buf.length > 400_000 ? await align.joinPoint(tail, buf).catch(() => null) : null;
+      const buf = await next.read(next.start, 40e6), t0 = Date.now(), j = buf && buf.length > 400_000 ? await align.joinPoint(tail, buf, { room: whole ? Math.min(20, (ahead || 0) - (Date.now() - wait) / 1000 - 3) : 0 }).catch(() => null) : null;
       if (j && j.aheadBy >= 0.5) { diag.log('live.join', { key: next.key, how: 'sound', tape: true, overlap: j.overlap, score: j.score, ms: Date.now() - t0 }); return { run: next, pos: next.start + j.pos, overlap: j.overlap, how: 'sound' }; }
     }
     diag.log('live.join', { key: next.key, how: 'clock', tape: true });
-    return { run: next, pos: t != null && next.t0 != null && next.t0 < t ? next.posAt(t) : next.start, how: 'clock' };
+    return from(next, t != null && next.t0 != null && next.t0 < t ? next.posAt(t) : next.start, 'clock');
   }
   /** The copy playing has been quiet for a segment and 2 s, the player's cushion is getting short, and the standby is receiving
    *  the same broadcast now: move to it while there's still picture in hand. Waiting for the full silence (a segment and 6 s) left
@@ -752,7 +789,7 @@ class Session {
     for (; tries < 6 && !this.closed && known !== false && Date.now() - t0 < budget; tries++) {
       const { first, buf } = src.epochBytes(JOIN_MS);
       const ta = Date.now();
-      const j = buf.length > 400_000 ? await align.joinPoint(tail, buf).catch(() => null) : null;
+      const j = buf.length > 400_000 ? await align.joinPoint(tail, buf, { room: this.passes(src) ? Math.min(20, (ahead || 0) - (Date.now() - t0) / 1000 - 3) : 0 }).catch(() => null) : null;
       alignMs += Date.now() - ta;
       if (j && j.aheadBy >= 0.5) {
         const at = src.locate(first, j.pos);
@@ -769,8 +806,9 @@ class Session {
     }
     // No match: the same connection carries on from the byte after the last one sent; another source joins by the clock.
     if (prev.src === src && prev.epoch === src.epoch && prev.cursor.n >= src.base) {
-      diag.log('live.join', { key: src.key, how: 'continue', ms: Date.now() - t0 });
-      return { ...prev.cursor, overlap: 0, how: 'continue' };
+      const back = prev.sentTo != null ? this.stepBack(src, prev.sentTo, ahead) : null;
+      diag.log('live.join', { key: src.key, how: 'continue', ms: Date.now() - t0, ...(back ? { overlap: back.overlap } : {}) });
+      return back ? { ...back, how: 'continue' } : { ...prev.cursor, overlap: 0, how: 'continue' };
     }
     // by the clock: what arrived when the last of the old one was sent, shifted by how much later this copy gets the same moment
     // when the background check measured it (the same broadcast, lately)
@@ -788,9 +826,10 @@ class Session {
       await src.wait(Math.min(left - 500, lastMt - newest.mt + 500, 5000));
     }
     const e = src.ring.find((x) => mine(x) && x.mt >= lastMt - 500) || src.ring.filter(mine).slice(-1)[0];
-    diag.log('live.join', { key: src.key, how: 'clock', ms: Date.now() - t0, ...(known === false ? { known: 'different broadcast' } : {}), ...(shift ? { shiftMs: Math.round(shift) } : {}),
+    const back = e ? this.stepBack(src, e.end - e.buf.length, (ahead || 0) - (Date.now() - t0) / 1000) : null;
+    diag.log('live.join', { key: src.key, how: 'clock', ms: Date.now() - t0, ...(back ? { overlap: back.overlap } : {}), ...(known === false ? { known: 'different broadcast' } : {}), ...(shift ? { shiftMs: Math.round(shift) } : {}),
       ...(e ? { gapS: Math.round((e.mt - lastMt) / 100) / 10 } : {}) });
-    return { n: e ? e.n : src.n, off: 0, overlap: 0, how: 'clock' };
+    return back ? { ...back, how: 'clock' } : { n: e ? e.n : src.n, off: 0, overlap: 0, how: 'clock' };
   }
 
   startPipe(res, src, at, carried) {
@@ -1161,6 +1200,7 @@ class Pipe {
     const encoder = up || (!copy && gpuenc.useGpu()) ? 'nvenc' : 'cpu';
     // passed on as it is: without the pictures the window's decoder would give up on (lib/tsguard.js)
     const guard = copy && info.video === 'h264' ? new TsGuard({ onDrop: (x) => { if (x.gaveUp || guard.times <= 20) diag.log('live.damaged', { key: src.key, ...x, times: guard.times }); } }) : null;
+    this.guard = guard;
     const holes = new TsHoles({ skip: (gap, out) => this.maySkip(gap, out), onHole: (h) => { if (h.skipped && this.cuts.length < 600) this.cuts.push([Math.round(h.out * 10) / 10, Math.round(h.gap * 10) / 10]); } });
     const entry = this.entry = health.track(`live:${src.id}`, { kind: 'live', mode: up ? 'vsr' : copy ? 'copy' : encoder === 'nvenc' ? 'gpu' : 'transcode' });
     if (this.run) entry.past = true;
@@ -1195,14 +1235,14 @@ class Pipe {
       if (encoder === 'nvenc') gpuenc.worked();
       if (src.via === 'hls') { live.hlsState.worked = true; live.hlsState.bad.delete(src.key); }
       chanquality.played(src.id);
-      diag.log('live.firstbyte', { key: src.key, ms: Date.now() - tf, mode: entry.mode, via: src.via, video: info.video || '', audio: info.audio || '', fps: info.fps || null, provider: src.p + 1, join: at.how || 'start', ...(maxFps && !copy ? { fpsCap: maxFps } : {}), ...(up ? { vsr: `${up.mode} ${info.height}>${up.outH}` } : {}) });
+      diag.log('live.firstbyte', { key: src.key, ms: Date.now() - tf, mode: entry.mode, via: src.via, video: info.video || '', audio: info.audio || '', fps: info.fps || null, provider: src.p + 1, join: at.how || 'start', ...(guard && guard.began ? { begins: guard.began } : {}), ...(maxFps && !copy ? { fpsCap: maxFps } : {}), ...(up ? { vsr: `${up.mode} ${info.height}>${up.outH}` } : {}) });
       if ((this.stopped && !this.finishing) || res.destroyed) return;
       const st = session.status();
       res.writeHead(200, { 'content-type': 'video/mp4', 'cache-control': 'no-store',
         'x-at': this.at != null ? String(Math.round(this.at)) : '', 'x-tape': session.tape ? (this.run ? 'past' : '1') : '',
         'x-segment-seconds': src.via === 'hls' && src.target ? String(src.target) : '',
         'x-source-fps': String(info.fps || ''), 'x-fps-capped': maxFps && !copy && info.fps > maxFps + 1 ? '1' : '',
-        'x-join-overlap': at.overlap ? String(at.overlap) : '', 'x-join': at.how || '',
+        'x-join-overlap': at.overlap ? String(at.overlap) : '', 'x-lead': at.lead > 0.3 ? at.lead.toFixed(2) : '', 'x-join': at.how || '',
         'x-provider': encodeURIComponent(src.label), 'x-provider-idx': String(src.p), 'x-channel': String(src.id), 'x-mode': entry.mode,
         'x-switched': note ? encodeURIComponent(note.reason) : '', 'x-standby': st.standby ? encodeURIComponent(st.standby.label) : '',
         'x-stand-in': st.standIn ? '1' : '',   // (another broadcast than the one picked, which can't be had right now)

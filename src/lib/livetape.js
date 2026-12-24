@@ -7,7 +7,7 @@
 
    A run is cut into files of up to a minute, so the oldest minute can go as a new one comes. Its index says when each moment was
    broadcast: read from the stream's own clock (PCR), as a provider's opening burst holds half a minute that arrives in one second;
-   and where the pictures that can be started from (keyframes) are.
+   and where the pictures that can be started from (keyframes) are, and which of those are whole in themselves (lib/tsguard.js).
 
    A tape belongs to a channel, not to one tune of it: starting the channel again, or coming back within half an hour, carries on with
    it. They're deleted after that, and with the app (what a crash leaves behind goes at the next start). */
@@ -17,12 +17,14 @@ const path = require('path');
 const crypto = require('crypto');
 const config = require('./config');
 const diag = require('./diag');
+const { says } = require('./tsguard');
 
 const CHUNK_BYTES = 32e6, CHUNK_MS = 60000;
 const KEEP_CLOSED_MS = 30 * 60000;       // a tape nobody is adding to any more
 const QUEUE_MAX = 250e6;                 // waiting to be written: a disk this far behind can't do it (the ring's half minute goes in at once)
 const LEAVE_FREE = 3e9;                  // never fill the disk further than this
 const PACKET = 188;
+const WHOLE_WITHIN = 20000;              // how much earlier to start for a picture that is whole in itself (a provider's piece is 6-17 s)
 const HOURS = { '30m': 0.5, '1h': 1, '2h': 2, '4h': 4 };
 /** How long is kept (ms), from the setting; 0: off. */
 const keepMs = (cfg) => (HOURS[cfg && cfg.liveRewind] || 0) * 3600000;
@@ -68,7 +70,8 @@ class Run {
     this.tape = tape; this.id = src.id; this.key = src.key; this.p = src.p; this.label = src.label; this.via = src.via; this.target = 0; this.epoch = src.epoch; this.uid = src.uid;
     this.start = at; this.end = at; this.written = at;     // kept from, received up to, on disk up to
     this.chunks = [];                                      // { file, fh, from, to, t }
-    this.marks = [];                                       // { pos, c, key }: the clock at a position, and whether a picture starts there
+    this.marks = [];                                       // { pos, c, key, whole }: the clock at a position, whether a picture starts there, and whether it's whole in itself
+    this.rest = null; this.open = null;                    // the piece of a packet a write ended with; the keyframe whose slices haven't come yet
     this.clock = null; this.last = 0; this.shift = null; this.first = 0;
     this.psi = []; this.pmtPid = -1; this.over = false; this.waiters = new Set(); this.known = null;
   }
@@ -101,22 +104,28 @@ class Run {
     const x = m[a], y = m[a + 1] || { pos: this.end, c: this.clock };
     return x.c + this.shift + (y.pos > x.pos ? Math.max(0, Math.min(1, (pos - x.pos) / (y.pos - x.pos))) * (y.c - x.c) : 0);
   }
-  /** Where to start for the moment `t`: the last picture that can be started from at or before it. */
-  posAt(t) {
+  /** Where to start for the moment `t`: the last picture that can be started from at or before it. whole: the last one that is whole in
+   *  itself, if there is one within WHOLE_WITHIN (the window's decoder dies of the others: lib/tsguard.js). */
+  posAt(t, whole = false) {
     const m = this.marks; let at = null;
     for (let a = 0, b = m.length - 1; a <= b;) { const mid = (a + b) >> 1; if (m[mid].c + this.shift <= t) { at = mid; a = mid + 1; } else b = mid - 1; }
     if (at == null) return this.start;
+    if (whole) for (let i = at; i >= 0 && m[at].c - m[i].c <= WHOLE_WITHIN; i--) if (m[i].whole && m[i].pos >= this.start) return m[i].pos;
     for (let i = at; i >= 0 && at - i < 60; i--) if (m[i].key) return Math.max(this.start, m[i].pos);
     return Math.max(this.start, m[at].pos);
   }
   /** Where the first picture after the moment `t` is that can be started from (none yet: the end of what's there). */
-  keyAfter(t) { const m = this.shift == null ? null : this.marks.find((x) => x.key && x.c + this.shift > t); return m ? Math.max(this.start, m.pos) : this.end; }
+  keyAfter(t, whole = false) {
+    const late = this.shift == null ? [] : this.marks.filter((x) => x.key && x.c + this.shift > t), m = (whole && late.find((x) => x.whole && x.c - late[0].c <= WHOLE_WITHIN)) || late[0];
+    return m ? Math.max(this.start, m.pos) : this.end;
+  }
   /** The stream's tables (which stream is the picture, which the sound) as they stood at `pos`: a start at a keyframe comes just after
    *  them, and without them ffmpeg would throw that keyframe away. */
   tables(pos) { let r = null; for (const x of this.psi) if (!r || x.pos <= pos) r = x; return r ? r.buf : null; }
 
   /** Goes through the packets of a new piece for the clock, the tables and the keyframes. */
   scan(buf, pos, now, mt) {
+    if (this.rest) { pos -= this.rest.length; buf = Buffer.concat([this.rest, buf]); this.rest = null; }
     let i = (PACKET - (pos - (this.phase ?? pos)) % PACKET) % PACKET;
     const lined = (k) => buf[k] === 0x47 && (k + PACKET >= buf.length || buf[k + PACKET] === 0x47);
     if (this.phase == null || (i < buf.length && !lined(i))) {
@@ -125,7 +134,7 @@ class Run {
       this.phase = pos + i;
     }
     for (; i + PACKET <= buf.length; i += PACKET) {
-      if (buf[i] !== 0x47) { this.phase = null; return; }
+      if (buf[i] !== 0x47) { this.phase = null; this.open = null; return; }
       const pid = ((buf[i + 1] & 0x1f) << 8) | buf[i + 2], begins = buf[i + 1] & 0x40, afc = (buf[i + 3] >> 4) & 3;
       let p = i + 4, random = false;
       if (afc & 2) {
@@ -137,8 +146,13 @@ class Run {
       if (!(afc & 1) || p >= i + PACKET) continue;
       if (pid === 0) { if (begins) this.table(buf.subarray(i, i + PACKET), pos + i, p - i); continue; }
       if (pid === this.pmtPid) { this.pmt(buf.subarray(i, i + PACKET), pos + i, begins); continue; }
-      if (begins && buf[p] === 0 && buf[p + 1] === 0 && buf[p + 2] === 1 && (buf[p + 3] & 0xf0) === 0xe0 && (random || opens(buf, p + 9 + buf[p + 8], i + PACKET))) this.mark(pos + i, true);
+      if (begins && buf[p] === 0 && buf[p + 1] === 0 && buf[p + 2] === 1 && (buf[p + 3] & 0xf0) === 0xe0 && (random || opens(buf, p + 9 + buf[p + 8], i + PACKET))) { this.mark(pos + i, true); this.open = { m: this.marks[this.marks.length - 1], pid, n: 0, b: Buffer.alloc(0) }; p += 9 + buf[p + 8]; }
+      else if (!this.open || this.open.pid !== pid) continue; else if (begins) { this.open = null; continue; }
+      // (its first slice says whether it's whole in itself: often some packets on, after the headers and the captions)
+      const o = this.open; if (p < i + PACKET) o.b = Buffer.concat([o.b, buf.subarray(p, i + PACKET)]);
+      const w = o.m ? says(o.b) : false; if (w != null || ++o.n > 24) { if (w && o.m) o.m.whole = true; this.open = null; }
     }
+    if (i < buf.length) this.rest = Buffer.from(buf.subarray(i));
   }
   table(pkt, pos, at) {
     const s = at + pkt[at] + 1;   // (past the pointer field: table id, length, stream id, version, section numbers, then program -> pid)
@@ -240,10 +254,12 @@ class Tape {
   runOf(src, epoch, pos) { return this.failed ? null : this.runs.find((r) => of(r, src, epoch) && pos >= r.start && pos <= r.end) || null; }
   /** Where the moment `t` is: { run, pos }, at a picture that can be started from (the one before it, or with `after` the next one).
    *  Before all of it: the oldest there is. */
-  find(t, after = false) {
+  find(t, after = false, whole = false) {
     if (this.failed) return null;
     const r = this.runs.find((x) => x.t1 != null && x.t1 > t && x.bytes > 0); if (!r) return null;
-    return { run: r, pos: after ? r.keyAfter(t) : r.posAt(Math.max(t, r.t0)) };
+    if (after) return { run: r, pos: r.keyAfter(t, whole) };
+    const pos = r.posAt(Math.max(t, r.t0), whole), at = r.timeAt(pos);
+    return { run: r, pos, lead: at == null ? 0 : Math.max(0, Math.min(WHOLE_WITHIN, t - at)) / 1000 };   // (lead: how much of what's sent comes before that moment, s)
   }
   after(run) { const i = this.runs.indexOf(run); return i < 0 ? this.runs.find((r) => r.bytes) || null : this.runs[i + 1] || null; }
 

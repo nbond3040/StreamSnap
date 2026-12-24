@@ -39,6 +39,15 @@ test('align: the join carries on exactly where the other stream left off', async
   const t0 = Math.min(...bp.slice(0, 30).map((p) => p.pts));
   assert.ok(Math.abs(t0 + j.overlap - aEnd) < 0.05, `joins ${((t0 + j.overlap - aEnd) * 1000).toFixed(0)} ms off`);
   assert.ok(j.aheadBy > 15, 'B is ahead of where A left off');
+  // with seconds in hand, from a picture that is whole in itself, if there is one near enough (here all of them are, so the same one)
+  assert.deepEqual(await align.joinPoint(A, B, { room: 10 }), j);
+  // and where only every sixth keyframe is, that one, as far as the seconds in hand go
+  const rl = path.join(dir, 'r.ts');
+  execFileSync('ffmpeg', ['-v', 'error', '-i', ts, '-t', '50', '-c:v', 'libx264', '-preset', 'veryfast', '-refs', '4', '-bf', '3', '-g', '25', '-force_key_frames', 'expr:gte(t,n_forced*6)', '-forced-idr', '1',
+    '-x264-params', 'scenecut=0:b-adapt=0:open-gop=1:b-pyramid=2', '-c:a', 'copy', '-f', 'mpegts', rl]);
+  const R = fs.readFileSync(rl), { places } = require('../src/lib/tsguard'), whole = places(R).filter((x) => x.whole).map((x) => x.pos), any = await align.joinPoint(A, R), own = await align.joinPoint(A, R, { room: 12 });
+  assert.ok(whole.includes(own.pos) && own.overlap > any.overlap && own.overlap <= 12, JSON.stringify([any, own]));
+  assert.deepEqual(await align.joinPoint(A, R, { room: 0.5 }), any);
   // the background check: same broadcast, and how far ahead; a different one (other audio) doesn't line up; too little: can't tell
   const l = await align.lineup(A, B);
   assert.ok(l.same && Math.abs(l.aheadBy - j.aheadBy) < 0.5, JSON.stringify(l));

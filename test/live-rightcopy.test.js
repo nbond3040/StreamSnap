@@ -145,7 +145,7 @@ function feedWith(opts = {}) {
     MediaSource, window: { MediaSource }, AbortController, clearInterval() {}, clearTimeout() {}, setTimeout, setInterval: (f, ms) => { ticks[ms] = f; return ms; },
     Date: class extends Date { static now() { return now; } }, Diag: { log: (type, f) => logs.push({ type, ...f }) },
     URL: { createObjectURL(ms) { source = ms; return 'blob:x'; }, revokeObjectURL() {} },
-    fetch: async (u) => { urls.push(u); return { ok: true, headers: { get: (k) => (k === 'x-segment-seconds' ? '10' : k === 'x-at' && opts.at ? String(opts.at) : null) }, body: { getReader: () => ({ read: () => new Promise((ok) => { give = () => ok({ value: new Uint8Array(70000), done: false }); }), cancel: async () => { cancelled++; } }) } }; },
+    fetch: async (u) => { urls.push(u); return { ok: true, headers: { get: (k) => (k === 'x-segment-seconds' ? '10' : k === 'x-at' && opts.at ? String(opts.at) : k === 'x-lead' && opts.lead ? String(opts.lead) : null) }, body: { getReader: () => ({ read: () => new Promise((ok) => { give = () => ok({ value: new Uint8Array(70000), done: false }); }), cancel: async () => { cancelled++; } }) } }; },
   };
   vm.runInNewContext(fs.readFileSync(require.resolve('../public/msefeed'), 'utf8'), box);
   box.LiveFeed.mimeOf = () => 'video/mp4';
@@ -187,6 +187,32 @@ test('where the server closed up a hole, what is on screen was broadcast that mu
   assert.deepEqual([when(7), when(9), when(20)], [7000, 13000, 26000]);
   f.feed.cuts({ at: 1, list: [[3, 9]] }); f.feed.cuts(null); assert.equal(when(20), 26000, 'another response’s, or none');
   f.feed.stop();
+});
+
+test('what is sent begins a little before the moment asked for: the player goes to that moment once it is there, and not before', async () => {
+  const f = feedWith({ at: 5_000_000, lead: 4.5, from: 5_000_000 }); await f.settle(); f.video.paused = true;
+  await f.second(3); assert.equal(f.video.currentTime, 0, 'not loaded yet');
+  assert.equal(f.feed.at, 5_004_500, 'where it is going, meanwhile');
+  await f.second(3); await f.settle(); assert.ok(Math.abs(f.video.currentTime - 4.51) < 0.001, `${f.video.currentTime}`);
+  assert.equal(Math.round(f.feed.at / 100), 50045);
+  f.feed.stop();
+  const g = feedWith({ at: 5_000_000 }); await g.settle(); g.video.paused = true; await g.second(6); assert.ok(g.video.currentTime < 0.1, 'nothing before it: from its beginning'); g.feed.stop();
+});
+
+test('carrying on in a broadcast with two kinds of keyframes: from the last whole one, laid over what the player has in hand, as far as that goes', (t) => {
+  const r = require('child_process').spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=160x90:r=30:d=18', '-c:v', 'libx264', '-preset', 'veryfast', '-refs', '4', '-bf', '3', '-g', '30', '-force_key_frames', 'expr:gte(t,n_forced*6)', '-forced-idr', '1',
+    '-x264-params', 'scenecut=0:b-adapt=0:open-gop=1:b-pyramid=2', '-pix_fmt', 'yuv420p', '-f', 'mpegts', 'pipe:1'], { maxBuffer: 1e8 });
+  if (r.status) return t.skip('ffmpeg with libx264 not available');
+  const s = session(t, GAME, []), a = s.active, b = r.stdout, step = 188 * 31, now = Date.now(), l = require('../src/lib/tsguard').places(b, true), whole = l.filter((x) => x.whole);
+  a.ring.length = 0; for (let i = 0, n = 0; i < b.length; i += step) { const buf = b.subarray(i, i + step); a.ring.push({ n: n++, t: now, mt: now - 18000 * (1 - i / b.length), buf, epoch: a.epoch, end: i + buf.length }); }
+  a.n = a.ring.length;
+  const at = (secs) => l.find((x) => (x.pts - l[0].pts) / 90000 >= secs - 0.001), byte = (x) => x.n * step + x.off, near = (x, y) => Math.abs(x - y) < 0.3;
+  const back = s.stepBack(a, at(9).pos, 30); assert.equal(byte(back), whole[1].pos); assert.ok(near(back.overlap, 3), `${back.overlap}`);
+  assert.equal(s.stepBack(a, at(9).pos, 5), null, 'too little in hand to repeat 3 s, and the next is 3 s off: from there, then');
+  const on = s.stepBack(a, at(10.5).pos, 5); assert.equal(byte(on), whole[2].pos, 'the next one comes soon enough'); assert.equal(on.overlap, 0);
+  assert.equal(s.stepBack(a, whole[1].pos, 30), null, 'a whole one is next anyway');
+  live.probes.set(a.key, { at: now, info: { video: 'mpeg2video', audio: 'aac', fps: 30 } }); t.after(() => live.probes.delete(a.key));
+  assert.equal(s.stepBack(a, at(9).pos, 30), null, 'converted: that can begin anywhere');
 });
 
 test('the copy playing keeps lacking stretches: over to the backup if that one has clearly more, once a minute at most', (t) => {
