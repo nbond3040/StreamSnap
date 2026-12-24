@@ -2,7 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { settings, providerList, browse } = require('../mobile/catalog');
-const { indexChannels, networks, feedsFor, bufferOptions, startOptions, library, changeProvider, progress, compact, rowsOf, channels, find,
+const { indexChannels, networks, feedsFor, bufferOptions, behindLive, startOptions, library, changeProvider, progress, compact, rowsOf, channels, find,
   schedule } = require('../mobile/model');
 const sports = require('../mobile/sportsdata');
 const primary = { base: 'https://tv.example', user: 'a', pass: 'demo' };
@@ -69,9 +69,12 @@ test('event feeds with the same matchup appear together', async () => {
 
 test('a live start plays after a second and a half, then builds the cushion the setting asks for', () => {
   assert.equal(startOptions('stable').minBufferForPlayback, 1.5);
-  assert.equal(bufferOptions('stable').maxBufferBytes, 64 * 1024 * 1024);
+  assert.equal(bufferOptions('stable').maxBufferBytes, 96 * 1024 * 1024);
   assert.ok(bufferOptions('stable').preferredForwardBufferDuration > bufferOptions('quick').preferredForwardBufferDuration);
   assert.equal(startOptions('stable').preferredForwardBufferDuration, bufferOptions('stable').preferredForwardBufferDuration);
+  // how far behind live, as on the computer (Distance from live), and always room to load that much
+  assert.deepEqual(['quick', 'balanced', 'stable'].map(behindLive), [30, 45, 55]);
+  for (const x of ['quick', 'balanced', 'stable']) assert.ok(bufferOptions(x).preferredForwardBufferDuration >= behindLive(x));
 });
 
 test('resume is per episode, completed items stay watched and no stream secrets are stored', () => {

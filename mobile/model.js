@@ -97,12 +97,15 @@ function feedsFor(index, channel) {
   return [own, ...copies.filter(c => c.id !== own?.id)].filter(Boolean)
     .map(c => ({ ...c, label: channel.start || channel.title ? c.name : channel.label || c.name }));
 }
-const buffers = { quick: [10, 2], balanced: [20, 4], stable: [30, 5] };
+// seconds: to load ahead, to have before playing on, and behind live (that much is in hand when the Wi-Fi or a provider drops out)
+const buffers = { quick: [40, 2, 30], balanced: [55, 4, 45], stable: [65, 5, 55] };
 function bufferOptions(preset) {
   const [preferredForwardBufferDuration, minBufferForPlayback] = buffers[preset] || buffers.stable;
-  return { preferredForwardBufferDuration, minBufferForPlayback, maxBufferBytes: 64 * 1024 * 1024,
+  return { preferredForwardBufferDuration, minBufferForPlayback, maxBufferBytes: 96 * 1024 * 1024,
     prioritizeTimeOverSizeThreshold: false, waitsToMinimizeStalling: true };
 }
+/** How far behind live a channel plays (s). */
+const behindLive = preset => (buffers[preset] || buffers.stable)[2];
 /** Until the first picture: play as soon as a second and a half is in, rather than the preset's five (it fills up while playing). */
 const startOptions = preset => ({ ...bufferOptions(preset), minBufferForPlayback: 1.5 });
 const tag = ep => ep ? 'S' + ep.season + ' E' + ep.episode : '';
@@ -137,5 +140,5 @@ function bestSource(rows, release) {
   if (!rows?.length) return null;
   return (release && rows.find(r => r.subtitle === release)) || rows[0];
 }
-module.exports = { bestSource, slices, indexChannels, networks, rowsOf, isSaved, groups, channels, find, schedule, feedsFor, bufferOptions, startOptions,
+module.exports = { bestSource, slices, indexChannels, networks, rowsOf, isSaved, groups, channels, find, schedule, feedsFor, bufferOptions, startOptions, behindLive,
   tag, mediaId, compact, progress, library, changeProvider };

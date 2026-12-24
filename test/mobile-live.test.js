@@ -23,7 +23,7 @@ async function pass(ms) {
 function setup(world = {}) {
   const log = [], w = { answer: {}, conn: { 0: { active: 0, max: 1 }, 1: { active: 0, max: 1 } }, ...world };
   const e = engine.createEngine({ clock, log: (type, f) => log.push({ type, ...f }), change: () => {}, provider: (c) => ['Alpha', 'Beta'][c.slot], failover: () => w.failover !== false,
-    ask: async (c) => w.answer[c.id] || w.answer[c.slot] || { kind: 'live', status: 200, active: 1, max: 1 }, connections: async (c) => w.conn[c.slot] });
+    ask: async (c) => w.answer[c.id] || w.answer[c.slot] || { kind: 'live', status: 200, active: 1, max: 1 }, connections: async (c) => w.conn[c.slot], online: async () => (w.online === undefined ? true : w.online), inside: (c) => !!c.near });
   return { e, w, log, on: () => `${e.state.view} ${e.state.channel && e.state.channel.id}` };
 }
 /** Watch for `s` seconds, then the player gives up. */
@@ -232,4 +232,36 @@ test('a broadcast that ended says so', async () => {
   assert.equal(x.on(), 'play 0:1');   // (some finish the playlist by mistake)
   x.e.failed({ ended: true, playedS: 0 }); await settled();
   assert.equal(x.e.state.text, engine.ENDED);
+});
+
+test('the phone itself is offline: nobody blamed, no move, the card says so, and it goes on by itself where it was', async () => {
+  const x = setup({ answer: { 0: { kind: 'network' }, 1: { kind: 'network' } }, conn: {}, online: false });
+  x.e.start(A, [A, A2, B]); x.e.playing(1000); await pass(60000);
+  for (let i = 1; i <= 8 && x.e.state.view === 'play'; i++) { await pass(1000); x.e.waiting(i * 1000, true); await settled(); }
+  assert.equal(x.on(), 'outage 0:1'); assert.equal(x.e.state.home, true); assert.equal(x.e.state.moved, null);
+  await pass(60000); assert.equal(x.on(), 'outage 0:1');
+  x.w.online = true; x.w.conn = { 0: { active: 0, max: 1 }, 1: { active: 0, max: 1 } }; x.w.answer = {};
+  await pass(3100); assert.equal(x.on(), 'play 0:1', 'the same copy as before'); x.e.playing(900);
+  assert.equal(history.reliability(0).incidents + history.reliability(1).incidents, 0);
+  // the same when the player gives up first, or a channel is slow to start
+  x.w.online = false; x.w.conn = {}; x.w.answer = { 0: { kind: 'network' } };
+  await dies(x, 60); assert.equal(x.on(), 'outage 0:1'); assert.equal(x.e.state.home, true);
+  engine._reset(); const y = setup({ online: false, conn: {} }); y.e.start(A, [A, A2, B]); y.e.waiting(12000, false); await settled(); assert.equal(y.on(), 'outage 0:1');
+});
+
+test('offline, and then it’s the provider: the card changes, and another provider that answers takes over', async () => {
+  const x = setup({ answer: { 0: { kind: 'network' } }, conn: {}, online: false });
+  x.e.start(A, [A, B]); await dies(x, 60); assert.equal(x.e.state.home, true);
+  x.w.online = true; await pass(3100); assert.equal(x.e.state.view, 'outage'); assert.equal(x.e.state.home, false);
+  x.w.conn = { 1: { active: 0, max: 1 } }; await pass(3100); assert.equal(x.on(), 'play 1:7');
+  // it can't be told: as before
+  engine._reset(); const y = setup({ answer: { 0: { kind: 'network' } }, online: null }); y.e.start(A, [A, B]); await dies(y, 60); assert.equal(y.on(), 'play 1:7');
+});
+
+test('what comes from the home network plays without the internet', async () => {
+  const near = { id: '0:9', slot: 0, name: 'WABC', label: 'ABC', near: true }, far = { id: '1:9', slot: 1, name: 'US: ABC', label: 'ABC' };
+  const x = setup({ answer: { 1: { kind: 'network' } }, conn: {}, online: false });
+  x.e.start(far, [far, near], { first: far }); await dies(x, 60); assert.equal(x.on(), 'play 0:9');
+  engine._reset(); const y = setup({ answer: { 0: { kind: 'network' } }, conn: {}, online: false });
+  y.e.start(near, [near]); await dies(y, 60); assert.equal(y.e.state.view, 'outage'); assert.equal(y.e.state.home, false, 'the tuner, not the internet');
 });

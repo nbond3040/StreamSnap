@@ -20,9 +20,11 @@ npx expo prebuild --no-install
 - `render-test/` runs the app's screens in Node with the native modules replaced by fakes: the film player, the live player (moving to another copy, waiting for a connection, outages), Home, Live TV and appearance. Run `npm install && npm test` there. No emulator is needed.
 - If Gradle fails with HTTP 429 from `repo.maven.apache.org`, Maven Central is rate-limiting you. Retry, or point Gradle at the `repo1.maven.org` mirror with an init script in `~/.gradle/init.d/`.
 
+`native/install.js` runs after `npm ci` and adds `native/LiveLine.kt` to expo-video, which is then built from source: how far behind live a channel plays, dead lines noticed after five seconds, and a new line at once when the phone changes networks.
+
 `withPipActivity.js` lets the activity handle the window changes that picture-in-picture causes, so entering it does not restart the app. The Expo plugin in `withProviderHttp.js` enables native HTTP transport for user-supplied servers. The native setting applies to the app as a whole. StreamSnap checks the per-provider switch before making Xtream requests or opening a live source. Keep HTTPS for other services. The iOS App Transport Security exception may require justification during App Store review.
 
-## Using version 0.7.0
+## Using version 0.7.2
 
 On Android, install the APK over any earlier version with the same package name and signing certificate: logins, favorites, history and downloads stay. Changing a provider's server or username clears only that provider's favorites and recent channels. Uninstalling deletes everything.
 
@@ -35,15 +37,16 @@ The app looks and works like the desktop app. On a phone the places are along th
 3. The Lineup is the numbered list of US networks, the same numbers as on the desktop. The other tabs are Games tonight, Favorites, Recent, a tab per kind of channel, and All channels. All channels leaves out event slots, local stations, 24/7 channels and other countries until you turn on **Show every channel** in its group list, where you can also hide groups. On a tablet the guide is a timeline.
 4. Press and hold a channel, or open its menu, for its schedule and to add it to your favorites.
 
-What happens when a channel stops, the same rules as the desktop's simple mode (`liveengine.js`):
+What happens when a channel stops (`liveengine.js`):
 
 - One stream plays at a time and nothing runs beside it, so an account with one connection is enough.
 - A hiccup is ridden out. The player starts the same channel again before it looks elsewhere.
 - When a stream really dies, the app asks the provider why, and moves to another copy of the same channel or game. It says so, and one tap goes back. A copy that failed isn't tried again for 5 minutes, and it moves at most 4 times in 10 minutes. Settings → Live TV turns this off.
 - When every connection of the account is in use, it waits for a free one and starts by itself. After 8 seconds it uses the other provider's copy if there is one.
+- When the phone itself has no internet, a card says so. No provider is blamed and it moves nowhere: the same channel goes on by itself. To find out, the app asks three big public name servers whether they answer (`net.js`); nothing about you goes there.
 - When nobody answers, a card says so, and the channel starts again by itself as soon as a provider does. Asking takes no connection.
 
-Cushion is how far ahead the app loads: up to 30 seconds (Stable), 20 (Balanced) or 10 (Close to live). A channel starts after a second and a half and fills the rest while it plays. Android plays HLS, or continuous MPEG-TS for a channel that has no HLS. iOS needs HLS.
+Distance from live is how far behind live a channel plays, and so how much is in hand when a provider or the Wi-Fi drops out: about 55 seconds (Extra stable), 45 (Balanced) or 30 (Close), the same as on the computer. A channel still starts after a second and a half. A provider that lists less than that, or sends the channel as MPEG-TS, sets its own limit. Android plays HLS, or continuous MPEG-TS for a channel that has no HLS. iOS needs HLS.
 
 In the player: held upright, the channels are below the picture; on its side, the info bar has the channel's number, what's on and the controls. Swipe up or down on the picture for the next or previous channel. After a pause it shows how far behind live you are; **Go live** catches up. More has Refresh the stream, the other provider and the other copies. The stream stops when you leave the app, unless picture in picture is on, and starts again when you return.
 

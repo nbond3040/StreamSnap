@@ -1,13 +1,14 @@
 {
   "name": "streamsnap-mobile",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "private": true,
   "main": "expo/AppEntry",
   "scripts": {
     "start": "expo start",
     "android": "expo run:android",
     "ios": "expo run:ios",
-    "bundle": "expo export --platform all"
+    "bundle": "expo export --platform all",
+    "postinstall": "node native/install.js"
   },
   "dependencies": {
     "@expo/vector-icons": "^15.1.1",
@@ -28,5 +29,14 @@
     "react-native": "0.81.5",
     "react-native-safe-area-context": "~5.6.0",
     "react-native-url-polyfill": "^3.0.0"
+  },
+  "expo": {
+    "autolinking": {
+      "android": {
+        "buildFromSource": [
+          "expo-video"
+        ]
+      }
+    }
   }
 }

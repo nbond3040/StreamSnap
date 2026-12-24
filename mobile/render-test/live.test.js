@@ -132,6 +132,27 @@ test('live: when nobody answers it says so and comes back by itself', async t =>
   has(s.r, /Playing/);
 });
 
+test('live: this phone is offline: it says that, blames no provider, and goes on by itself', async t => {
+  const state = {};
+  providers(t, state);
+  const s = live(t);
+  await settle();
+  await picture(t, last(), 8);
+  for (const host of ['alpha', 'beta', '1', '8', '9']) state[host] = { down: true };
+  fail(last(), 'Unable to connect');
+  await tick(t, 5000);
+  has(s.r, /Your internet is down/);
+  has(s.r, /goes on by itself/);
+  has(s.r, /answering/, false);
+  for (const host of Object.keys(state)) delete state[host];
+  const before = video._players.length;
+  await tick(t, 6000);
+  assert.ok(video._players.length > before, 'started again');
+  await picture(t);
+  has(s.r, /Playing, Alpha/);
+  has(s.r, /stopped sending/, false);
+});
+
 test('live: behind live after a pause, one tap returns to it', async t => {
   providers(t, {});
   const s = live(t);

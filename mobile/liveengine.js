@@ -9,6 +9,7 @@
        after 8 seconds plays the other provider's copy instead
      - the provider answers but the player gave up: started once more, then the next copy
      - nobody answers: a card that asks every few seconds (that takes no connection) and starts the channel again by itself
+     - the phone has no internet itself: the same card, saying so. No copy is left or passed over for it, and no provider blamed
    The other provider's copies come first, one that failed isn't tried again for 5 minutes, and it moves at most 4 times in 10
    minutes. It only ever moves between copies of what was picked, never to another channel. */
 const marks = require('../src/lib/chanmarks');
@@ -39,11 +40,12 @@ const demote = (feeds, now = Date.now()) => [...feeds.filter((c) => !bad(c.id, n
 /**
  * @param ask         async (channel, signal) => { kind: live | placeholder | refused | missing | not-hls | error | network, status, active, max }
  * @param connections async (channel, signal) => { active, max } | null   the account's count; null or a throw: no answer
+ * @param online      async (signal) => true | false | null: has this phone any internet? (null: can't tell)   @param inside  (channel) => it comes from the home network
  * @param change      (state) => void, called with every new state:
- *   { view: 'tune' | 'play' | 'wait' | 'outage' | 'error', channel, ts, run, attempt, since, active, max, both, text, moved }
+ *   { view: 'tune' | 'play' | 'wait' | 'outage' | 'error', channel, ts, run, attempt, since, active, max, both, home, text, moved }
  *   Only 'play' has a player on screen. A new `run` is a new player.
  */
-function createEngine({ ask, connections, change, log = () => {}, label = (c) => c.label || c.name, provider = (c) => `Provider ${c.slot + 1}`, failover = () => true,
+function createEngine({ ask, connections, online = async () => null, inside = () => false, change, log = () => {}, label = (c) => c.label || c.name, provider = (c) => `Provider ${c.slot + 1}`, failover = () => true,
   android = true, clock = { now: () => Date.now(), set: (fn, ms) => setTimeout(fn, ms), clear: (t) => clearTimeout(t) } }) {
   const now = () => clock.now();
   let st = { view: 'tune', channel: null, ts: false, run: 0, attempt: 0, moved: null };
@@ -137,9 +139,10 @@ function createEngine({ ask, connections, change, log = () => {}, label = (c) =>
     // stopped, and the provider isn't answering at all (asked twice, by its account call: that takes no connection): not worth 20 s
     if (ms >= DEAD_MS && (!stall || (!stall.busy && now() - stall.at >= 3000))) {
       stall = stall || { fails: 0 }; stall.busy = true;
-      const s = stall, a = await question(connections, mine);
+      const s = stall, a = await question(async (c, signal) => { const up = here(c, signal); return await connections(c, signal).catch(() => null) || { cut: (await up) === false }; }, mine);
       if (!a || stall !== s) return;
-      s.busy = false; s.at = now(); s.fails = a.r ? 0 : s.fails + 1;
+      if (a.r && a.r.cut) return cutOff(mine, playedS);
+      s.busy = false; s.at = now(); s.fails = a.r && a.r.cut == null ? 0 : s.fails + 1;
       if (s.fails >= 2) return failed({ reason: 'The provider stopped answering', playedS, network: true });
     }
     if (st.view !== 'play') return;
@@ -164,11 +167,20 @@ function createEngine({ ask, connections, change, log = () => {}, label = (c) =>
       if (again) { fo.endedAt = now(); return play(mine, { attempt: st.attempt + 1 }); }   // (some finish one by mistake and carry on)
       return move(mine, 'stopped', playedS) || fail(ENDED);
     }
-    if (slow) return move(mine, 'failed', 0, true) || play(mine);
+    if (slow) {
+      const a = await question((c, signal) => here(c, signal), mine);
+      if (!a) return;
+      if (a.r === false) return cutOff(mine, 0);
+      return move(mine, 'failed', 0, true) || play(mine);
+    }
     if (frozen && move(mine, 'frozen', playedS)) return;
     if (network) { silent.set(mine.slot, now()); return move(mine, 'stopped', playedS, true) || offline(mine); }
-    const a = await question(ask, mine);
+    const a = await question(async (c, signal) => {
+      const up = here(c, signal), d = await ask(c, signal).catch(() => null) || { kind: 'network' };
+      return d.kind === 'network' ? { ...d, cut: (await up) === false } : d;
+    }, mine);
     if (!a) return;
+    if (a.r && a.r.cut) return cutOff(mine, playedS);
     const d = a.r || { kind: 'network' }, full = d.max > 0 && d.active >= d.max;
     answers.set(mine.id, { kind: d.kind, at: now() });
     if (d.kind === 'network' && !full) silent.set(mine.slot, now()); else silent.delete(mine.slot);
@@ -222,18 +234,27 @@ function createEngine({ ask, connections, change, log = () => {}, label = (c) =>
     });
   }
 
-  /** The internet, or every provider that has this channel, is down. */
-  function offline(mine, busy = false) {
-    const to = fo.origin || mine;
-    if (!outage) { outage = { since: now(), n: 0 }; log('live.outage', { ch: label(to) }); }
+  /** (what comes from the home network plays without the internet) */
+  const here = (c, signal) => (inside(c) ? Promise.resolve(true) : Promise.resolve(online(signal)).catch(() => null));
+  /** This phone has no internet. Whoever sent the channel isn't to blame, and the others are as far away: it stays, and goes on by itself. */
+  function cutOff(mine, playedS) {
+    const near = others(mine).find((c) => inside(c) && usable(c));
+    log('live.cutoff', { ch: label(mine), playedS, near: near ? label(near) : undefined });
+    if (near && failover()) return play(near, { attempt: st.attempt + 1 });
+    offline(mine, false, true);
+  }
+  /** The internet (`home`: this phone's own), or every provider that has this channel, is down. */
+  function offline(mine, busy = false, home = false) {
+    const to = home ? mine : fo.origin || mine;
+    if (!outage) { outage = { since: now(), n: 0 }; log('live.outage', { ch: label(to), home }); }
     if (now() - outage.since > OUTAGE_MS) { log('live.outage.end', { ch: label(to), back: false }); outage = null; return fail('Couldn’t reach your provider. Check the connection.'); }
     const sides = [to, ...copies].filter((c, i, a) => a.findIndex((x) => x.slot === c.slot) === i);   // one copy of it on each provider
-    set({ view: 'outage', channel: to, since: outage.since, both: sides.length > 1 });
+    set({ view: 'outage', channel: to, since: outage.since, both: sides.length > 1, home });
     const check = async () => {
-      const a = await question((c, signal) => Promise.all(sides.map((x) => connections(x, signal).catch(() => null))), to);
+      const a = await question(async (c, signal) => { const up = here(c, signal), list = await Promise.all(sides.map((x) => connections(x, signal).catch(() => null))); return { list, cut: !list.some(Boolean) && (await up) === false }; }, to);
       if (!a) return;
-      const i = a.r ? a.r.findIndex(Boolean) : -1;
-      if (i < 0) return offline(mine);
+      const i = a.r ? a.r.list.findIndex(Boolean) : -1;
+      if (i < 0) return offline(mine, false, a.r ? a.r.cut : home);
       outage.n++;   // (it answers, but the stream may still not come: each try after that waits longer)
       log('live.outage.back', { ch: label(to), slot: sides[i].slot + 1, secs: Math.round((now() - outage.since) / 1000), attempt: outage.n });
       const was = fo; fo = fresh(); fo.origin = was.origin; autos = []; answers.clear(); silent.clear();
@@ -270,14 +291,14 @@ function createEngine({ ask, connections, change, log = () => {}, label = (c) =>
     get elsewhere() { return st.channel ? copies.find((c) => c.slot !== st.channel.slot) || null : null; },
     refresh() { if (!st.channel) return; log('live.refresh', { ch: label(st.channel) }); autos = []; fo.retries = 0; fo.sameAt = 0; outage = null; waits.delete(st.channel.id); answers.delete(st.channel.id); play(fo.ended && fo.origin ? fo.origin : st.channel, { attempt: 1 }); },
     /** The button on the outage card. */
-    tryNow() { if (st.view === 'outage') { settle(); offline(st.channel, true); } else this.refresh(); },
+    tryNow() { if (st.view === 'outage') { settle(); offline(st.channel, true, st.home); } else this.refresh(); },
     /** The app went to the background (the player is let go), and came back. */
     sleep() { if (asleep) return; asleep = true; settle(); },
     wake() {
       if (!asleep) return;
       asleep = false;
       if (st.view === 'error') return;
-      if (st.view === 'outage') { outage.since = now(); return offline(st.channel, true); }
+      if (st.view === 'outage') { outage.since = now(); return offline(st.channel, true, st.home); }
       if (st.channel) play(st.channel, { attempt: 1 });
     },
     stop() { settle(); clock.clear(movedTimer); dead = true; history.flush(); },

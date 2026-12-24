@@ -8,9 +8,10 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { createEngine } from './liveengine';
 import { connections, diagnoseLive, liveSource, providerName } from './catalog';
 import { log } from './diag';
+import { online } from './net';
 import { account, nextOn, nowOn, peek, useListings } from './epg';
 import { ChannelRow, Schedule } from './Live';
-import { bufferOptions, startOptions } from './model';
+import { behindLive, bufferOptions, startOptions } from './model';
 import { get as measured, label as quality } from '../src/lib/chanmarks';
 import { chanName } from '../public/gamelook';
 import { Captions, JUMP, Jumped, Pick, PlayerButton, Surface, Tracks, clean, glass, useActive, useCaptionSize, useControls, useImmersive, useJump, useOrientation } from './player-parts';
@@ -44,8 +45,14 @@ export function Moving({ style }) {
 
 /** The player itself, one per start: it tells the engine what it sees and is gone when the engine moves on. */
 function Stream({ cfg, channel, ts, attempt, engine, paused, fit, view, pip, item, onPlayer, onPicture, onStall, onInfo, onPip }) {
-  const player = useVideoPlayer(liveSource(account(cfg, channel), channel.stream, ts), p => {
+  const source = useMemo(() => {
+    const s = liveSource(account(cfg, channel), channel.stream, ts);
+    // (how far behind live: the player on Android takes it from here, native/LiveLine.kt, and keeps it to itself)
+    return android && s.contentType === 'hls' ? { ...s, headers: { ...s.headers, 'x-live-offset': String(behindLive(cfg.buffer)) } } : s;
+  }, []);
+  const player = useVideoPlayer(source, p => {
     p.bufferOptions = startOptions(cfg.buffer);
+    if (!android && !ts) p.targetOffsetFromLive = behindLive(cfg.buffer);
     p.keepScreenOnWhilePlaying = true;
     p.play();
   });
@@ -137,9 +144,10 @@ function StateCard({ st, name, cfg, act, others, upright }) {
   const [, tick] = useState(0), c = upright ? C : CD, who = providerName(cfg, st.channel.slot);
   useEffect(() => { const t = setInterval(() => tick(n => n + 1), 1000); return () => clearInterval(t); }, []);
   const wait = st.view === 'wait', out = st.view === 'outage';
-  const title = wait ? 'Waiting for a free connection' : out ? (st.both ? 'Neither provider is answering' : `${who} isn’t answering`) : `${name} isn’t playing`;
+  const title = wait ? 'Waiting for a free connection' : out ? (st.home ? 'Your internet is down' : st.both ? 'Neither provider is answering' : `${who} isn’t answering`) : `${name} isn’t playing`;
   const text = wait ? `${who} counts ${st.max ? `${st.active} of its ${st.max}` : 'all its'} connection${st.max === 1 ? '' : 's'} as in use: another device, StreamSnap on your computer, or the last channel, `
     + `which it keeps counting for up to a minute. ${name} starts as soon as one is free.`
+    : out && st.home ? `${name} goes on by itself as soon as this phone is back online. Check its Wi-Fi or mobile data.`
     : out ? `${name} starts again by itself as soon as ${st.both ? 'one' : 'it'} does. Check this phone’s own connection too. StreamSnap asks every few seconds, and that takes no connection.` : st.text;
   return <View style={{ backgroundColor: upright ? c.s0 : CD.s1, borderRadius: 20, padding: upright ? 18 : 24, gap: 10, width: '100%', maxWidth: 560 }}>
     <View style={[s.spaced, { alignItems: 'flex-start' }]}>
@@ -162,7 +170,8 @@ export default function LivePlayer({ cfg, session, close, select, favorite, save
   const setup = useRef(cfg); setup.current = cfg;
   const [st, change] = useState({ view: 'tune', channel: session.feeds[0] || item, run: 0, attempt: 1, moved: null });
   const [engine] = useState(() => createEngine({ change, log, android, label: nameOf, provider: c => providerName(setup.current, c.slot), failover: () => setup.current.failover,
-    ask: (c, signal) => diagnoseLive(account(setup.current, c), c.stream, signal), connections: (c, signal) => connections(account(setup.current, c), signal) }));
+    ask: (c, signal) => diagnoseLive(account(setup.current, c), c.stream, signal), connections: (c, signal) => connections(account(setup.current, c), signal), online }));
+  useEffect(() => { online().catch(() => {}); }, []);   // (do those answer here at all? See net.js)
   useEffect(() => { engine.start(session.first || item, session.feeds, { ordered: session.ordered, first: session.first }); }, [session]);
   useEffect(() => () => engine.stop(), []);
   const pip = useRef(false), [inPip, setPip] = useState(false);

@@ -164,8 +164,8 @@ export default function Settings({ cfg, save, data, edit, look, downloads, page:
         {two && <Text style={s.text}>Each channel starts on whichever provider has been sending it best, by picture and by how rarely it stops. Neither one is the main one.</Text>}
         <View style={rows}>
           {toggle('failover', 'Move to another copy when a stream dies', 'Only then: a short hiccup is ridden out. It stays on the same channel or game, and says so.')}
-          <Setting title="Cushion" text={{ stable: 'Up to 30 seconds ahead: rides out most hiccups at the provider.', balanced: 'Up to 20 seconds ahead.', quick: 'Up to 10 seconds ahead: closest to live.' }[draft.buffer]} stack last>
-            {options('buffer', [['stable', 'Stable'], ['balanced', 'Balanced'], ['quick', 'Close to live']], 'Cushion')}</Setting>
+          <Setting title="Distance from live" text={{ stable: 'About 55 seconds behind live: rides out most gaps at the provider and Wi-Fi that drops out.', balanced: 'About 45 seconds behind live.', quick: 'About 30 seconds behind live, with the least in hand.' }[draft.buffer]} stack last>
+            {options('buffer', [['stable', 'Extra stable'], ['balanced', 'Balanced'], ['quick', 'Close']], 'Distance from live')}</Setting>
         </View>
       </>}
       {page === 'sports' && <><Text style={s.text}>The leagues you follow: their games, teams and box scores, and tonight’s game on Home.</Text>
