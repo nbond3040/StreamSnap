@@ -13,5 +13,7 @@ One section per version, newest first. The section of a version is what the apps
 - Computer: Live TV keeps to the broadcast you picked. When it can't be had, another one only stands in, says so, and yours comes back by itself. A move you make by hand stays
 - Computer: Live TV waits out a late piece instead of reconnecting, and a damaged picture no longer stops a channel, a recording or a movie
 - Computer: Live TV keeps more in hand, so gaps at the provider pass unseen. With Extra stable it plays about 55 seconds behind live, with Balanced 45, with Close 30 (Settings, Live TV, Distance from live)
+- Computer: when a provider sends a channel with parts missing, Live TV goes straight on instead of standing still in silence, says so, and moves to the other provider's copy if that one has more of it
+- Computer: sound and picture stay together when Live TV moves between copies that have parts missing
 - Computer: when your own internet or Wi-Fi drops out, Live TV says so, plays what it has and goes on by itself, instead of moving to another provider
 - Computer: Electron 45 on Linux and Windows

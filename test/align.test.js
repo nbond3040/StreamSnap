@@ -69,6 +69,10 @@ test('align: how much later one copy carries its sound against its picture than 
   assert.ok(r && Math.abs(r.rel - want) < 0.03, `${JSON.stringify(r)} want ${want.toFixed(3)}`);
   const same = await align.avOffset(A, cut(S, 0.05, 0.9));
   assert.ok(same && Math.abs(same.rel) < 0.03, JSON.stringify(same));
+  // the other copy lacks two stretches: still in step (it came out at two seconds, and the sound was moved by that at the switch)
+  const whole = cut(S, 0.05, 0.9), n = (x) => Math.floor(whole.length * x / 188) * 188;
+  const holes = await align.avOffset(A, Buffer.concat([whole.subarray(0, n(0.25)), whole.subarray(n(0.3), n(0.5)), whole.subarray(n(0.55))]));
+  assert.ok(!holes || Math.abs(holes.rel) < 0.05, JSON.stringify(holes));
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

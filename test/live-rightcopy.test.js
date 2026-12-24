@@ -79,6 +79,18 @@ test('another broadcast stands in, the game’s provider being down: its playlis
   assert.equal(s.active.id, GAME); assert.equal(s.want, GAME);
 });
 
+test('the same, where the provider has no playlist to look at: it’s tried out beside what plays, twice a minute', async (t) => {
+  const s = session(t, GAME, [LOCAL]);
+  s.lineUp(LOCAL, GAME, false);
+  const a = s.active = source(LOCAL); a.firstData = Date.now() - 60000; s.pipe.src = a;
+  live.hlsState.bad.set(`live:${GAME}`, Date.now()); let up = false, opened = 0; t.mock.method(hls, 'inspect', async () => assert.fail('nothing to look at'));
+  t.mock.method(livesession.Source.prototype, 'open', async function () { opened++; if (up) { this.state = 'live'; this.firstData = this.lastData = Date.now(); } return up; });
+  const at = async (secs) => { await s.goBack(a, Date.now() + secs * 1000); await new Promise((r) => setImmediate(r)); };
+  await at(0); assert.equal(opened, 1); assert.equal(s.standby, null); await at(11); assert.equal(opened, 1); assert.equal(s.active, a);
+  up = true; await at(31); assert.equal(opened, 2); assert.equal(s.standby.id, GAME);
+  s.standby.firstData = Date.now() - 5000; await at(32); assert.equal(s.active.id, GAME);
+});
+
 test('the same, both on one provider with one connection: playing moves straight to the game, and back should it not start', async (t) => {
   const OTHER = 502, s = session(t, GAME, [OTHER]);
   s.lineUp(OTHER, GAME, false);
@@ -133,7 +145,7 @@ function feedWith(opts = {}) {
     MediaSource, window: { MediaSource }, AbortController, clearInterval() {}, clearTimeout() {}, setTimeout, setInterval: (f, ms) => { ticks[ms] = f; return ms; },
     Date: class extends Date { static now() { return now; } }, Diag: { log: (type, f) => logs.push({ type, ...f }) },
     URL: { createObjectURL(ms) { source = ms; return 'blob:x'; }, revokeObjectURL() {} },
-    fetch: async (u) => { urls.push(u); return { ok: true, headers: { get: (k) => (k === 'x-segment-seconds' ? '10' : null) }, body: { getReader: () => ({ read: () => new Promise((ok) => { give = () => ok({ value: new Uint8Array(70000), done: false }); }), cancel: async () => { cancelled++; } }) } }; },
+    fetch: async (u) => { urls.push(u); return { ok: true, headers: { get: (k) => (k === 'x-segment-seconds' ? '10' : k === 'x-at' && opts.at ? String(opts.at) : null) }, body: { getReader: () => ({ read: () => new Promise((ok) => { give = () => ok({ value: new Uint8Array(70000), done: false }); }), cancel: async () => { cancelled++; } }) } }; },
   };
   vm.runInNewContext(fs.readFileSync(require.resolve('../public/msefeed'), 'utf8'), box);
   box.LiveFeed.mimeOf = () => 'video/mp4';
@@ -163,4 +175,49 @@ test('a player whose decoder has given up says so at once, with where it was: no
   assert.deepEqual([e.dead, e.code, e.el, e.paused, e.behind], [true, 3, 12.5, false, false]);
   assert.ok(e.ahead > 10 && e.into > 10, JSON.stringify([e.ahead, e.into]));
   f.video.dispatchEvent(new Event('error')); assert.equal(f.fatal.length, 1, 'once');
+});
+
+test('where the server closed up a hole, what is on screen was broadcast that much later (told again and again, counted once)', async () => {
+  const f = feedWith({ at: 5_000_000 }); await f.settle(); await f.second(30);
+  const when = (el) => { f.video.currentTime = el; return f.feed.at - 5_000_000; };
+  assert.equal(when(20), 20000);
+  f.feed.cuts({ at: 5_000_000, list: [[8, 4]] }); f.feed.cuts({ at: 5_000_000, list: [[8, 4]] });
+  assert.deepEqual([when(7), when(9), when(20)], [7000, 13000, 24000]);
+  f.feed.cuts({ at: 5_000_000, list: [[8, 4], [15, 2]] });
+  assert.deepEqual([when(7), when(9), when(20)], [7000, 13000, 26000]);
+  f.feed.cuts({ at: 1, list: [[3, 9]] }); f.feed.cuts(null); assert.equal(when(20), 26000, 'another response’s, or none');
+  f.feed.stop();
+});
+
+test('the copy playing keeps lacking stretches: over to the backup if that one has clearly more, once a minute at most', (t) => {
+  const s = session(t, GAME, [GAME2]), a = s.active, b = s.standby = source(GAME2); b.role = 'standby'; s.lineUp(GAME2, GAME, true);
+  s.rebuild = () => {}; b.lastData = Date.now();
+  const lacks = (src, share, n = 3) => { src.missing = () => share; src.holes = { found: Array(n).fill({}), told: { n: 0 } }; };
+  const now = Date.now();
+  lacks(a, 0.2); lacks(b, 0.15); s.leaveHoles(a, now); assert.equal(s.active, a, 'the other lacks nearly as much');
+  lacks(b, null); s.leaveHoles(a, now); assert.equal(s.active, a, 'not looked at for long enough');
+  lacks(b, 0); lacks(a, 0.2, 1); s.leaveHoles(a, now); assert.equal(s.active, a, 'one hole is no reason');
+  lacks(a, 0.2); s.handAt = now; s.leaveHoles(a, now); assert.equal(s.active, a, 'just picked by hand'); s.handAt = 0;
+  s.leaveHoles(a, now); assert.equal(s.active, b); assert.equal(s.standby, a, 'the one left stays connected');
+  s.pipe = { src: b, finishing: false, finish() {}, kill() {}, tailBytes: () => null }; lacks(b, 0.5); lacks(a, 0);
+  s.leaveHoles(b, now + 30000); assert.equal(s.active, b, 'not back within a minute');
+});
+
+test('a hole is closed up only while the player keeps enough in hand without it; in the past always', () => {
+  const { Pipe } = livesession, may = (more, gap = 4) => Pipe.prototype.maySkip.call({ run: null, session: { past: false, playerBuffer: () => null, ...more.session }, src: { via: 'hls', target: 10 }, firstAt: Date.now() - 60000, lastMt: 0, ahead0: 0, ...more }, gap, 0);
+  assert.equal(may({ session: { playerBuffer: () => 40 } }), true);
+  assert.equal(may({ session: { playerBuffer: () => 17 } }), false, '13 s would be left, less than a piece and a half');
+  assert.equal(may({ session: { playerBuffer: () => 17 }, src: { via: 'ts' } }), true);
+  assert.equal(may({ run: {}, session: { playerBuffer: () => 0 } }), true);
+});
+
+test('sound against picture: a big difference between two copies counts only once it has been measured twice', async (t) => {
+  const align = require('../src/lib/align'), s = session(t, GAME, [GAME2]), a = s.active, b = s.standby = source(GAME2); b.epochBytes = () => ({ buf: Buffer.alloc(0) });
+  let rel = 1.9; t.mock.method(align, 'avOffset', async () => ({ rel, audioScore: 1, videoScore: 0.9 }));
+  const again = async () => { const x = s.av.get(GAME2); if (x) x.at = 0; await s.measureSync(a, b, Buffer.alloc(0)); s.av.get(GAME2).at = Date.now(); };
+  await again(); assert.equal(s.relOf(GAME2, GAME), null); assert.equal(s.relOf(GAME, GAME2), null);
+  s.carrySync(a, b); assert.equal(s.effectiveDelay(GAME2), 0, 'the sound isn’t moved on one reading');
+  rel = -0.4; await again(); assert.equal(s.relOf(GAME2, GAME), null, 'another figure: neither counts');
+  rel = -0.41; await again(); assert.equal(s.relOf(GAME2, GAME), -0.41);
+  rel = 0.18; await again(); assert.equal(s.relOf(GAME2, GAME), 0.18, 'an ordinary one counts at once');
 });

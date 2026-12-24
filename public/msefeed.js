@@ -179,8 +179,9 @@ function LiveFeed(video, o) {
     setCushion(boosted); keepRefill(); boosted = 0; unwinding = true;
   }
   /** What the cushion is built back up to by playing 4% slower. A channel that opens with less than the cushion (a continuous stream sends
-   *  no backlog) isn't slowed down for a quarter of an hour because of that, only up to BUILD_TO; after trouble, all of it is wanted. */
-  const target = () => (Date.now() - (troubles[troubles.length - 1] || 0) < CALM_MS ? CUSHION : Math.min(CUSHION, Math.max(BUILD_TO, segSecs ? segSecs * 2 + 3 : 0)));
+   *  no backlog) isn't slowed down for a quarter of an hour because of that, only up to BUILD_TO; after trouble, a segment more. (Not all of a deep
+   *  cushion: 45 s took a quarter of an hour at a speed at which 60 pictures a second don't come out even on the screen.) */
+  const target = () => Math.min(CUSHION, Math.max(BUILD_TO, segSecs ? segSecs * (Date.now() - (troubles[troubles.length - 1] || 0) < CALM_MS ? 3 : 2) + 3 : 0));
   // (setCushion resets the refill target: a segmented channel keeps a segment's worth and more, see connect())
   const keepRefill = () => { if (segSecs > 0) REFILL_TO = Math.min(CUSHION, Math.max(REFILL_TO, Math.ceil(segSecs + 4))); };
   // The past (Settings > Live TV > Rewind): the server keeps the last hours of the channel on disk (lib/livetape.js), so the viewer can
@@ -195,6 +196,13 @@ function LiveFeed(video, o) {
   const PAST_START = 1.5; let pastAhead = 30, room = Infinity;   // (room: the seconds ahead that fit in the browser, once that was found out)
   const times = [];                       // { el, at }: where each response starts in the element, and when that was broadcast (ms)
   const timeAt = (el) => { let x = null; for (const t of times) if (!x || t.el <= el + 0.01) x = t; return x ? x.at + (el - x.el) * 1000 : null; };
+  /** Where the server closed up stretches the provider's copy lacks ({ at: the response it was in, list: [[s into it, s missing]] }): from
+   *  there on, what's on screen was broadcast that much later. */
+  function cuts(c) {
+    const i = c ? times.findIndex((t) => t.at && t.at === c.at && !t.cut) : -1; if (i < 0) return;
+    let k = i + 1, gone = 0; while (times[k] && times[k].cut) k++;
+    c.list.forEach(([out, gap], n) => { gone += gap; if (n >= k - i - 1) times.splice(i + 1 + n, 0, { el: times[i].el + out, at: c.at + (out + gone) * 1000, cut: true }); });
+  }
   /** Where a moment is in the element, if it's loaded. */
   function loaded(at) {
     const b = sb && sb.buffered; if (!b || !b.length) return null;
@@ -310,12 +318,12 @@ function LiveFeed(video, o) {
     // a session's response says which provider it comes from, what stands by, whether it's a switch, and how much of its start
     // repeats what's already loaded (the server lined the two up by their sound: lib/align.js)
     join = { overlap: Number(res.headers.get('x-join-overlap')) || 0, how: hd('x-join'), switched: hd('x-switched') };
-    // (a move to a better picture, the viewer's choice or making room for a recording isn't trouble)
+    // (a move to a better picture or a fuller copy, the viewer's choice or making room for a recording isn't trouble)
     join.at = Number(res.headers.get('x-at')) || 0;
     const kept = hd('x-tape'); tape = !!kept;
     if (behind && kept !== 'past') { behind = false; held = false; }   // (it isn't on the tape, or no longer: live it is)
     else if (kept === 'past') { behind = true; held = true; }
-    if (sb && !to && !behind && !['better', 'manual', 'recording'].includes(join.switched)) trouble(join.switched ? 'switch: ' + join.switched : 'reconnect');
+    if (sb && !to && !behind && !['better', 'manual', 'recording', 'right', 'holes'].includes(join.switched)) trouble(join.switched ? 'switch: ' + join.switched : 'reconnect');
     if (join.switched) reconnects = 0;   // a planned move to the other stream, not a drop
     o.onInfo && o.onInfo({ fps: Number(res.headers.get('x-source-fps')) || 0, capped: res.headers.get('x-fps-capped') === '1',
       provider: hd('x-provider'), providerIdx: Number(res.headers.get('x-provider-idx')) || 0, channel: Number(res.headers.get('x-channel')) || 0,
@@ -613,7 +621,7 @@ function LiveFeed(video, o) {
   const open = () => run().catch(fatal);
   ms.addEventListener('sourceopen', open, { once: true });
   video.src = objectUrl;
-  return { stop, go, get cushion() { return CUSHION; }, get boosted() { return !!boosted; },
+  return { stop, go, cuts, get cushion() { return CUSHION; }, get boosted() { return !!boosted; },
     get tape() { return tape; }, get behind() { return behind; }, get paused() { return stay; },
     pause() { stay = true; if (!holding) video.pause(); }, play() { stay = false; if (!holding) video.play().catch(() => {}); },
     /** When what's on screen was broadcast (ms; on its way somewhere else: there), and the newest that's loaded. */

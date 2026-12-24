@@ -181,6 +181,15 @@ function summarize(events, sinceMs) {
   }
   if (wk.length) findings.push(`The Wi-Fi was weak when Live TV had trouble ${wk.length} time(s) (down to ${Math.min(...wk.map((e) => e.signal))}%).`);
   const holds = ev.filter((e) => e.type === 'live.hold');
+  const still = ev.filter((e) => e.type === 'smooth' && e.worstMs >= 250);
+  if (still.length) findings.push(`The picture stood still while playing went on: ${still.reduce((n, e) => n + e.held, 0)} times in ${still.length} minute(s), the longest ${Math.round(Math.max(...still.map((e) => e.worstMs)) / 100) / 10} s.`);
+  const moved = ev.filter((e) => e.type === 'live.avsync.apply' && Math.abs(e.ms) >= 250);
+  if (moved.length) findings.push(`Live TV: the sound was moved by ${moved.map((e) => `${e.ms} ms`).slice(0, 6).join(', ')} at a switch, as measured between the two copies.`);
+  const lacks = ev.filter((e) => e.type === 'live.holes' && e.holes);
+  if (lacks.length) {
+    const by = {}; for (const e of lacks) { const x = by[e.key] = by[e.key] || { n: 0, s: 0 }; x.n += e.holes; x.s += e.missingS; }
+    findings.push(`Live TV: copies that came from the provider with stretches missing: ${Object.entries(by).sort((a, b) => b[1].s - a[1].s).slice(0, 5).map(([k, x]) => `${k} (${x.n}, ${Math.round(x.s)} s in all)`).join(', ')}. The picture jumps or stands still there.`);
+  }
   if (holds.length) findings.push(`Live TV: stayed on (reconnected) the channel playing ${holds.length} time(s) rather than move to a backup not known to carry the same broadcast.`);
   const cards = ev.filter((e) => e.type === 'nba.card'), nchecks = ev.filter((e) => e.type === 'nba.check');
   if (cards.length || nchecks.length) {

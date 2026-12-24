@@ -47,6 +47,7 @@ const lines = require('./lines');
 const livetape = require('./livetape');
 const broadcasts = require('./broadcasts');
 const { TsGuard } = require('./tsguard');
+const { TsHoles } = require('./tsholes');
 const { PROVIDER_UA } = require('./xtream');
 
 // what each source keeps of what it received (the join is searched in this): a minute, at most 150 MB. (Cut to 64 MB once while looking
@@ -126,6 +127,21 @@ class Source {
     const e = this.ring.find((x) => x.epoch === this.epoch), s = e ? (Date.now() - e.t) / 1000 : 0;
     return s > 10 ? (this.pushed - e.end + e.buf.length) / s : null;
   }
+  /** What this copy lacks: looked for in everything that comes in, whether it plays or stands by (lib/tsholes.js). */
+  watchHoles(buf) {
+    if (!this.holes || this.holes.epoch !== this.epoch) { this.tellHoles(); this.holes = Object.assign(new TsHoles({ onHole: (h) => { const t = this.holes.told; t.n++; t.s += h.gap; } }), { epoch: this.epoch, told: { n: 0, s: 0, at: 0 } }); }
+    this.holes.push(buf);
+    const t = this.holes.told;
+    if (t.n && Date.now() - t.at > 60000) this.tellHoles();
+  }
+  /** For the report: the first hole at once, then once a minute at most; and at the end, pictures missing one or a few at a time. */
+  tellHoles(last = false) {
+    const h = this.holes, t = h && h.told; if (!h || !(t.n || (last && !t.pics && h.lost > h.span * 0.3))) return;
+    diag.log('live.holes', { key: this.key, role: this.role, holes: t.n, missingS: Math.round(t.s * 10) / 10, share: Math.round(h.rate() * 100), ofS: Math.round(h.span), ...(h.lost > h.span * 0.3 ? { pics: h.lost } : {}) });
+    Object.assign(t, { n: 0, s: 0, at: Date.now(), pics: true });
+  }
+  /** The share of the last two minutes that is missing (0 to 1); null: not enough seen yet. */
+  missing() { return this.holes && this.holes.epoch === this.epoch && this.holes.span >= 40 ? this.holes.rate() : null; }
   /** Falling behind real time for a while now (not a single late segment). */
   slow() { return this.state === 'live' && !!this.media && this.lag >= SLOW_LAG && !!this.media.slowSince && Date.now() - this.media.slowSince >= SLOW_FOR_MS; }
   get base() { return this.ring.length ? this.ring[0].n : this.n; }
@@ -151,6 +167,7 @@ class Source {
     this.pushed += buf.length;
     const e = { n: this.n++, t: now, mt: Number.isFinite(mt) ? mt : now, buf, epoch: this.epoch, end: this.pushed };
     this.ring.push(e); this.ringBytes += buf.length;
+    this.watchHoles(buf);
     while (this.ring.length > 2 && (now - this.ring[0].t > RING_MS || this.ringBytes > (this.role === 'active' ? RING_WATCHED : RING_MAX))) this.ringBytes -= this.ring.shift().buf.length;
     if (this.onData) this.onData(this, e);
     this.wake();
@@ -303,7 +320,7 @@ class Source {
   /** A copy hung up by us was a live channel too: its finished playlist, a minute later, isn't an event that hasn't begun (Dec 23: the
    *  only copy left on the other provider was passed over as one for half an hour). */
   remember() { if (this.firstData && !this.placeholder && Date.now() - this.firstData > 15000 && this.state === 'live') lived(this.id); }
-  close() { this.remember(); this.closed = true; this.state = 'closed'; if (this.ac) this.ac.abort(); this.dropConnection(); this.wake(); }
+  close() { this.remember(); this.tellHoles(true); this.closed = true; this.state = 'closed'; if (this.ac) this.ac.abort(); this.dropConnection(); this.wake(); }
 
   /** What's inside (codecs, size, frame rate), from the first bytes of the current connection (remembered per channel). */
   async info() {
@@ -421,6 +438,8 @@ class Session {
       standby: s ? { label: s.label, channel: s.id, state: s.healthy() ? 'ready' : s.state, same: this.sameAsActive(s.id) } : null, providers: providers.list(this.cfg).length,
       tape: this.tape && this.tape.start != null ? { start: Math.round(this.tape.start), end: Math.round(this.tape.end) } : null,   // how far back it goes, and up to when
       home: homenet.down ? { where: homenet.where, text: homenet.say(homenet.where).replace(/\.$/, '') } : null, wifi: this.weakAt && Date.now() - this.weakAt < 60000 ? homenet.lastSignal : null,
+      // (how much of what comes in is missing, in %, and where it was closed up in the response being played)
+      missing: a && a.missing ? Math.round((a.missing() || 0) * 100) : 0, cuts: this.pipe && this.pipe.cuts && this.pipe.cuts.length ? { at: Math.round(this.pipe.at), list: this.pipe.cuts } : null,
       lag: a ? a.lag : 0, cushion: this.extra, audioDelay: a ? this.effectiveDelay(a.id) : 0, audioDelayAuto: !!a && !livehistory.hasAudioDelay(a.id) && this.autoDelay.has(a.id) };
   }
 
@@ -466,7 +485,7 @@ class Session {
   relOf(next, old) {
     const n = this.av.get(next), o = this.av.get(old), fresh = (x) => x && Date.now() - x.at < 15 * 60000;
     if (fresh(n) && n.vs === old) return n.rel;
-    if (fresh(o) && o.vs === next) return -o.rel;
+    if (fresh(o) && o.vs === next) return o.rel == null ? null : -o.rel;
     return null;
   }
   /** The player asks for (more of) this tune's stream. */
@@ -477,7 +496,7 @@ class Session {
     // Track disconnects before awaiting provider startup, probing or audio alignment.
     // A late close from the previous response must never expire its replacement.
     this.response = res;
-    this.detachedAt = 0;
+    this.detachedAt = 0; this.ahead0 = req.ahead || 0;
     if (req.convert && this.active) { live.brittle.set(this.active.key, Date.now()); diag.log('live.convert', { key: this.active.key }); }
     res.once('close', () => {
       if (this.response === res) { this.response = null; this.detachedAt = Date.now(); }
@@ -787,7 +806,7 @@ class Session {
   promote(reason, keepOld = false) {
     const old = this.active, next = this.standby;
     this.active = next; this.active.role = 'active'; this.standby = null; this.switchedAt = Date.now(); this.leftId = old.id;
-    if (['stalls', 'slow', 'silent', 'ended', 'failed', 'placeholder'].includes(reason)) this.leftFor.set(old.id, Date.now());
+    if (['stalls', 'slow', 'silent', 'ended', 'failed', 'placeholder', 'holes'].includes(reason)) this.leftFor.set(old.id, Date.now());
     if (keepOld && old.healthy()) { old.role = 'standby'; this.standby = old; }
     else { old.close(); this.shun(old.id, reason === 'ended' && old.state === 'failed' ? 'failed' : reason); }   // (moved off for a recording: nothing wrong with it)
     this.standbyAt = Date.now() - 6000;   // a new standby in ~2 s (tick), not 8
@@ -917,6 +936,7 @@ class Session {
         if (first) blame(a.p, 'slow');
         if (ok) this.switchTo('slow', true);
       }
+      if (this.active === a) this.leaveHoles(a, now);
       if (this.active === a && !this.right(a.id)) await this.goBack(a, now);
       // keep a standby ready (not in the first seconds of a channel, and not straight after one failed)
       const s = this.standby;
@@ -949,6 +969,17 @@ class Session {
     } finally { this.busy = false; }
   }
 
+  /** The copy playing keeps lacking stretches: over to the standby, if that one has clearly more of the broadcast. (Both often come from the
+   *  same place, but what gets lost on the way to each isn't the same.) At most once a minute; the one left stays as the standby. */
+  leaveHoles(a, now) {
+    const s = this.standby, ra = a.missing ? a.missing() : 0;
+    if (!(ra >= 0.03) || a.holes.found.length < 2 || !s || !this.pipe || this.past || this.byHand(now) || now - (this.holesAt || 0) < 60000) return;
+    const rs = s.missing(), why = !s.fresh() ? 'standby not receiving' : rs == null ? 'standby not looked at for long enough' : !this.canTake(s.id) ? 'standby not known to carry this broadcast' : rs > ra / 2 ? 'standby lacks as much' : '';
+    if (why && now - (this.holesSaid || 0) < 60000) return;
+    this.holesSaid = now;
+    diag.log('live.holes.look', { key: a.key, share: Math.round(ra * 100), standby: s.key, standbyShare: rs == null ? null : Math.round(rs * 100), switching: !why, ...(why ? { why } : {}) });
+    if (!why && this.switchTo('holes', true)) this.holesAt = now;
+  }
   /** A stand-in plays (another broadcast, as the one picked couldn't be had): back to the right one as soon as it can be had. Its
    *  playlist is looked at every ten seconds, which takes no connection. When it answers again, and moves on, it's connected as the
    *  standby and playing goes over to it once it has been receiving for a few seconds; or straight to it, when it needs the stand-in's
@@ -964,7 +995,15 @@ class Session {
     this.lookedAt = now;
     const c = (await this.copies()).find((x) => x.tier <= 1);   // (one that failed a minute ago included: that's what this is about)
     if (!c || this.closed || this.active !== a) return;
-    const look = await hls.inspect(providers.liveUrl(this.cfg, c.id, 'm3u8'), { ua: PROVIDER_UA, key: String(c.id) }).catch(() => null);
+    const list = this.cfg.liveFormat !== 'ts' && live.hlsWorth(`live:${c.id}`) ? providers.liveUrl(this.cfg, c.id, 'm3u8') : '';
+    if (!list) {   // (no playlist to look at: it's tried out beside what plays, twice a minute, if it has a provider of its own)
+      if (providers.providerOf(c.id) === a.p || now - (this.triedBack || 0) < 30000) return;
+      this.triedBack = now; this.bad.delete(c.id); this.leftFor.delete(c.id);
+      if (this.standby) { this.standby.close(); this.standby = null; }
+      this.standbyAt = now; this.startStandby(c.id).catch(() => {});
+      return;
+    }
+    const look = await hls.inspect(list, { ua: PROVIDER_UA, key: String(c.id) }).catch(() => null);
     if (this.closed || this.active !== a) return;
     const was = this.looked && this.looked.id === c.id ? this.looked : null, seq = look && !look.complete && look.segments ? look.seq : null;
     this.looked = { id: c.id, seq };
@@ -1013,14 +1052,17 @@ class Session {
     this.autoDelay.set(next.id, ms);
     diag.log('live.avsync.apply', { from: old.key, to: next.key, relMs: Math.round(rel * 1000), ms });
   }
-  /** Lip-sync between the active copy and a standby carrying the same broadcast: measured once, then every 5 minutes. */
+  /** Lip-sync between the active copy and a standby carrying the same broadcast: measured once, then every 5 minutes. More than a quarter of
+   *  a second counts once it has been measured twice: copies hardly ever differ by that much, and a wrong figure puts the sound out of step
+   *  for as long as the channel is on. */
   async measureSync(a, s, tail) {
     const prev = this.av.get(s.id);
     if (prev && prev.vs === a.id && Date.now() - prev.at < 5 * 60000) return;
     const why = {}, t0 = Date.now(), r = await align.avOffset(tail, s.epochBytes().buf, why).catch((e) => { why.why = String(e.message || e).slice(0, 80); return null; });
     if (this.closed || this.standby !== s || this.active !== a) return;
-    if (r) this.av.set(s.id, { vs: a.id, rel: r.rel, at: Date.now() });   // (unclear: tried again at the next check, not in 5 minutes)
-    if (r) diag.log('live.avsync', { key: a.key, standby: s.key, relMs: Math.round(r.rel * 1000), audioScore: r.audioScore, videoScore: r.videoScore, ms: Date.now() - t0 });
+    const sure = !!r && (Math.abs(r.rel) <= 0.25 || (!!prev && prev.vs === a.id && Math.abs(prev.once - r.rel) < 0.06));
+    if (r) this.av.set(s.id, { vs: a.id, rel: sure ? r.rel : null, once: r.rel, at: Date.now() - (sure ? 0 : 4.5 * 60000) });   // (unclear: tried again at the next check, not in 5 minutes)
+    if (r) diag.log('live.avsync', { key: a.key, standby: s.key, relMs: Math.round(r.rel * 1000), audioScore: r.audioScore, videoScore: r.videoScore, ...(sure ? {} : { once: true }), ms: Date.now() - t0 });
     else if (!prev) diag.log('live.avsync', { key: a.key, standby: s.key, unclear: why.why || '?', tailMB: Math.round(tail.length / 1e5) / 10, ms: Date.now() - t0 });
   }
 
@@ -1083,6 +1125,7 @@ class Pipe {
     // reading for longer than the ring lasts (paused)
     this.run = at.run || null; if (this.run) this.sentTo = at.pos;
     this.at = at.run ? at.run.timeAt(at.pos) : session.timeOf(src, at.n, at.off);   // when what it starts with was broadcast
+    this.ahead0 = Math.max(0, (session.ahead0 || 0) - (at.overlap || 0)); this.cuts = [];   // (what the player had in hand as this began; where holes were closed up)
     res.once('close', () => { session.pipeEnded(this); this.kill(); });
     this.start(at, note).catch(() => {
       this.kill();
@@ -1094,6 +1137,15 @@ class Pipe {
     const now = Date.now();
     this.tail.push({ t: now, buf }); this.tailSize += buf.length; this.lastSentAt = now;
     while (this.tail.length > 1 && (now - this.tail[0].t > TAIL_MS || this.tailSize > TAIL_MAX)) this.tailSize -= this.tail.shift().buf.length;
+  }
+  /** A hole of `gap` s after `out` s of this response: closed up (the picture goes straight on) as long as the player keeps enough in hand
+   *  without those seconds. Otherwise the last picture stays for that long, and the reserve with it. */
+  maySkip(gap, out) {
+    if (this.run || this.session.past) return true;
+    const { src } = this, now = Date.now(), t = this.firstAt ? (now - this.firstAt) / 1000 : 0;
+    const said = t > 20 ? this.session.playerBuffer() : null, have = said != null ? said : this.ahead0 + out - t;
+    const coming = this.lastMt ? Math.max(0, (now - this.lastMt) / 1000 - (src.target || 0)) : 0;   // (the opening backlog, still on its way)
+    return have + coming - gap >= (src.via === 'hls' && src.target ? Math.max(12, src.target * 1.5) : 5);
   }
   async start(at, note) {
     const { src, res, session } = this, { maxH, maxFps, vsr: vsrMode, vsrSkip } = session.opts;
@@ -1109,6 +1161,7 @@ class Pipe {
     const encoder = up || (!copy && gpuenc.useGpu()) ? 'nvenc' : 'cpu';
     // passed on as it is: without the pictures the window's decoder would give up on (lib/tsguard.js)
     const guard = copy && info.video === 'h264' ? new TsGuard({ onDrop: (x) => { if (x.gaveUp || guard.times <= 20) diag.log('live.damaged', { key: src.key, ...x, times: guard.times }); } }) : null;
+    const holes = new TsHoles({ skip: (gap, out) => this.maySkip(gap, out), onHole: (h) => { if (h.skipped && this.cuts.length < 600) this.cuts.push([Math.round(h.out * 10) / 10, Math.round(h.gap * 10) / 10]); } });
     const entry = this.entry = health.track(`live:${src.id}`, { kind: 'live', mode: up ? 'vsr' : copy ? 'copy' : encoder === 'nvenc' ? 'gpu' : 'transcode' });
     if (this.run) entry.past = true;
     if (up) diag.log('vsr.start', { key: src.key, from: `${info.width}x${info.height}`, to: `${up.outW}x${up.outH}`, rate: up.rate, mode: up.mode, video: info.video, interlaced: info.interlaced });
@@ -1176,7 +1229,7 @@ class Pipe {
     });
     // feed: from the starting point, then whatever arrives, until stopped or the connection behind it is replaced
     const write = async (raw) => {
-      const buf = guard ? guard.push(raw) : raw;
+      const whole = holes.push(raw), buf = guard ? guard.push(whole) : whole;
       if (!buf.length || ff.stdin.write(buf)) return;
       const tw = Date.now();
       await live.waitForDrain(ff.stdin);
@@ -1217,7 +1270,7 @@ class Pipe {
         await src.wait(1000);
       }
     } catch { /* ffmpeg went away */ }
-    try { if (guard) ff.stdin.write(guard.end()); ff.stdin.end(); } catch { /* closed */ }
+    try { const last = holes.end(); if (guard) { ff.stdin.write(guard.push(last)); ff.stdin.write(guard.end()); } else ff.stdin.write(last); ff.stdin.end(); } catch { /* closed */ }
   }
   /** RTX Video Super Resolution off for the rest of this tune. started: end this response (the player rejoins, without it);
    *  else, before anything was sent: carry on in a new pipe on the same response, from the same point, without it. */

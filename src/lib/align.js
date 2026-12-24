@@ -30,20 +30,28 @@ function run(cmd, args, input, { maxMs = 15000, maxOut = 64e6 } = {}) {
   });
 }
 
-/** Loudness every 10 ms (log RMS) from 16-bit mono PCM. */
+// A copy can lack whole stretches (lib/tsholes.js). Its sound is decoded with silence in their place, so that what comes after stays where
+// it belongs: counted without them, everything after three holes of 4 s sat 12 s too early, and a switch replayed those 12 s (Dec 24).
+const FILL = 'aresample=async=1:min_hard_comp=0.1';
+
+/** Loudness every 10 ms (log RMS) from 16-bit mono PCM. NaN: nothing there (not a sound, not even noise, for 0.3 s or longer). */
 function envelopeOf(pcm) {
   const n = Math.floor(pcm.length / 2 / HOP), env = new Float64Array(n);
-  for (let i = 0; i < n; i++) {
+  let none = 0;
+  for (let i = 0; i <= n; i++) {
     let s = 0;
-    for (let j = 0; j < HOP; j++) { const v = pcm.readInt16LE((i * HOP + j) * 2) / 32768; s += v * v; }
-    env[i] = Math.log10(Math.sqrt(s / HOP) + 1e-4);
+    if (i < n) for (let j = 0; j < HOP; j++) { const v = pcm.readInt16LE((i * HOP + j) * 2) / 32768; s += v * v; }
+    if (i < n && !s) { none++; env[i] = -4; continue; }
+    if (none >= RATE * 0.3) env.fill(NaN, i - none, i);
+    none = 0;
+    if (i < n) env[i] = Math.log10(Math.sqrt(s / HOP) + 1e-4);
   }
   return env;
 }
 
 /** The sound of an MPEG-TS stretch as a loudness pattern (starting at its first decodable audio frame). */
 async function envelope(ts) {
-  const pcm = await run('ffmpeg', ['-v', 'error', '-nostdin', '-f', 'mpegts', '-i', 'pipe:0', '-vn', '-sn', '-ac', '1', '-ar', String(SR), '-f', 's16le', 'pipe:1'], ts);
+  const pcm = await run('ffmpeg', ['-v', 'error', '-nostdin', '-f', 'mpegts', '-i', 'pipe:0', '-vn', '-sn', '-af', FILL, '-ac', '1', '-ar', String(SR), '-f', 's16le', 'pipe:1'], ts);
   return pcm && pcm.length >= HOP * 2 * RATE ? envelopeOf(pcm) : null;
 }
 
@@ -70,18 +78,28 @@ function parsePackets(text) {
 /**
  * Where `a` (A's tail) best lines up inside `b`: { lag, score } with b[lag + i] ~ a[i]. The lag may run past either end of `b`
  * (B behind or ahead of A) as long as `minOverlap` values overlap. null when nothing stands out: a different broadcast (another
- * commentary team, the other team's feed), silence, or too little in common.
+ * commentary team, the other team's feed), silence, or too little in common. Where either has nothing (NaN), nothing is compared.
  */
 function match(a, b, { minOverlap = 6 * RATE, minScore = 0.6, margin = 0.08, why = {} } = {}) {
   const n = a.length, m = b.length;
   if (n < minOverlap || m < minOverlap) return null;
   let best = { lag: 0, score: -2 };
-  const scores = new Map();
+  const scores = new Map(), holes = a.some(Number.isNaN) || b.some(Number.isNaN);
   for (let lag = -(n - minOverlap); lag <= m - minOverlap; lag++) {
     const i0 = Math.max(0, -lag), i1 = Math.min(n, m - lag);
-    const len = i1 - i0;
+    let len = i1 - i0;
     if (len < minOverlap) continue;
     let sa = 0, sb = 0;
+    if (holes) {
+      len = 0;
+      for (let i = i0; i < i1; i++) { const x = a[i], y = b[i + lag]; if (x === x && y === y) { sa += x; sb += y; len++; } }
+      if (len < minOverlap) continue;
+      const ma = sa / len, mb = sb / len; let num = 0, da = 0, db = 0;
+      for (let i = i0; i < i1; i++) { const x = a[i] - ma, y = b[i + lag] - mb; if (x === x && y === y) { num += x * y; da += x * x; db += y * y; } }
+      const score = da && db ? num / Math.sqrt(da * db) : 0;
+      scores.set(lag, score); if (score > best.score) best = { lag, score };
+      continue;
+    }
     for (let i = i0; i < i1; i++) { sa += a[i]; sb += b[i + lag]; }
     const ma = sa / len, mb = sb / len;
     let num = 0, da = 0, db = 0;
@@ -100,7 +118,7 @@ function match(a, b, { minOverlap = 6 * RATE, minScore = 0.6, margin = 0.08, why
 /** Hardly any louder or softer from one moment to the next (a tone, a hum, silence): nothing to recognize a broadcast by. (The loudest
  *  and softest twentieth don't count: a stretch that starts in the middle of a stream has a click there.) */
 function steady(e) {
-  const l = Float64Array.from(e).sort(); return l[Math.floor(l.length * 0.95)] - l[Math.floor(l.length * 0.05)] < 0.05;
+  const l = Float64Array.from(e).filter((x) => x === x).sort(); return !l.length || l[Math.floor(l.length * 0.95)] - l[Math.floor(l.length * 0.05)] < 0.05;
 }
 
 /**
@@ -170,7 +188,7 @@ const times = (log) => [...log.matchAll(/pts_time:\s*(-?[\d.]+)/g)].map((m) => N
 
 /** The loudness pattern, and the stream timestamp of its first value (the copy's own clock). */
 async function timedEnvelope(ts) {
-  const r = await runLog(['-v', 'info', '-nostdin', '-copyts', '-f', 'mpegts', '-i', 'pipe:0', '-vn', '-sn', '-af', 'ashowinfo', '-ac', '1', '-ar', String(SR), '-f', 's16le', 'pipe:1'], ts);
+  const r = await runLog(['-v', 'info', '-nostdin', '-copyts', '-f', 'mpegts', '-i', 'pipe:0', '-vn', '-sn', '-af', `${FILL},ashowinfo`, '-ac', '1', '-ar', String(SR), '-f', 's16le', 'pipe:1'], ts);
   const t = r && times(r.log);
   if (!r || !t.length || r.out.length < HOP * 2 * RATE * 6) return null;
   return { env: envelopeOf(r.out), t0: t[0], rate: RATE };
@@ -193,6 +211,7 @@ async function motion(ts) {
   const sig = new Float64Array(len);
   for (let k = 0; k < len; k++) {
     const i = frameAt(t0 + k / VRATE), j = frameAt(t0 + k / VRATE - VWIN);
+    if (t0 + k / VRATE - t[i] > 0.3 || t[i] - t[j] > VWIN + 0.3) { sig[k] = NaN; continue; }   // (in a stretch the copy lacks, or across one)
     let d = 0; for (let x = 0; x < F; x++) d += Math.abs(r.out[i * F + x] - r.out[j * F + x]);
     sig[k] = Math.sqrt(d / F);
   }
@@ -215,6 +234,8 @@ async function avOffset(aBuf, bBuf, why = {}) {
   if (!ea || !eb || !va || !vb) { why.why = `too little: sound ${!!ea}/${!!eb}, picture ${!!va}/${!!vb}`; return null; }
   const sa = shift(ea, eb, 20), sv = shift(va, vb, 20);
   if (!sa || !sv) { why.why = !sa ? 'the sound has no clear match' : 'the picture has no clear match'; return null; }
+  // (no copy is out of step by seconds: one of the two matched somewhere it only looks alike)
+  if (Math.abs(sa.d - sv.d) > 3) { why.why = `sound and picture match ${Math.round(Math.abs(sa.d - sv.d))} s apart`; return null; }
   return { rel: Math.round((sa.d - sv.d) * 1000) / 1000, audioScore: sa.score, videoScore: sv.score, audioShift: Math.round(sa.d * 1000) / 1000, videoShift: Math.round(sv.d * 1000) / 1000 };
 }
 

@@ -128,3 +128,17 @@ test('dropped frames: each problem has its own count', (t) => {
   assert.deepEqual(x.calls, [['dropped', 1]]);
   assert.equal(x.w.strikes, 1);
 });
+
+test('a picture that stands still while playing goes on is in the report, though nothing waited and no picture was dropped', (t) => {
+  const said = []; global.Diag = { log: (type, f) => said.push([type, f]) }; t.after(() => { delete global.Diag; });
+  const v = fakeVideo(), w = make(v, []); let now = 1000, n = 0;
+  const show = (ms, times = 1) => { for (let i = 0; i < times; i++) v.frameCb(now += ms, { mediaTime: v.currentTime, presentedFrames: ++n }); };
+  show(16.7, 1200); show(4000); show(16.7, 2400);
+  const [type, f] = said.find((x) => x[0] === 'smooth');
+  assert.equal(type, 'smooth'); assert.equal(f.held, 1); assert.equal(f.worstMs, 4000); assert.ok(f.fps < 57, String(f.fps));
+  said.length = 0; show(16.7, 8000);
+  assert.equal(said.filter((x) => x[0] === 'smooth').length, 0, 'even: nothing to say for ten minutes');
+  show(16.7, 100); v.dispatchEvent(new Event('pause')); show(9000); show(16.7, 4000);
+  assert.equal(said.filter((x) => x[0] === 'smooth').length, 0, 'paused: not a still picture');
+  w.stop();
+});

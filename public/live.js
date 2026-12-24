@@ -549,6 +549,7 @@ const Live = (() => {
     else if (phase === 'spin') { kind = 'warn'; head = 'Starting'; sub = p; }
     else if (late) { kind = 'past'; head = feed.paused ? 'Paused' : 'Behind live'; sub = `by ${span(late)}`; }
     else if (sess && sess.standIn) { kind = 'warn'; head = 'Another broadcast'; sub = 'until yours is back'; }
+    else if (sess && sess.missing >= 5) { kind = 'warn'; head = 'Parts missing'; sub = `${p} sends it with gaps`; }
     else {
       head = vsrActive() ? 'AI upscaling' : 'Playing';
       const st = conv && (conv.standby || (sess && sess.standby && sess.standby.state === 'ready' ? sess.standby.label : ''));
@@ -608,7 +609,7 @@ const Live = (() => {
   async function pollSession() {
     if (!sid || !isOn()) return;
     const mine = sid, ahead = inHand();
-    try { const st = await api(`/live/session?sid=${mine}&ahead=${ahead.toFixed(1)}${feed && (feed.behind || feed.paused) ? '&behind=1' : ''}`); if (mine === sid) { sess = st; if (st.want) chosen = st.want; if (st.tape) kept = { ...st.tape, seen: Date.now() }; paintTime(); showSource({ provider: st.provider, providerIdx: st.providerIdx }); athome(); } } catch { /* next time */ }
+    try { const st = await api(`/live/session?sid=${mine}&ahead=${ahead.toFixed(1)}${feed && (feed.behind || feed.paused) ? '&behind=1' : ''}`); if (mine === sid) { sess = st; if (st.want) chosen = st.want; if (feed) feed.cuts(st.cuts); if (st.tape) kept = { ...st.tape, seen: Date.now() }; paintTime(); showSource({ provider: st.provider, providerIdx: st.providerIdx }); athome(); } } catch { /* next time */ }
   }
   // (every 4 s; quicker while something is wrong)
   let polls = 0; setInterval(() => { if (++polls % 3 === 0 || phase === 'wait' || (sess && sess.home)) pollSession(); }, 1400);
@@ -734,7 +735,7 @@ const Live = (() => {
   }
   // why playing moved to another copy, as the server says it (lib/livesession.js)
   const LEFT = { silent: 'stopped sending', ended: 'dropped the channel', failed: 'dropped the channel', stopped: 'dropped the channel', closed: 'closed the channel', missing: 'dropped the channel', off: 'stopped sending', network: 'stopped answering',
-    refused: 'refused the stream', stalls: 'kept stalling', placeholder: 'was only showing a placeholder', slow: 'was falling behind', rescue: 'stopped on both providers' };
+    refused: 'refused the stream', stalls: 'kept stalling', holes: 'was missing parts of the broadcast', placeholder: 'was only showing a placeholder', slow: 'was falling behind', rescue: 'stopped on both providers' };
   /** Start the current channel: a new tune, a new session at the server.
    *  @param on  the same tune, going on in a new player: { from: the moment to go on from, when the viewer was in the past; past: the
    *             moment the last player broke down at; convert: this copy is to be converted; paused } */
@@ -1143,7 +1144,8 @@ const Live = (() => {
   $('#lpRec').onclick = openMenu('#lpRecMenu', buildRecMenu);
 
   // Refresh: drop the connection and start the channel again. A fresh start re-aligns picture and sound.
-  function refresh() { if (!current) return; toast('Refreshing stream…'); tune(false, current); }
+  // (the copy picked by hand, if another one was: it began on the first one, and moved to the picked one ten seconds later)
+  function refresh() { if (!current) return; toast('Refreshing stream…'); tune(false, chosen ? channelOf(chosen) : current); }
   $('#lgClose').onclick = closeGuide;
   $('#lpInfo').addEventListener('click', openGuide);
   $('#lpName').addEventListener('click', openGuide);

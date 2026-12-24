@@ -88,8 +88,29 @@ function PlaybackWatch(video, opts) {
     o.onDrift(m, drift.strikes);
     return m;
   }
+  // ---- how evenly the pictures come, for the diagnostics log ----
+  // A picture that stands still while playing goes on (a stretch the provider's copy lacks) is neither a stall nor a dropped frame, so a
+  // stuttering evening left nothing in the report. Once a minute when it wasn't even, otherwise every 10 minutes: pictures shown a
+  // second, how many stood for longer than a tenth of a second, the longest, and how far the picture was behind the clock.
+  const even = { last: 0, count: 0, ms: 0, shown: 0, held: 0, heldMs: 0, worst: 0, toldAt: 0 };
+  const evenBreak = () => { even.last = 0; };
+  function evenFrame(now, md) {
+    const gap = even.last ? now - even.last : 0, n = Number.isFinite(md.presentedFrames) ? md.presentedFrames - even.count : 1;
+    even.last = now; even.count = md.presentedFrames;
+    if (!(gap > 0) || n < 1 || unseen()) return;
+    even.ms += gap; even.shown += n;
+    if (n === 1 && gap > 100) { even.held++; even.heldMs += gap; even.worst = Math.max(even.worst, gap); }   // (more than one: the page was late, not the picture)
+    if (even.ms < 60000) return;
+    if (even.worst >= 250 || even.held >= 5 || Date.now() - even.toldAt > 600000) {
+      even.toldAt = Date.now();
+      dlog('smooth', { fps: Math.round(even.shown / even.ms * 10000) / 10, held: even.held, heldMs: Math.round(even.heldMs), worstMs: Math.round(even.worst), ...(drift.samples.length ? { lagMs: Math.round(median(drift.samples)) } : {}) });
+    }
+    Object.assign(even, { ms: 0, shown: 0, held: 0, heldMs: 0, worst: 0 });
+  }
+  for (const e of ['seeking', 'pause', 'waiting', 'emptied', 'playing']) video.addEventListener(e, evenBreak);
   if (video.requestVideoFrameCallback) {
     const onFrame = (now, md) => {
+      if (md && !video.paused && !video.seeking) evenFrame(now, md); else evenBreak();
       if (!video.paused && !video.seeking && md && Number.isFinite(md.mediaTime)) {
         const d = (video.currentTime - md.mediaTime) * 1000;
         if (Math.abs(d) < 5000) { drift.samples.push(d); if (drift.samples.length > 90) drift.samples.shift(); }   // a loop or a jump isn't drift
