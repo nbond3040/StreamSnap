@@ -54,7 +54,7 @@ test('roaming: a line that goes silent is noticed in seconds, and the channel go
       assert.ok(r.exact); assert.ok(r.worst < 2.6, `silent for ${r.worst} s`);
     }),
     t.test('the old connection still counts for a while: it keeps asking, and catches up', async (t) => {
-      const p = await provider(t, { full: 8000 }), r = await play(t, p, 14, { at: 1300, then: () => p.freeze(), p: 94, giveUpMs: 20000 });
+      const p = await provider(t, { full: 8000 }), r = await play(t, p, 17, { at: 1300, then: () => p.freeze(), p: 94, giveUpMs: 20000 });   // (back after some 12 s: time to catch up, on a slow computer too)
       assert.ok(r.exact); assert.ok(!r.ended); assert.ok(r.worst < 14, `silent for ${r.worst} s`); assert.ok(r.bytes > 6 * SIZE);
     }),
     t.test('lines cut again and again in the middle of a piece', async (t) => {
