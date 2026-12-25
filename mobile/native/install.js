@@ -12,6 +12,10 @@ const CHANGES = {
     ['  val mediaSourceFactory = buildMediaSourceFactory(context, dataSourceFactory)\n  val mediaItem = videoSource.toMediaItem(context)\n  return mediaSourceFactory.createMediaSource(mediaItem)\n',
       '  val mediaSourceFactory = buildMediaSourceFactory(context, dataSourceFactory)\n  val mediaItem = videoSource.toMediaItem(context)\n  liveOffset(videoSource)?.let {\n    mediaSourceFactory.setLoadErrorHandlingPolicy(LivePolicy())\n    return LiveMeter.listen(mediaSourceFactory.createMediaSource(liveItem(mediaItem, it)))\n  }\n  return mediaSourceFactory.createMediaSource(mediaItem)\n'],
   ],
+  // (which kind of error it was: "Source error" alone can be a dead link or a piece that came too late)
+  'records/PlaybackError.kt': [
+    ['return "A playback exception has occurred: $reason"', 'return "A playback exception has occurred (${exception.errorCodeName}): $reason"'],
+  ],
   // (for liveline.js: what came in and over what kind of network, and how many lines at once)
   'VideoModule.kt': [
     ['    Function("isPictureInPictureSupported") {\n', '    Function("liveLine") { LiveLine.report() }\n    Function("liveLines") { n: Int -> LiveLine.lines(n) }\n\n    Function("isPictureInPictureSupported") {\n'],

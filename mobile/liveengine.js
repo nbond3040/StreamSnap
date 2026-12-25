@@ -59,7 +59,7 @@ function createEngine({ ask, connections, online = async () => null, inside = ()
   const now = () => clock.now();
   let st = { view: 'tune', channel: null, ts: false, run: 0, attempt: 0, moved: null, lag: null };
   let copies = [], fo = fresh(), epoch = 0, timer = null, movedTimer = null, asking = null, surfed = 0, dead = false, asleep = false;
-  let waits = new Map(), outage = null, blame = null, autos = [], stall = null, startedAt = 0, frames = 0, lag = null;
+  let waits = new Map(), outage = null, blame = null, autos = [], stall = null, startedAt = 0, frames = 0, lag = null, roam = false;
 
   function fresh() { return { origin: null, tried: new Map(), moves: [], softAt: 0, sameAt: 0, endedAt: 0, ended: false, missing: 0, slow: false, retries: 0, stay: null }; }
   const set = (next) => { if (!dead) { st = { ...st, ...next }; change(st); } };
@@ -130,6 +130,7 @@ function createEngine({ ask, connections, online = async () => null, inside = ()
     // (counted against a provider only once another one plays: not when it was the phone's own connection)
     if (blame && now() - blame.at < BAD_MS && blame.p !== c.slot) history.incident(blame.p, blame.kind);
     blame = null; stall = null;
+    if (roam) roamed();
   }
   /** What it really sends, once it has played a few seconds. */
   const seen = (info) => { if (st.channel && info.height >= 100) marks.record(st.channel.id, info, 'watched'); };
@@ -156,12 +157,16 @@ function createEngine({ ask, connections, online = async () => null, inside = ()
     const to = failover() && ways.easier(mine, others(mine).filter(usable), { net: way().net, kbps: lag.kbps, need: lag.need }, now());
     return !!to && move(mine, 'slow', playedS, false, to);
   }
-  /** The phone went from Wi-Fi to mobile data while this plays: on to the 720p copy, if that is wanted and there is one. */
+  /** On mobile data with a sharper copy than wanted there: the 720p one, if there is one. */
+  function smaller(mine) {
+    if (!way().light || !failover() || fo.stay === mine.id || !(ways.height(mine) > 720)) return null;
+    return others(mine).filter(usable).find((c) => ways.height(c) && ways.height(c) <= 720) || null;
+  }
+  /** The phone went from Wi-Fi to mobile data: on to the 720p copy. (While the app is asking why the line died: as soon as it plays again.) */
   function roamed() {
-    const mine = st.channel, { light } = way();
-    if (st.view !== 'play' || !light || !frames || fo.stay === mine.id || !(ways.height(mine) > 720)) return;
-    const to = failover() && others(mine).filter(usable).find((c) => ways.height(c) && ways.height(c) <= 720);
-    if (to) move(mine, 'mobile', Math.round((now() - frames) / 1000), false, to);
+    roam = st.view === 'tune';
+    const to = st.view === 'play' && smaller(st.channel);
+    if (to) move(st.channel, 'mobile', frames ? Math.round((now() - frames) / 1000) : 0, false, to);
   }
 
   /** Asked every second while there is no picture. @param ms  how long it has been  @param played  there was one */
@@ -206,7 +211,11 @@ function createEngine({ ask, connections, online = async () => null, inside = ()
       if (again) { fo.endedAt = now(); return play(mine, { attempt: st.attempt + 1 }); }   // (some finish one by mistake and carry on)
       return move(mine, 'stopped', playedS) || fail(ENDED);
     }
+    const small = playedS && smaller(mine);   // (it died as the phone left Wi-Fi)
+    if (small && move(mine, 'mobile', playedS, false, small)) return;
     if (playedS && slowNow() && fo.stay !== mine.id && ease(mine, playedS)) return;   // (it fell so far behind that the player gave up)
+    // The next piece was off the provider's list before the player asked for it: nothing is wrong there. On from where the list is now.
+    if (playedS && /BEHIND_LIVE/.test(error) && auto(() => play(mine, { attempt: st.attempt + 1 }))) return;
     if (slow) {
       const a = await question((c, signal) => here(c, signal), mine);
       if (!a) return;
@@ -311,7 +320,7 @@ function createEngine({ ask, connections, online = async () => null, inside = ()
     start(channel, feeds = [channel], { ordered = false, first = null, stay = !!first } = {}) {
       settle();
       const quick = now() - surfed < 900; surfed = now();
-      fo = fresh(); outage = null; autos = []; blame = null; clock.clear(movedTimer);
+      fo = fresh(); outage = null; autos = []; blame = null; roam = false; clock.clear(movedTimer);
       const where = way(), order = ordered ? demote : rank;
       copies = order(feeds, now(), where);
       const pick = first || copies[0] || channel, usual = where.light && !first ? order(feeds, now())[0] : pick;

@@ -43,7 +43,8 @@ What happens when a channel stops (`liveengine.js`):
 - A hiccup is ridden out. The player starts the same channel again before it looks elsewhere.
 - When a stream really dies, the app asks the provider why, and moves to another copy of the same channel or game. It says so, and one tap goes back. A copy that failed isn't tried again for 5 minutes, and it moves at most 4 times in 10 minutes. Settings → Live TV turns this off.
 - When a channel comes in slower than it plays (`pace.js`), it is fetched over up to four lines at once, if the provider's server allows that. If that isn't enough, the app moves to the other provider's copy, then to a lighter one, and says how much comes in and how much is needed. What helped is remembered for two weeks, for Wi-Fi and mobile data separately.
-- On mobile data a channel starts on its 720p copy if there is one, and so do movies and shows. **Play the sharpest** goes back, and Settings turns it off.
+- A provider lists only the last minute or so of a channel. When the next piece is gone from that list before it was fetched, Android's player gives up; the app starts again from where the list is now, without asking or blaming the provider.
+- On mobile data a channel starts on its 720p copy if there is one, and so do movies and shows. A channel that is playing when the phone leaves Wi-Fi moves there too. **Play the sharpest** goes back, and Settings turns it off.
 - When every connection of the account is in use, it waits for a free one and starts by itself. After 8 seconds it uses the other provider's copy if there is one.
 - When the phone itself has no internet, a card says so. No provider is blamed and it moves nowhere: the same channel goes on by itself. To find out, the app asks three big public name servers whether they answer (`net.js`); nothing about you goes there.
 - When nobody answers, a card says so, and the channel starts again by itself as soon as a provider does. Asking takes no connection.

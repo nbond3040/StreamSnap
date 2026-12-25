@@ -337,6 +337,44 @@ test('mobile data with 720p wanted: starts on the 720p copy, says so once, and m
   assert.match(x.e.state.moved.title, /mobile data/);
 });
 
+test('a line that dies as the phone leaves Wi-Fi goes on with the 720p copy', async () => {
+  const HD = { id: '0:3', slot: 0, name: 'US: ESPN 720p', label: 'ESPN' }, start = async () => {
+    const x = setup({ net: 'wifi', light: false });
+    x.e.start(A, [A, B, HD]); assert.equal(x.on(), 'play 0:1');
+    x.e.playing(1500); await pass(30000);
+    return x;
+  };
+  let x = await start();                       // it is known to be on mobile data by then
+  x.w.net = 'mobile'; x.w.light = true;
+  x.e.failed({ reason: 'Player error', playedS: 30 }); await settled();
+  assert.equal(x.on(), 'play 0:3'); assert.match(x.e.state.moved.title, /mobile data/);
+  await pass(400000); engine._reset();
+  x = await start();                           // it turns out while the provider is asked
+  let answer; x.w.answer[A.id] = new Promise((r) => { answer = r; });
+  x.e.failed({ reason: 'Player error', playedS: 30 }); await settled();
+  assert.equal(x.e.state.view, 'tune');
+  x.w.net = 'mobile'; x.w.light = true; x.e.roamed();
+  answer({ kind: 'live', status: 200, active: 0, max: 1 }); await settled();
+  assert.equal(x.on(), 'play 0:1');
+  x.e.playing(1500); await settled();
+  assert.equal(x.on(), 'play 0:3');
+  await pass(400000); engine._reset();
+  x = await start();                           // on Wi-Fi all along: the same copy again
+  x.e.failed({ reason: 'Player error', playedS: 30 }); await pass(1000);
+  assert.equal(x.on(), 'play 0:1');
+});
+
+test('a player that fell off the end of the provider’s list goes on at once: nobody is asked, blamed or left', async () => {
+  let asked = 0; const x = setup(), error = 'A playback exception has occurred (ERROR_CODE_BEHIND_LIVE_WINDOW): Source error';
+  Object.defineProperty(x.w.answer, A.id, { get() { asked++; return { kind: 'live', status: 200, active: 0, max: 1 }; } });
+  x.e.start(A, [A, A2, B]);
+  for (let i = 0; i < 4; i++) { x.e.playing(1500); await pass(40000); x.e.failed({ reason: 'Player error', error, playedS: 40 }); await settled(); assert.equal(x.on(), 'play 0:1'); }
+  assert.equal(asked, 0); assert.equal(x.e.state.moved, null);
+  x.e.playing(1500);
+  await dies(x, 40);
+  assert.equal(asked, 1, 'any other error: the provider is asked');
+});
+
 test('what a player still says after the app went on to another copy says nothing about that one', async () => {
   const x = setup();
   x.e.start(A, [A, A2, B]);
