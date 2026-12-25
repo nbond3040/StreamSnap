@@ -24,7 +24,7 @@ npx expo prebuild --no-install
 
 `withPipActivity.js` lets the activity handle the window changes that picture-in-picture causes, so entering it does not restart the app. The Expo plugin in `withProviderHttp.js` enables native HTTP transport for user-supplied servers. The native setting applies to the app as a whole. StreamSnap checks the per-provider switch before making Xtream requests or opening a live source. Keep HTTPS for other services. The iOS App Transport Security exception may require justification during App Store review.
 
-## Using version 0.7.3
+## Using version 0.7.4
 
 On Android, install the APK over any earlier version with the same package name and signing certificate: logins, favorites, history and downloads stay. Changing a provider's server or username clears only that provider's favorites and recent channels. Uninstalling deletes everything.
 

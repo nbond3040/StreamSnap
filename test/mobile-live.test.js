@@ -337,6 +337,21 @@ test('mobile data with 720p wanted: starts on the 720p copy, says so once, and m
   assert.match(x.e.state.moved.title, /mobile data/);
 });
 
+test('what a player still says after the app went on to another copy says nothing about that one', async () => {
+  const x = setup();
+  x.e.start(A, [A, A2, B]);
+  const old = x.e.of(x.e.state.run);
+  old.playing(1500); await pass(60000);
+  x.e.pick(B); await settled();
+  assert.equal(x.on(), 'play 1:7');
+  const run = x.e.state.run;
+  old.failed({ reason: 'Player error', playedS: 60 }); old.waiting(60000, true); assert.ok(!old.pace({ ratio: 0.2, kbps: 1000, need: 5000, hand: 1, arriving: true, sure: true }));
+  await pass(1000);
+  assert.deepEqual([x.on(), x.e.state.run], ['play 1:7', run]);
+  x.e.of(run).failed({ reason: 'Player error', playedS: 1 }); await settled();
+  assert.notEqual(x.e.state.run, run, 'its own player still counts');
+});
+
 test('the measurement: what comes in against what the channel needs', () => {
   // a channel of 8000 kbit/s over a way that brings 2000; the player's figure for what is loaded jumps by a piece now and then
   const m = ways.meter(); let out = null, first = 0;

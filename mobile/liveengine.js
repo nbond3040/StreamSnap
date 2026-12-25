@@ -303,7 +303,7 @@ function createEngine({ ask, connections, online = async () => null, inside = ()
     if (busy) check(); else later(Math.min(30000, 3000 * (outage.n + 1)), check);
   }
 
-  return {
+  const api = {
     get state() { return st; },
     get copies() { return copies; },
     /** A pick by the viewer. @param feeds  the copies of it   @param ordered  a game's feeds: already best first
@@ -348,7 +348,10 @@ function createEngine({ ask, connections, online = async () => null, inside = ()
       if (st.channel) play(st.channel, { attempt: 1 });
     },
     stop() { settle(); clock.clear(movedTimer); dead = true; history.flush(); },
+    /** The same, for the player of one start (st.run). What it still says after the app has gone on to another copy says nothing about that one. */
+    of: (run) => Object.fromEntries(['failed', 'playing', 'hiccup', 'seen', 'watched', 'waiting', 'pace'].map((k) => [k, (...a) => (st.run === run ? api[k](...a) : undefined)])),
   };
+  return api;
 }
 
 module.exports = { createEngine, rank, demote, PLACEHOLDER, ENDED, _reset() { answers.clear(); silent.clear(); noHls.clear(); marks._reset(); ways._store.reset(); toldLight = false; } };

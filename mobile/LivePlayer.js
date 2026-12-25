@@ -56,7 +56,7 @@ function moreLines() {
 }
 
 /** The player itself, one per start: it tells the engine what it sees and is gone when the engine moves on. */
-function Stream({ cfg, channel, ts, attempt, engine, paused, fit, view, pip, item, onPlayer, onPicture, onStall, onInfo, onPip }) {
+function Stream({ cfg, channel, ts, attempt, engine, run, paused, fit, view, pip, item, onPlayer, onPicture, onStall, onInfo, onPip }) {
   const source = useMemo(() => {
     setLines(lines(netNow()));
     const s = liveSource(account(cfg, channel), channel.stream, ts);
@@ -73,6 +73,7 @@ function Stream({ cfg, channel, ts, attempt, engine, paused, fit, view, pip, ite
   useEffect(() => {
     // One "tune" id ties this start's events together in the phone's diagnostics.
     const t0 = Date.now(), tune = t0.toString(36) + Math.random().toString(36).slice(2, 5);
+    const mine = engine.of(run);
     let dead = false, lastError = '', errorTicks = 0, lastStatus = '', playedAt = 0, still = t0, last = null, rebuffers = 0, calm = false, seen = false, counted = 0, stalled = false;
     let speed = null, deep = false, noted = 0;
     const pace = meter(), net = () => { const g = received(); return { net: netNow() || undefined, vpn: g?.vpn || undefined, secure: g?.secure, lines: g?.lines, split: g?.split, single: g?.single || undefined, kbps: speed?.kbps, need: speed?.need }; };
@@ -84,13 +85,13 @@ function Stream({ cfg, channel, ts, attempt, engine, paused, fit, view, pip, ite
       if (dead) return;
       dead = true;
       log('live.fail', { tune, ch: nameOf(channel), reason, error: lastError || undefined, status: lastStatus, ms: Date.now() - t0, playedS: played(), rebuffers, ...stats(), ...net() });
-      engine.failed({ reason, error: lastError, playedS: played(), ...extra });
+      mine.failed({ reason, error: lastError, playedS: played(), ...extra });
     }
     function picture() {
       if (playedAt || dead) return;
       playedAt = still = counted = Date.now();
       onPicture();
-      engine.playing(playedAt - t0);
+      mine.playing(playedAt - t0);
       const v = player.videoTrack || {};
       log('live.playing', { tune, ms: playedAt - t0, height: v.size?.height, width: v.size?.width, mime: v.mimeType, kbps: v.bitrate ? Math.round(v.bitrate / 1000) : undefined,
         fps: v.frameRate, audio: player.availableAudioTracks?.length, ...stats() });
@@ -116,7 +117,7 @@ function Stream({ cfg, channel, ts, attempt, engine, paused, fit, view, pip, ite
       const got = received(), hand = stats().buffered;
       if (got) {
         speed = pace.sample({ at: t, bytes: got.bytes, ms: got.ms, need: got.need, hand }) || speed;
-        if (engine.pace(speed)) { pace.again(); speed = null; }
+        if (mine.pace(speed)) { pace.again(); speed = null; }
         if (dead) return;
         if (playedAt && t - noted >= (noted ? 120000 : 0) && t - playedAt >= 15000) { noted = t; log('live.pace', { tune, hand: Math.round(hand), ...net() }); }
         // a connection that only just doesn't keep up: fewer, longer waits rather than one every few seconds
@@ -130,16 +131,16 @@ function Stream({ cfg, channel, ts, attempt, engine, paused, fit, view, pip, ite
       if (moving && player.status === 'readyToPlay') {
         picture();   // (a channel without a picture, a radio station, plays too)
         const gap = t - still;
-        if (gap >= 2500) { rebuffers++; log('live.rebuffer', { tune, ms: gap, ...stats(), ...net() }); engine.hiccup(gap); }
+        if (gap >= 2500) { rebuffers++; log('live.rebuffer', { tune, ms: gap, ...stats(), ...net() }); mine.hiccup(gap); }
         still = t;
         if (stalled) { stalled = false; onStall(false); }
         // it started on the first second and a half: from here on the setting's own cushion counts
         if (!calm && t - playedAt > 4000) { calm = true; player.bufferOptions = bufferOptions(cfg.buffer); }
-        if (!seen && t - playedAt > 6000 && v?.size?.height) { seen = true; engine.seen({ height: v.size.height, fps, kbps: kbps || Math.round(got?.need || 0) }); }
-        if (t - counted >= 30000) { engine.watched(t - counted); counted = t; }
+        if (!seen && t - playedAt > 6000 && v?.size?.height) { seen = true; mine.seen({ height: v.size.height, fps, kbps: kbps || Math.round(got?.need || 0) }); }
+        if (t - counted >= 30000) { mine.watched(t - counted); counted = t; }
       } else {
         if (playedAt && !stalled && t - still >= 1500) { stalled = true; onStall(true); }
-        engine.waiting(t - still, !!playedAt);
+        mine.waiting(t - still, !!playedAt);
       }
     }, 1000);
     return () => {
@@ -270,7 +271,7 @@ export default function LivePlayer({ cfg, session, close, select, favorite, save
   const line = program ? `until ${clock(program.end)}` : item.title ? item.group || '' : '';
 
   const video = <View style={upright ? { height: width * 9 / 16, backgroundColor: '#000' } : [StyleSheet.absoluteFill, { backgroundColor: '#000' }]}>
-    {st.view === 'play' && active && <Stream key={st.run} cfg={cfg} channel={st.channel} ts={st.ts} attempt={st.attempt} engine={engine} paused={paused} fit={fit} view={view} pip={pip} item={item}
+    {st.view === 'play' && active && <Stream key={st.run} cfg={cfg} channel={st.channel} ts={st.ts} attempt={st.attempt} engine={engine} run={st.run} paused={paused} fit={fit} view={view} pip={pip} item={item}
       onPlayer={setPlayer} onPicture={() => picture(st.run)} onStall={setStall} onInfo={v => setInfo(old => (old.height === v.height && old.fps === v.fps && old.tracks === v.tracks ? old : v))}
       onPip={on => { setPip(on); if (on) controls(false); else pipOver(); }} />}
     {captions && player && <Captions player={player} captions={captions} delay={delay} size={size} raised={show && !inPip} />}
