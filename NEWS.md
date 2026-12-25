@@ -22,3 +22,6 @@ One section per version, newest first. The section of a version is what the apps
 - Phone: Live TV keeps much more in hand, so changing rooms or a gap at the provider doesn't stop it. With Extra stable it plays about 55 seconds behind live, with Balanced 45, with Close 30 (Settings, Live TV, Distance from live)
 - Phone: a dead connection is noticed in five seconds, and a new one starts at once when the phone changes from Wi-Fi to mobile data or back
 - Phone: when the phone's own internet is down, Live TV says so and goes on by itself, instead of blaming a provider and moving to another
+- Phone: on mobile data, channels, movies and shows start in 720p where there is such a copy. One tap plays the sharpest, and Settings turns it off
+- Phone: when a channel comes in slower than it plays, Live TV fetches it over up to four lines at once, then tries the other provider, then a lighter copy. It says how much comes in and how much is needed
+- Phone: Live TV is fetched encrypted wherever the provider's server can

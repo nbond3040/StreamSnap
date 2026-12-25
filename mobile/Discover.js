@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { FlatList, Image, ScrollView, Text, useWindowDimensions, View } from 'react-native';
 import { browse, canStream, cast, collection, person } from './catalog';
 import { bestSource, compact, mediaId, progress, tag } from './model';
+import { onMobile } from './net';
 import { home as plan } from './home-model';
 import { Art, Button, C, Choices, F, Header, Icon, Notice, Progress, Search, Section, Segments, Tap, elapsed, s, useBack, useRequest } from './ui';
 
@@ -247,8 +248,8 @@ export function Sources({ cfg, request, close, settings, data, watch, downloads,
   // one tap away, and Change source in the player shows it too.
   useEffect(() => {
     if (!auto || !rows?.length || (episode && !title.episodes && details.busy)) return;
-    const row = bestSource(rows, record?.release);
-    play(row, row.fallback ? 'No release in your language. Playing ' + row.name : '');
+    const usual = bestSource(rows, record?.release), row = cfg.light && onMobile() ? bestSource(rows, record?.release, '720p') : usual;
+    play(row, row.fallback ? 'No release in your language. Playing ' + row.name : row !== usual ? `On mobile data: ${parseInt(row.id, 10)}p. Settings, Movies & shows changes that.` : '');
     done?.();
   }, [rows, auto, details.busy]);
   if (auto && !error && (busy || rows?.length)) return <View style={s.page}>

@@ -199,6 +199,13 @@ test('mobile Play picks the best source, or the release you were watching when r
   assert.equal(bestSource(rows).id, 'a');
   assert.equal(bestSource(rows, 'Film.1080p.mkv').id, 'b');
   assert.equal(bestSource(rows, 'Gone.mkv').id, 'a', 'that release is no longer offered');
+  // mobile data: 720p at most, the smallest there is when nothing is that small, and a release that fits
+  const all = [['2160p-0', 'F.2160p.mkv'], ['1080p-0', 'F.1080p.mkv'], ['720p-0', 'F.720p.mkv'], ['720p-1', 'F.720p.B.mkv'], ['480p-0', 'F.480p.mkv']].map(([id, subtitle]) => ({ id, subtitle }));
+  assert.equal(bestSource(all, null, '720p').id, '720p-0');
+  assert.equal(bestSource(all, 'F.2160p.mkv', '720p').id, '720p-0');
+  assert.equal(bestSource(all, 'F.720p.B.mkv', '720p').id, '720p-1');
+  assert.equal(bestSource(all.slice(0, 2), null, '720p').id, '1080p-0');
+  assert.equal(bestSource(all, 'F.2160p.mkv').id, '2160p-0');
   const film = { id: 'tt5', type: 'movie', name: 'Film', logo: '' };
   const h = progress([], film, null, 600, 6000, false, 'Film.1080p.mkv');
   assert.equal(h[0].release, 'Film.1080p.mkv');

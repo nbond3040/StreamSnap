@@ -20,11 +20,11 @@ npx expo prebuild --no-install
 - `render-test/` runs the app's screens in Node with the native modules replaced by fakes: the film player, the live player (moving to another copy, waiting for a connection, outages), Home, Live TV and appearance. Run `npm install && npm test` there. No emulator is needed.
 - If Gradle fails with HTTP 429 from `repo.maven.apache.org`, Maven Central is rate-limiting you. Retry, or point Gradle at the `repo1.maven.org` mirror with an init script in `~/.gradle/init.d/`.
 
-`native/install.js` runs after `npm ci` and adds `native/LiveLine.kt` to expo-video, which is then built from source: how far behind live a channel plays, dead lines noticed after five seconds, and a new line at once when the phone changes networks.
+`native/install.js` runs after `npm ci` and adds two files to expo-video, which is then built from source. `native/LiveLine.kt`: how far behind live a channel plays, dead lines noticed after five seconds, a new line at once when the phone changes networks, and how much comes in against how much the channel needs. `native/LiveWay.kt`: Live TV asked for encrypted where the server can, and one piece of video fetched over several lines at once. `native/check/run.sh` tries the second one on a computer against slow, strict and unreliable servers, with the compiler that a build of the app has left behind.
 
 `withPipActivity.js` lets the activity handle the window changes that picture-in-picture causes, so entering it does not restart the app. The Expo plugin in `withProviderHttp.js` enables native HTTP transport for user-supplied servers. The native setting applies to the app as a whole. StreamSnap checks the per-provider switch before making Xtream requests or opening a live source. Keep HTTPS for other services. The iOS App Transport Security exception may require justification during App Store review.
 
-## Using version 0.7.2
+## Using version 0.7.3
 
 On Android, install the APK over any earlier version with the same package name and signing certificate: logins, favorites, history and downloads stay. Changing a provider's server or username clears only that provider's favorites and recent channels. Uninstalling deletes everything.
 
@@ -42,6 +42,8 @@ What happens when a channel stops (`liveengine.js`):
 - One stream plays at a time and nothing runs beside it, so an account with one connection is enough.
 - A hiccup is ridden out. The player starts the same channel again before it looks elsewhere.
 - When a stream really dies, the app asks the provider why, and moves to another copy of the same channel or game. It says so, and one tap goes back. A copy that failed isn't tried again for 5 minutes, and it moves at most 4 times in 10 minutes. Settings → Live TV turns this off.
+- When a channel comes in slower than it plays (`pace.js`), it is fetched over up to four lines at once, if the provider's server allows that. If that isn't enough, the app moves to the other provider's copy, then to a lighter one, and says how much comes in and how much is needed. What helped is remembered for two weeks, for Wi-Fi and mobile data separately.
+- On mobile data a channel starts on its 720p copy if there is one, and so do movies and shows. **Play the sharpest** goes back, and Settings turns it off.
 - When every connection of the account is in use, it waits for a free one and starts by itself. After 8 seconds it uses the other provider's copy if there is one.
 - When the phone itself has no internet, a card says so. No provider is blamed and it moves nowhere: the same channel goes on by itself. To find out, the app asks three big public name servers whether they answer (`net.js`); nothing about you goes there.
 - When nobody answers, a card says so, and the channel starts again by itself as soon as a provider does. Asking takes no connection.

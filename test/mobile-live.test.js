@@ -23,7 +23,7 @@ async function pass(ms) {
 function setup(world = {}) {
   const log = [], w = { answer: {}, conn: { 0: { active: 0, max: 1 }, 1: { active: 0, max: 1 } }, ...world };
   const e = engine.createEngine({ clock, log: (type, f) => log.push({ type, ...f }), change: () => {}, provider: (c) => ['Alpha', 'Beta'][c.slot], failover: () => w.failover !== false,
-    ask: async (c) => w.answer[c.id] || w.answer[c.slot] || { kind: 'live', status: 200, active: 1, max: 1 }, connections: async (c) => w.conn[c.slot], online: async () => (w.online === undefined ? true : w.online), inside: (c) => !!c.near });
+    ask: async (c) => w.answer[c.id] || w.answer[c.slot] || { kind: 'live', status: 200, active: 1, max: 1 }, connections: async (c) => w.conn[c.slot], online: async () => (w.online === undefined ? true : w.online), inside: (c) => !!c.near, way: () => ({ net: w.net || 'wifi', light: !!w.light }), more: () => (w.more ? w.more() : false) });
   return { e, w, log, on: () => `${e.state.view} ${e.state.channel && e.state.channel.id}` };
 }
 /** Watch for `s` seconds, then the player gives up. */
@@ -264,4 +264,88 @@ test('what comes from the home network plays without the internet', async () => 
   x.e.start(far, [far, near], { first: far }); await dies(x, 60); assert.equal(x.on(), 'play 0:9');
   engine._reset(); const y = setup({ answer: { 0: { kind: 'network' } }, conn: {}, online: false });
   y.e.start(near, [near]); await dies(y, 60); assert.equal(y.e.state.view, 'outage'); assert.equal(y.e.state.home, false, 'the tuner, not the internet');
+});
+
+// ---- slower than it plays (mobile/pace.js) ----
+const ways = require('../mobile/pace');
+const HD = { id: '0:3', slot: 0, name: 'US: ESPN 720p', label: 'ESPN' }, SD = { id: '1:8', slot: 1, name: 'US: ESPN SD', label: 'ESPN' };
+const slow = (f = {}) => ({ ratio: 0.3, kbps: 2800, need: 9500, hand: 1, arriving: true, sure: true, ...f });
+
+test('comes in slower than it plays: more lines first and unseen, then the other provider, then a lighter copy, and nobody is blamed', async () => {
+  let more = 1;
+  const x = setup({ net: 'mobile', more: () => more-- > 0 });
+  marks.record(A.id, { height: 1080, fps: 60, kbps: 9500 }); marks.record(B.id, { height: 1080, fps: 60, kbps: 9600 }); marks.record(HD.id, { height: 720, fps: 30, kbps: 2200 });
+  x.e.start(A, [A, B, HD], { first: A, stay: false });
+  x.e.playing(1500); await pass(20000);
+  assert.equal(x.e.pace(slow()), true, 'more lines: measured afresh');
+  assert.equal(x.on(), 'play 0:1');
+  assert.equal(x.e.pace(slow({ hand: 20 })), false);
+  assert.equal(x.e.pace(slow({ sure: false })), false);
+  assert.equal(x.on(), 'play 0:1', 'nothing is left while there is picture in hand');
+  x.e.pace(slow());
+  assert.equal(x.on(), 'play 1:7', 'the other provider: its way may be better');
+  assert.match(x.e.state.moved.title + x.e.state.moved.text, /Only 2\.8 of the 9\.5 Mbit\/s this needs came in\.Now on Beta/);
+  x.e.playing(1500); await pass(20000);
+  x.e.pace(slow({ kbps: 3000, need: 9600 }));
+  assert.equal(x.on(), 'play 0:3', 'as slow there: the copy that fits');
+  assert.match(x.e.state.moved.text, /a lighter copy/);
+  x.e.playing(1500); await pass(5000);
+  assert.equal(history.reliability(0).incidents, 0); assert.equal(history.reliability(1).incidents, 0);
+  // the next channel on this network starts with what fits
+  x.e.start(A, [A, B, HD]);
+  assert.equal(x.on(), 'play 0:3');
+  x.w.net = 'wifi'; await pass(2000);
+  x.e.start(A, [A, B, HD]);
+  assert.notEqual(x.on(), 'play 0:3', 'at home the sharpest again');
+});
+
+test('a slow connection isn’t a frozen provider: it stays and says how much comes in; a copy the viewer chose is never left for it', async () => {
+  const x = setup({ net: 'mobile' });
+  x.e.start(A, [A, SD], { first: A });   // (tapped in the list of feeds)
+  x.e.playing(1500); await pass(10000);
+  for (let s = 2; s < 60; s++) { x.e.pace(slow()); x.e.waiting(s * 1000, true); await pass(1000); }
+  assert.equal(x.on(), 'play 0:1');
+  assert.deepEqual(x.e.state.lag, { kbps: 2800, need: 9500 });
+  assert.equal(x.log.filter((e) => e.type === 'live.down').length, 0);
+  x.e.pace(slow({ ratio: 1.4, kbps: 13000 }));
+  assert.equal(x.e.state.lag, null);
+  // nothing arrives any more: then it is the provider's trouble again
+  for (let s = 2; s < 24; s++) { x.e.pace(slow({ arriving: false })); x.e.waiting(s * 1000, true); await pass(1000); }
+  assert.equal(x.log.filter((e) => e.type === 'live.down').length, 1);
+});
+
+test('mobile data with 720p wanted: starts on the 720p copy, says so once, and moves there when Wi-Fi is left', async () => {
+  const x = setup({ net: 'mobile', light: true });
+  marks.record(A.id, { height: 1080, fps: 60, kbps: 9500 }); marks.record(B.id, { height: 1080, fps: 60, kbps: 9000 });
+  x.e.start(A, [A, B, HD]);
+  assert.equal(x.on(), 'play 0:3');
+  assert.match(x.e.state.moved.text, /720p/);
+  await pass(20000);
+  x.e.start(A, [A, B, HD], { ordered: true });
+  assert.equal(x.on(), 'play 0:3'); assert.equal(x.e.state.moved, null);
+  await pass(2000);
+  x.e.start(A, [A, B, HD], { ordered: true, first: A });
+  assert.equal(x.on(), 'play 0:1', 'a feed that was tapped plays');
+  x.e.playing(1500); await pass(5000); x.e.roamed();
+  assert.equal(x.on(), 'play 0:1');
+  x.w.net = 'wifi'; x.w.light = false; await pass(2000);
+  x.e.start(A, [A, B, HD]);
+  assert.equal(x.on(), 'play 0:1');
+  x.e.playing(1500); await pass(5000);
+  x.w.net = 'mobile'; x.w.light = true; x.e.roamed();
+  assert.equal(x.on(), 'play 0:3');
+  assert.match(x.e.state.moved.title, /mobile data/);
+});
+
+test('the measurement: what comes in against what the channel needs', () => {
+  // a channel of 8000 kbit/s over a way that brings 2000; the player's figure for what is loaded jumps by a piece now and then
+  const m = ways.meter(); let out = null, first = 0;
+  for (let s = 0; s <= 40; s++) { out = m.sample({ at: 1000 * s, bytes: 250000 * s, ms: 1000 * s, need: 8000, hand: s % 7 ? 1 : 20 }); if (out && !first) first = s; assert.ok(!out || out.hand === 1); }
+  assert.equal(first, 3, 'known after three seconds'); assert.equal(out.sure, true);
+  assert.deepEqual([out.ratio, out.kbps, out.need, out.arriving], [0.25, 2000, 8000, true]);
+  // a fast way: a piece in two seconds, then nothing to ask for: only the asking counts
+  const f = ways.meter(); let b = 0, ms = 0;
+  for (let s = 0; s <= 40; s++) { if (s % 10 < 2) { b += 5e6; ms += 1000; } out = f.sample({ at: 1000 * s, bytes: b, ms, need: 8000, hand: 30 }); }
+  assert.equal(out.ratio, 5);
+  assert.equal(ways.meter().sample({ at: 0, bytes: 0, ms: 0, need: 0, hand: NaN }), null);
 });

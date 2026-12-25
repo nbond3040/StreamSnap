@@ -10,11 +10,14 @@
      - the provider answers but the player gave up: started once more, then the next copy
      - nobody answers: a card that asks every few seconds (that takes no connection) and starts the channel again by itself
      - the phone has no internet itself: the same card, saying so. No copy is left or passed over for it, and no provider blamed
+   When it plays but comes in slower than it plays (pace.js measures that): first over several lines at once, which nobody sees; then the
+   other provider's copy, whose way may be better, or a lighter one. Not away from a copy the viewer chose, and nobody is blamed.
    The other provider's copies come first, one that failed isn't tried again for 5 minutes, and it moves at most 4 times in 10
    minutes. It only ever moves between copies of what was picked, never to another channel. */
 const marks = require('../src/lib/chanmarks');
 const history = require('../src/lib/livehistory');
 const lineup = require('../src/lib/lineup');
+const ways = require('./pace');
 
 const TRIED_MS = 5 * 60000, MAX_MOVES = 4, MOVES_MS = 10 * 60000, BAD_MS = 3 * 60000;
 const FROZEN_MS = 20000, DEAD_MS = 6000, SOFT_GAP_MS = 3 * 60000, GIVE_UP_FROZEN_MS = 40000;
@@ -23,36 +26,42 @@ const WAIT_MS = 90000, ELSEWHERE_MS = 8000, OUTAGE_MS = 15 * 60000, MOVED_MS = 1
 const PLACEHOLDER = 'This feed is only showing a “coming up” card. The event isn’t on it yet.';
 const ENDED = 'This broadcast has ended.';
 const WHAT = { frozen: 'froze', stopped: 'stopped sending', refused: 'refused the stream', failed: 'stopped' };
+let toldLight = false;       // that mobile data gets the 720p copy: said once each time the app runs
 
 const answers = new Map();   // channel id -> { kind, at }: how its provider last answered for it
 const noHls = new Map();     // channel id -> until: sends only the continuous stream
 const silent = new Map();    // provider -> when it last didn't answer at all (its other copies would be no different)
 const bad = (id, now) => { const a = answers.get(id); return !!a && now - a.at < BAD_MS && a.kind !== 'live'; };
 
-/** The copies of a channel as they stand right now, best first. */
-function rank(copies, now = Date.now()) {
-  return copies.map((c, i) => ({ c, i, s: lineup.copyScore({ id: c.id, name: c.name }) - (bad(c.id, now) ? 200 : 0) - (marks.placeholderSince(c.id, 600000) ? 150 : 0) }))
+/** The copies of a channel as they stand right now, best first. @param where  { net, light }: the network the phone is on (pace.js) */
+function rank(copies, now = Date.now(), where = {}) {
+  return copies.map((c, i) => ({ c, i, s: lineup.copyScore({ id: c.id, name: c.name }) + ways.points(c, where, now) - (bad(c.id, now) ? 200 : 0) - (marks.placeholderSince(c.id, 600000) ? 150 : 0) }))
     .sort((a, b) => b.s - a.s || a.i - b.i).map((x) => x.c);
 }
 /** A game's feeds keep the order they came in (the likeliest broadcast first), but not the ones that just failed. */
-const demote = (feeds, now = Date.now()) => [...feeds.filter((c) => !bad(c.id, now) && !marks.placeholderSince(c.id, 600000)), ...feeds.filter((c) => bad(c.id, now) || marks.placeholderSince(c.id, 600000))];
+function demote(feeds, now = Date.now(), where = {}) {
+  const off = (c) => (bad(c.id, now) || marks.placeholderSince(c.id, 600000) ? 1000 : 0) - ways.points(c, where, now);
+  return feeds.map((c, i) => ({ c, i, off: off(c) })).sort((a, b) => a.off - b.off || a.i - b.i).map((x) => x.c);
+}
 
 /**
  * @param ask         async (channel, signal) => { kind: live | placeholder | refused | missing | not-hls | error | network, status, active, max }
  * @param connections async (channel, signal) => { active, max } | null   the account's count; null or a throw: no answer
  * @param online      async (signal) => true | false | null: has this phone any internet? (null: can't tell)   @param inside  (channel) => it comes from the home network
+ * @param way         () => { net, light }: what the phone is on ('mobile', 'wifi', …), and whether 720p is wanted there
+ * @param more        () => true when more lines at once were taken up just now, false when there are no more to be had
  * @param change      (state) => void, called with every new state:
- *   { view: 'tune' | 'play' | 'wait' | 'outage' | 'error', channel, ts, run, attempt, since, active, max, both, home, text, moved }
+ *   { view: 'tune' | 'play' | 'wait' | 'outage' | 'error', channel, ts, run, attempt, since, active, max, both, home, text, moved, lag }
  *   Only 'play' has a player on screen. A new `run` is a new player.
  */
-function createEngine({ ask, connections, online = async () => null, inside = () => false, change, log = () => {}, label = (c) => c.label || c.name, provider = (c) => `Provider ${c.slot + 1}`, failover = () => true,
+function createEngine({ ask, connections, online = async () => null, inside = () => false, way = () => ({}), more = () => false, change, log = () => {}, label = (c) => c.label || c.name, provider = (c) => `Provider ${c.slot + 1}`, failover = () => true,
   android = true, clock = { now: () => Date.now(), set: (fn, ms) => setTimeout(fn, ms), clear: (t) => clearTimeout(t) } }) {
   const now = () => clock.now();
-  let st = { view: 'tune', channel: null, ts: false, run: 0, attempt: 0, moved: null };
+  let st = { view: 'tune', channel: null, ts: false, run: 0, attempt: 0, moved: null, lag: null };
   let copies = [], fo = fresh(), epoch = 0, timer = null, movedTimer = null, asking = null, surfed = 0, dead = false, asleep = false;
-  let waits = new Map(), outage = null, blame = null, autos = [], stall = null, startedAt = 0, frames = 0;
+  let waits = new Map(), outage = null, blame = null, autos = [], stall = null, startedAt = 0, frames = 0, lag = null;
 
-  function fresh() { return { origin: null, tried: new Map(), moves: [], softAt: 0, sameAt: 0, endedAt: 0, ended: false, missing: 0, slow: false, retries: 0 }; }
+  function fresh() { return { origin: null, tried: new Map(), moves: [], softAt: 0, sameAt: 0, endedAt: 0, ended: false, missing: 0, slow: false, retries: 0, stay: null }; }
   const set = (next) => { if (!dead) { st = { ...st, ...next }; change(st); } };
   /** Everything still under way (a timer, a question to the provider) belongs to the state it was started in. */
   function settle() { epoch++; clock.clear(timer); if (asking) asking.abort(); asking = null; stall = null; }
@@ -61,8 +70,8 @@ function createEngine({ ask, connections, online = async () => null, inside = ()
 
   function play(channel, extra = {}) {
     settle();
-    startedAt = now(); frames = 0;
-    set({ view: 'play', channel, ts: android && (noHls.get(channel.id) || 0) > now(), run: st.run + 1, text: '', since: 0, ...extra });
+    startedAt = now(); frames = 0; lag = null;
+    set({ view: 'play', lag: null, channel, ts: android && (noHls.get(channel.id) || 0) > now(), run: st.run + 1, text: '', since: 0, ...extra });
   }
   /** Starts it doesn't ask for: three quickly, then with growing pauses, and none after 6 in 2 minutes. */
   function auto(fn, delay = 0) {
@@ -81,21 +90,23 @@ function createEngine({ ask, connections, online = async () => null, inside = ()
     return [fo.origin, ...copies].filter((c, i, a) => c && c.id !== mine.id && a.findIndex((x) => x && x.id === c.id) === i
       && t - (fo.tried.get(c.id) || -Infinity) >= TRIED_MS && (!other || c.slot !== mine.slot));
   }
-  function move(mine, why, playedS = 0, other = false) {
+  function move(mine, why, playedS = 0, other = false, to = null) {
     if (!failover()) return false;
     if (!fo.origin) fo.origin = mine;
     fo.tried.set(mine.id, now());
     fo.moves = fo.moves.filter((t) => now() - t < MOVES_MS);
     const list = others(mine, other), ok = list.filter(usable);
-    const next = fo.moves.length < MAX_MOVES && (ok.find((c) => c.slot !== mine.slot) || (other ? null : ok[0]));
+    const next = fo.moves.length < MAX_MOVES && (to || ok.find((c) => c.slot !== mine.slot) || (other ? null : ok[0]));
     if (!next) { log('live.failover', { from: label(mine), slot: mine.slot + 1, why, to: null, reason: !list.length ? 'no other copy to try' : !ok.length ? 'the other copies failed lately' : 'moved 4 times in 10 minutes' }); return false; }
     fo.moves.push(now());
     if (why === 'frozen') fo.softAt = now();
-    blame = { p: mine.slot, kind: why === 'frozen' ? 'silent' : why === 'refused' ? 'refused' : 'fail', at: now() };
+    blame = why === 'slow' || why === 'mobile' ? null : { p: mine.slot, kind: why === 'frozen' ? 'silent' : why === 'refused' ? 'refused' : 'fail', at: now() };
     const cross = mine.slot !== next.slot;
     log('live.failover', { from: label(mine), to: label(next), slot: mine.slot + 1, toSlot: next.slot + 1, why, playedS });
     // (said only when a picture was lost: a copy that never started is nobody's business)
-    if (playedS || why === 'frozen') say(mine, `${cross ? provider(mine) : label(mine)} ${WHAT[why] || 'stopped'}.`, `Now on ${cross ? provider(next) : label(next) === label(mine) ? 'another copy of it' : label(next)}.`, `Go back${cross ? ` to ${provider(mine)}` : ''}`);
+    if (why === 'slow' || why === 'mobile') say(mine, why === 'mobile' ? 'You’re on mobile data.' : `Only ${ways.mbit(lag.kbps)} of the ${ways.mbit(lag.need)} Mbit/s this needs came in.`,
+      `Now on ${why === 'mobile' ? 'the 720p copy' : ways.needs(next) > lag.need * 0.8 ? (cross ? provider(next) : 'another copy of it') : `a lighter copy${cross ? ` from ${provider(next)}` : ''}`}.`, 'Go back');
+    else if (playedS || why === 'frozen') say(mine, `${cross ? provider(mine) : label(mine)} ${WHAT[why] || 'stopped'}.`, `Now on ${cross ? provider(next) : label(next) === label(mine) ? 'another copy of it' : label(next)}.`, `Go back${cross ? ` to ${provider(mine)}` : ''}`);
     play(next, { attempt: st.attempt + 1 });
     return true;
   }
@@ -124,7 +135,34 @@ function createEngine({ ask, connections, online = async () => null, inside = ()
   const seen = (info) => { if (st.channel && info.height >= 100) marks.record(st.channel.id, info, 'watched'); };
   const watched = (ms) => st.channel && history.watched(st.channel.slot, ms);
   /** The picture stood still for `ms` and went on again. */
-  function hiccup(ms) { stall = null; if (ms >= 1500 && st.channel) history.stall(st.channel.id); }
+  function hiccup(ms) { stall = null; if (ms >= 1500 && st.channel && !lag) history.stall(st.channel.id); }
+  /** What comes in against what this copy needs, about once a second. @param p  pace.js's measurement (null: not known yet)
+   *  → true: more lines were taken up, what was measured before is over */
+  function pace(p) {
+    if (st.view !== 'play' || !p) return false;
+    const mine = st.channel, { net } = way();
+    if (p.sure) ways.note(net, mine.slot, p.kbps, now());
+    if (!p.arriving) return false;   // (nothing at all is another matter: waiting())
+    if (p.ratio >= 0.95) { if (p.ratio >= 1) { lag = null; if (st.lag) set({ lag: null }); } return false; }
+    lag = { at: now(), kbps: p.kbps, need: p.need || ways.needs(mine) };
+    if (more()) { log('live.lines', { ch: label(mine), slot: mine.slot + 1, kbps: lag.kbps, need: lag.need, net }); return true; }
+    if (!p.sure || p.hand > 5) return false;    // (enough loaded to wait and see)
+    if (fo.stay !== mine.id && ease(mine, frames ? Math.round((now() - frames) / 1000) : 0)) return false;
+    if (!st.lag || Math.abs(st.lag.kbps - lag.kbps) > 300) set({ lag: { kbps: lag.kbps, need: lag.need } });
+    return false;
+  }
+  const slowNow = (ms = 15000) => !!lag && now() - lag.at < ms;
+  function ease(mine, playedS) {
+    const to = failover() && ways.easier(mine, others(mine).filter(usable), { net: way().net, kbps: lag.kbps, need: lag.need }, now());
+    return !!to && move(mine, 'slow', playedS, false, to);
+  }
+  /** The phone went from Wi-Fi to mobile data while this plays: on to the 720p copy, if that is wanted and there is one. */
+  function roamed() {
+    const mine = st.channel, { light } = way();
+    if (st.view !== 'play' || !light || !frames || fo.stay === mine.id || !(ways.height(mine) > 720)) return;
+    const to = failover() && others(mine).filter(usable).find((c) => ways.height(c) && ways.height(c) <= 720);
+    if (to) move(mine, 'mobile', Math.round((now() - frames) / 1000), false, to);
+  }
 
   /** Asked every second while there is no picture. @param ms  how long it has been  @param played  there was one */
   async function waiting(ms, played) {
@@ -135,6 +173,7 @@ function createEngine({ ask, connections, online = async () => null, inside = ()
       if (ms >= NO_START_MS) failed({ reason: 'Nothing arrived' });
       return;
     }
+    if (slowNow(4000)) return;   // (it keeps arriving, only slowly: starting again would throw away what is there)
     const playedS = Math.max(1, Math.round((now() - ms - frames) / 1000));
     // stopped, and the provider isn't answering at all (asked twice, by its account call: that takes no connection): not worth 20 s
     if (ms >= DEAD_MS && (!stall || (!stall.busy && now() - stall.at >= 3000))) {
@@ -167,6 +206,7 @@ function createEngine({ ask, connections, online = async () => null, inside = ()
       if (again) { fo.endedAt = now(); return play(mine, { attempt: st.attempt + 1 }); }   // (some finish one by mistake and carry on)
       return move(mine, 'stopped', playedS) || fail(ENDED);
     }
+    if (playedS && slowNow() && fo.stay !== mine.id && ease(mine, playedS)) return;   // (it fell so far behind that the player gave up)
     if (slow) {
       const a = await question((c, signal) => here(c, signal), mine);
       if (!a) return;
@@ -267,24 +307,30 @@ function createEngine({ ask, connections, online = async () => null, inside = ()
     get state() { return st; },
     get copies() { return copies; },
     /** A pick by the viewer. @param feeds  the copies of it   @param ordered  a game's feeds: already best first
-     *  @param first  this copy, whatever the ranking says */
-    start(channel, feeds = [channel], { ordered = false, first = null } = {}) {
+     *  @param first  this copy, whatever the ranking says   @param stay  the viewer chose it: no other one for being slow */
+    start(channel, feeds = [channel], { ordered = false, first = null, stay = !!first } = {}) {
       settle();
       const quick = now() - surfed < 900; surfed = now();
       fo = fresh(); outage = null; autos = []; blame = null; clock.clear(movedTimer);
-      copies = ordered ? demote(feeds, now()) : rank(feeds, now());
-      const pick = first || copies[0] || channel;
+      const where = way(), order = ordered ? demote : rank;
+      copies = order(feeds, now(), where);
+      const pick = first || copies[0] || channel, usual = where.light && !first ? order(feeds, now())[0] : pick;
+      if (first && stay) fo.stay = first.id;
       if (copies.length > 1) log('live.rank', { ch: label(channel), first: pick.slot + 1, copies: copies.length });
       // going through the channels quickly: each one shows at once, and only the one stopped at is opened
-      if (!quick) return play(pick, { attempt: 1, moved: null });
+      if (!quick) {
+        play(pick, { attempt: 1, moved: null });
+        if (usual && usual.id !== pick.id && !toldLight && ways.height(pick) <= 720) { toldLight = true; say(usual, 'On mobile data', 'channels start on their 720p copy.', 'Play the sharpest'); }
+        return;
+      }
       set({ view: 'tune', busy: false, channel: pick, moved: null, attempt: 1 });
       later(350, () => play(pick));
     },
-    playing, seen, watched, hiccup, waiting, failed,
+    playing, seen, watched, hiccup, waiting, failed, pace, roamed,
     /** Another copy, by hand: a feed from the list, "Go back to X", "Switch to X". */
     pick(channel) {
       log('live.moved', { from: st.channel && label(st.channel), to: label(channel), toSlot: channel.slot + 1, by: 'viewer' });
-      fo.tried.delete(channel.id); if (!fo.origin) fo.origin = channel; fo.retries = 0; outage = null; answers.delete(channel.id);
+      fo.stay = channel.id; fo.tried.delete(channel.id); if (!fo.origin) fo.origin = channel; fo.retries = 0; outage = null; answers.delete(channel.id);
       play(channel, { moved: null, attempt: 1 });
     },
     /** The best copy on the other provider (null: there is none). */
@@ -305,4 +351,4 @@ function createEngine({ ask, connections, online = async () => null, inside = ()
   };
 }
 
-module.exports = { createEngine, rank, demote, PLACEHOLDER, ENDED, _reset() { answers.clear(); silent.clear(); noHls.clear(); marks._reset(); } };
+module.exports = { createEngine, rank, demote, PLACEHOLDER, ENDED, _reset() { answers.clear(); silent.clear(); noHls.clear(); marks._reset(); ways._store.reset(); toldLight = false; } };

@@ -28,6 +28,7 @@ const mocks = {
   'expo-secure-store': path.join(HERE, 'mocks/simple.js'),
   'expo-system-ui': path.join(HERE, 'mocks/simple.js'),
   'expo-network': path.join(HERE, 'mocks/network.js'),
+  'expo': path.join(HERE, 'mocks/expo.js'),
   'expo-intent-launcher': path.join(HERE, 'mocks/simple.js'),
   'expo-sharing': path.join(HERE, 'mocks/simple.js'),
   'expo-file-system/legacy': path.join(HERE, 'mocks/fs.js'),

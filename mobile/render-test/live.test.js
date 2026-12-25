@@ -195,3 +195,22 @@ test('live: put away it stops the stream (one connection is all some accounts ha
   await tick(t, 1000);
   assert.notEqual(last(), p);
 });
+
+test('live: a channel that comes in too slowly gets more lines, then says how much arrives', async t => {
+  const { _box } = require('expo'), asked = [];
+  // (a phone whose way brings 2 Mbit/s for a channel of 8)
+  const line = { n: 1, bytes: 0, ms: 0, report: () => ({ bytes: line.bytes, ms: line.ms, need: 8000, net: 'mobile', secure: false, vpn: false, lines: line.n, split: 0, single: 0 }), lines: n => { asked.push(n); line.n = n; } };
+  _box.video = line; t.after(() => { _box.video = null; });
+  providers(t, {});
+  const s = live(t, { two: false });
+  await settle();
+  assert.equal(asked.at(-1), 1, 'starts as it always did');
+  await picture(t);
+  const p = last();
+  // stands still three seconds in four
+  for (let i = 0; i < 40; i++) { line.bytes += 250000; line.ms += 1000; if (i % 4 === 0) p.currentTime += 1; p.bufferedPosition = p.currentTime + 1; await tick(t, 1000); }
+  assert.equal(asked.at(-1), 4);
+  has(s.r, /Buffering \| \d\.\d of the \d+(\.\d)? Mbit\/s this needs is coming in/);
+  assert.equal(last(), p, 'the same player all along: nothing was started again');
+  assert.equal(p.bufferOptions.minBufferForPlayback, 12);
+});

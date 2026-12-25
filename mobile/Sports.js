@@ -121,7 +121,7 @@ export function useWatchBest({ cfg, channels, watchGame }) {
   return async g => {
     const list = await sports.feeds(g, channels.index, c => (c ? listings(cfg, c) : [])).catch(() => []);
     const best = list.find(c => !c.failed);
-    if (best) watchGame(g, best, list);
+    if (best) watchGame(g, best, list, true);
     return !!best;
   };
 }
@@ -142,7 +142,7 @@ function GamePanel({ game: g0, cfg, channels, watchGame, openBox, settings, visi
       <Text style={s.small}>{[g.note, g.venue, ...[g.away, g.home].map(t => t.record && `${t.short || t.nick || t.name} ${t.record}`)].filter(Boolean).join(', ')}</Text>
     </View>
     {(best || g.state !== 'scheduled') && !g.postponed && <View style={s.wrap}>
-      {!over && best && <Button primary icon="play" text={on ? 'Watch the best feed' : 'Open the best feed'} onPress={() => watchGame(g, best, feeds)} />}
+      {!over && best && <Button primary icon="play" text={on ? 'Watch the best feed' : 'Open the best feed'} onPress={() => watchGame(g, best, feeds, true)} />}
       {g.state !== 'scheduled' && <Button primary={over} text="Box score" onPress={() => openBox(g)} />}
     </View>}
     {box && <LineScore box={box} game={g} lg={lg} />}

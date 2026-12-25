@@ -4,6 +4,20 @@ import * as Network from 'expo-network';
 
 const PLACES = ['https://1.1.1.1/', 'https://8.8.8.8/', 'https://9.9.9.9/'];   // big public name servers, by number: nothing about you goes there
 const TRY_MS = 3500;
+
+let kind = null;   // 'mobile' | 'wifi' | 'cable' | 'other' | null: not known
+const told = new Set();
+const take = s => {
+  const next = !s || s.isConnected === false ? null : { CELLULAR: 'mobile', WIFI: 'wifi', ETHERNET: 'cable' }[s.type] || 'other';
+  if (next !== kind) { kind = next; for (const f of told) f(kind); }
+};
+Network.getNetworkStateAsync().then(take, () => {});
+try { Network.addNetworkStateListener?.(take); } catch { /* asked again at each start */ }
+/** What the phone is on right now. (Over a VPN: what carries it.) */
+export const network = () => kind;
+export const onMobile = () => kind === 'mobile';
+export const whenNetwork = f => { told.add(f); return () => told.delete(f); };
+
 let proven = false;   // they have answered this phone: from then on their silence means something (some networks keep them out)
 
 /** true: something answers. false: nothing does. null: can't tell. */

@@ -136,9 +136,12 @@ function changeProvider(data, cfg, next) {
 }
 // The source Play starts: the release you were watching when resuming, else
 // the top of the ranked list (already limited to your maximum resolution).
-function bestSource(rows, release) {
+// `most` (mobile data): nothing sharper than that, and when there's no such source, the smallest picture there is.
+function bestSource(rows, release, most) {
   if (!rows?.length) return null;
-  return (release && rows.find(r => r.subtitle === release)) || rows[0];
+  const px = r => parseInt(r.id, 10) || 0, some = most ? rows.filter(r => px(r) <= parseInt(most, 10)) : rows;
+  const from = some.length ? some : rows.filter(r => px(r) === Math.min(...rows.map(px)));
+  return (release && from.find(r => r.subtitle === release)) || from[0];
 }
 module.exports = { bestSource, slices, indexChannels, networks, rowsOf, isSaved, groups, channels, find, schedule, feedsFor, bufferOptions, startOptions, behindLive,
   tag, mediaId, compact, progress, library, changeProvider };

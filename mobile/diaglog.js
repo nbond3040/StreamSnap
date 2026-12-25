@@ -90,6 +90,14 @@ function findings(events) {
   const refreshed = of('live.refresh').length, byHand = of('live.moved').length, gaveUp = of('live.problem');
   if (refreshed || byHand) out.push(`By hand: ${refreshed} refresh(es), ${byHand} change(s) of copy.`);
   if (gaveUp.some((e) => !e.waitedMs)) out.push(`Ended on an error card: ${top(count(gaveUp.filter((e) => !e.waitedMs), (e) => String(e.text || '').slice(0, 70)), 4)}.`);
+  // the way from the provider to this phone, by network
+  const trips = events.filter((e) => (e.type === 'live.end' || e.type === 'live.fail') && e.net && e.playedS > 0);
+  for (const net of new Set(trips.map((e) => e.net))) {
+    const l = trips.filter((e) => e.net === net), ids = new Set(l.map((e) => e.tune)), waited = events.filter((e) => e.type === 'live.rebuffer' && ids.has(e.tune)).reduce((n, e) => n + (e.ms || 0), 0) / 1000;
+    const m = l.filter((e) => e.kbps), some = (key) => Math.round(median(m.map((e) => e[key])) / 100) / 10;
+    out.push(`On ${net === 'mobile' ? 'mobile data' : net}: ${l.length} channel(s) played, the picture stood still ${Math.round((waited / l.reduce((n, e) => n + e.playedS, 0)) * 100)}% of the time`
+      + `${m.length ? `; ${some('kbps')} Mbit/s came in for a need of ${some('need')} (medians)` : ''}; video encrypted in ${l.filter((e) => e.secure).length}; ${Math.max(...l.map((e) => e.lines || 1))} line(s) at once${l.some((e) => e.single) ? ', refused by a server' : ''}${l.some((e) => e.vpn) ? '; over a VPN' : ''}.`);
+  }
   const rebuf = events.filter((e) => e.type === 'live.rebuffer');
   if (rebuf.length) out.push(`Buffering while playing: ${rebuf.length} time(s), ${Math.round(rebuf.reduce((n, e) => n + (e.ms || 0), 0) / 1000)} s in all (longest ${Math.round(Math.max(...rebuf.map((e) => e.ms || 0)) / 1000)} s).`);
   const vf = events.filter((e) => e.type === 'vod.fail');

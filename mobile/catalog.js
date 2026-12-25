@@ -64,6 +64,7 @@ function settings(input) {
     multi: input.multi !== false, failover: input.failover !== false,
     hdr: ['avoid', 'allow', 'only'].includes(input.hdr) ? input.hdr : 'avoid',
     quality: qualities.includes(input.quality) ? input.quality : '2160p',
+    light: input.light !== false,   // 720p by itself on mobile data
     animeAudio: input.animeAudio === 'dub' ? 'dub' : 'sub',
     // the sports in the app (src/lib/leagues.js), in the desktop app's order; none chosen: no Sports page
     sports: Array.isArray(input.sports) ? ORDER.filter(k => input.sports.includes(k)) : ['nba'] };

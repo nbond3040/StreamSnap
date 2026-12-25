@@ -7,6 +7,7 @@ import * as SecureStore from 'expo-secure-store';
 import * as SystemUI from 'expo-system-ui';
 import Storage from '@react-native-async-storage/async-storage';
 import { sameBroadcastFirst, titleOf } from '../public/gamelook';
+import { onMobile } from './net';
 import { canStream, settings } from './catalog';
 import { changeProvider, feedsFor, library, networks, progress } from './model';
 import { cleanPartials, localSource, useDownloads } from './downloads';
@@ -106,11 +107,11 @@ function Shell({ initial, remember, look }) {
     watch({ item: c, list, feeds: feedsFor(channels.index, c), ordered: !!c.title });
   }
   /** A game on one of its channels: the others that carry it stand by, those with the same commentary first. */
-  function watchGame(g, c, feeds) {
+  function watchGame(g, c, feeds, best) {   // best: not a feed the viewer chose from the list
     const others = feeds.filter(f => f.id !== c.id && !f.failed && !f.placeholder);
     edit(d => ({ ...d, recent: [c.id, ...d.recent.filter(k => k !== c.id)].slice(0, 40) }));
     watch({ item: { ...c, id: `game:${g.league}:${g.id}`, title: titleOf(g), label: titleOf(g), group: [league(g.league).label, g.note].filter(Boolean).join(', '), feeds: feeds.map(f => f.id) },
-      list: networks(channels.index), feeds: [c, ...sameBroadcastFirst(c, others)], ordered: true, first: c });
+      list: networks(channels.index), feeds: [c, ...sameBroadcastFirst(c, others)], ordered: true, first: best && cfg.light && onMobile() ? null : c, stay: !best });
   }
   function record(v, position, done) {
     edit(d => ({ ...d, history: progress(d.history, v.title, v.episode, position.time, position.duration, done, v.row?.subtitle) }));

@@ -20,7 +20,7 @@ function Field({ label, value, change, secret, url, placeholder, max }) {
   </View>;
 }
 // Saved as soon as they change. Logins and keys wait for Save.
-const AUTO = new Set(['autoSource', 'failover', 'buffer', 'multi', 'autoplay', 'quality', 'hdr', 'animeAudio', 'rotate', 'pip', 'nativeLanguage', 'sports']);
+const AUTO = new Set(['autoSource', 'failover', 'buffer', 'multi', 'autoplay', 'quality', 'light', 'hdr', 'animeAudio', 'rotate', 'pip', 'nativeLanguage', 'sports']);
 const PAGES = [['live', 'Live TV'], ['sports', 'Sports'], ['demand', 'Movies & shows'], ['look', 'Appearance'], ['phone', 'This phone']];
 
 /** A provider on its two colors: its name, and its connections in use right now, as it counts them. */
@@ -163,7 +163,8 @@ export default function Settings({ cfg, save, data, edit, look, downloads, page:
         {!!cfg.base && !two && login !== 1 && <Button text="Add a second provider" icon="add" onPress={() => openLogin(1)} />}
         {two && <Text style={s.text}>Each channel starts on whichever provider has been sending it best, by picture and by how rarely it stops. Neither one is the main one.</Text>}
         <View style={rows}>
-          {toggle('failover', 'Move to another copy when a stream dies', 'Only then: a short hiccup is ridden out. It stays on the same channel or game, and says so.')}
+          {toggle('failover', 'Move to another copy when a stream dies', 'Also when your connection is too slow for the one that plays. A short hiccup is ridden out. It stays on the same channel or game, and says so.')}
+          {toggle('light', '720p on mobile data', 'Away from Wi-Fi, a channel starts on its 720p copy where a provider has one, and movies and shows do the same. You can still pick another copy yourself.')}
           <Setting title="Distance from live" text={{ stable: 'About 55 seconds behind live: rides out most gaps at the provider and Wi-Fi that drops out.', balanced: 'About 45 seconds behind live.', quick: 'About 30 seconds behind live, with the least in hand.' }[draft.buffer]} stack last>
             {options('buffer', [['stable', 'Extra stable'], ['balanced', 'Balanced'], ['quick', 'Close']], 'Distance from live')}</Setting>
         </View>
@@ -185,6 +186,7 @@ export default function Settings({ cfg, save, data, edit, look, downloads, page:
           {toggle('autoSource', 'Pick the best source for me', 'Play starts the best match, or the release you were watching. The list button, or a long press on an episode, lets you choose.')}
           {toggle('autoplay', 'Play the next episode by itself')}
           <Setting title="Highest resolution" stack>{options('quality', qualities.map(v => [v, v]), 'Highest resolution')}</Setting>
+          {toggle('light', '720p on mobile data', 'Away from Wi-Fi, Play picks a 720p source, or the smallest there is. Live TV does the same. You can still choose a source yourself.')}
           <Setting title="HDR" stack>{options('hdr', [['avoid', 'Prefer SDR'], ['allow', 'Allow'], ['only', 'HDR only']], 'HDR')}</Setting>
           <Setting title="Anime" stack last>{options('animeAudio', [['sub', 'Subbed'], ['dub', 'Dubbed']], 'Anime')}</Setting></View></View>
       </>}
