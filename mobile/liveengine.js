@@ -20,7 +20,7 @@ const lineup = require('../src/lib/lineup');
 const ways = require('./pace');
 
 const TRIED_MS = 5 * 60000, MAX_MOVES = 4, MOVES_MS = 10 * 60000, BAD_MS = 3 * 60000;
-const FROZEN_MS = 20000, DEAD_MS = 6000, SOFT_GAP_MS = 3 * 60000, GIVE_UP_FROZEN_MS = 40000;
+const STUCK_MS = 5000, FROZEN_MS = 20000, DEAD_MS = 6000, SOFT_GAP_MS = 3 * 60000, GIVE_UP_FROZEN_MS = 40000;
 const SLOW_START_MS = 12000, NO_START_MS = 25000;
 const WAIT_MS = 90000, ELSEWHERE_MS = 8000, OUTAGE_MS = 15 * 60000, MOVED_MS = 10000;
 const PLACEHOLDER = 'This feed is only showing a “coming up” card. The event isn’t on it yet.';
@@ -147,7 +147,7 @@ function createEngine({ ask, connections, online = async () => null, inside = ()
     if (p.ratio >= 0.95) { if (p.ratio >= 1) { lag = null; if (st.lag) set({ lag: null }); } return false; }
     lag = { at: now(), kbps: p.kbps, need: p.need || ways.needs(mine) };
     if (more()) { log('live.lines', { ch: label(mine), slot: mine.slot + 1, kbps: lag.kbps, need: lag.need, net }); return true; }
-    if (!p.sure || p.hand > 5) return false;    // (enough loaded to wait and see)
+    if (!p.sure || p.hand > 5 || p.trying) return false;    // (enough loaded, or more lines being tried: wait and see)
     if (fo.stay !== mine.id && ease(mine, frames ? Math.round((now() - frames) / 1000) : 0)) return false;
     if (!st.lag || Math.abs(st.lag.kbps - lag.kbps) > 300) set({ lag: { kbps: lag.kbps, need: lag.need } });
     return false;
@@ -169,8 +169,9 @@ function createEngine({ ask, connections, online = async () => null, inside = ()
     if (to) move(st.channel, 'mobile', frames ? Math.round((now() - frames) / 1000) : 0, false, to);
   }
 
-  /** Asked every second while there is no picture. @param ms  how long it has been  @param played  there was one */
-  async function waiting(ms, played) {
+  /** Asked every second while there is no picture. @param ms  how long it has been  @param played  there was one
+   *  @param loaded  the player says it plays, with picture in hand, and yet it stands still: that's the player, and no connection's doing */
+  async function waiting(ms, played, loaded = false) {
     if (st.view !== 'play') return;
     const mine = st.channel;
     if (!played) {
@@ -178,6 +179,7 @@ function createEngine({ ask, connections, online = async () => null, inside = ()
       if (ms >= NO_START_MS) failed({ reason: 'Nothing arrived' });
       return;
     }
+    if (loaded && ms >= STUCK_MS) return failed({ reason: 'Stuck', playedS: Math.max(1, Math.round((now() - ms - frames) / 1000)), stuck: true });
     if (slowNow(4000)) return;   // (it keeps arriving, only slowly: starting again would throw away what is there)
     const playedS = Math.max(1, Math.round((now() - ms - frames) / 1000));
     // stopped, and the provider isn't answering at all (asked twice, by its account call: that takes no connection): not worth 20 s
@@ -197,9 +199,9 @@ function createEngine({ ask, connections, online = async () => null, inside = ()
   /**
    * The player gave up.
    * @param reason   for the log   @param error  the player's own words   @param playedS  seconds of picture before (0: none)
-   * @param ended    the provider finished the playlist   @param frozen / slow / network  see waiting()
+   * @param ended    the provider finished the playlist   @param frozen / slow / network / stuck  see waiting()
    */
-  async function failed({ reason = '', error = '', playedS = 0, ended = false, frozen = false, slow = false, network = false } = {}) {
+  async function failed({ reason = '', error = '', playedS = 0, ended = false, frozen = false, slow = false, network = false, stuck = false } = {}) {
     if (st.view !== 'play') return;
     const mine = st.channel, ts = st.ts;
     settle();
@@ -213,9 +215,9 @@ function createEngine({ ask, connections, online = async () => null, inside = ()
     }
     const small = playedS && smaller(mine);   // (it died as the phone left Wi-Fi)
     if (small && move(mine, 'mobile', playedS, false, small)) return;
-    if (playedS && slowNow() && fo.stay !== mine.id && ease(mine, playedS)) return;   // (it fell so far behind that the player gave up)
+    if (playedS && !stuck && slowNow() && fo.stay !== mine.id && ease(mine, playedS)) return;   // (it fell so far behind that the player gave up)
     // The next piece was off the provider's list before the player asked for it: nothing is wrong there. On from where the list is now.
-    if (playedS && /BEHIND_LIVE/.test(error) && auto(() => play(mine, { attempt: st.attempt + 1 }))) return;
+    if (playedS && (stuck || /BEHIND_LIVE/.test(error)) && auto(() => play(mine, { attempt: st.attempt + 1 }))) return;
     if (slow) {
       const a = await question((c, signal) => here(c, signal), mine);
       if (!a) return;

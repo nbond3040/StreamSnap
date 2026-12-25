@@ -48,12 +48,15 @@ function brings(net, slot, at = Date.now()) { const v = store.get(`${net}:${slot
 const lines = (net) => (net && store.get(`lines:${net}`)) || 1;
 const more = (net) => { if (net) store.set(`lines:${net}`, LINES); return LINES; };
 
+/** How the way stands for a copy: 'wide' (brings half as much again as it needs), 'tight' (not enough), '' (in between, or not known). */
+function fits(c, net, at = Date.now()) { const k = brings(net, c.slot, at); return !k ? '' : k >= needs(c) * 1.5 ? 'wide' : k < needs(c) * 1.05 ? 'tight' : ''; }
+
 /** Ranking points for where the phone is: `light` (mobile data, 720p chosen for it): 720p and less first; and never first what a way can't bring. */
 function points(c, { net = null, light = false } = {}, at = Date.now()) {
   let p = 0;
   if (light) { const h = height(c); p += h && h <= 720 ? 60 : h ? -needs(c) / 500 : 30; }
   const kbps = brings(net, c.slot, at);
-  if (kbps && needs(c) > kbps * 0.9) p -= 40;
+  if (kbps && needs(c) > kbps * 0.9) p -= 40 + Math.min(40, (needs(c) / kbps - 0.9) * 20);   // (of several too heavy ones the lightest)
   return p;
 }
 /** The copy to go on with when `mine` needs more than comes in: the other provider's, whose way isn't known to be slow; else the best picture
@@ -69,4 +72,4 @@ function easier(mine, copies, { net = null, kbps, need }, at = Date.now()) {
 /** "2.1", "10" */
 const mbit = (kbps) => { const m = kbps / 1000; return m >= 9.95 ? String(Math.round(m)) : m.toFixed(1); };
 
-module.exports = { meter, needs, height, note, brings, lines, more, points, easier, mbit, LINES, _store: store };
+module.exports = { meter, needs, height, note, brings, lines, more, points, fits, easier, mbit, LINES, _store: store };

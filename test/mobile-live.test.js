@@ -375,6 +375,26 @@ test('a player that fell off the end of the provider’s list goes on at once: n
   assert.equal(asked, 1, 'any other error: the provider is asked');
 });
 
+test('a player that says it plays, with picture in hand, and stands still is started again, however slow the line', async () => {
+  let asked = 0; const x = setup({ net: 'mobile' });
+  Object.defineProperty(x.w.answer, A.id, { get() { asked++; return { kind: 'live', status: 200, active: 0, max: 1 }; } });
+  x.e.start(A, [A, A2]); x.e.playing(1500); await pass(40000);
+  x.e.pace(slow({ hand: 38 }));
+  const run = x.e.state.run;
+  x.e.waiting(4000, true, true); assert.equal(x.e.state.run, run);
+  x.e.waiting(6000, true, false); assert.equal(x.e.state.run, run, 'nothing in hand: that is the line');
+  x.e.pace(slow({ hand: 38 }));
+  x.e.waiting(6000, true, true); await settled();
+  assert.notEqual(x.e.state.run, run); assert.equal(x.on(), 'play 0:1'); assert.equal(x.e.state.moved, null); assert.equal(asked, 0);
+});
+
+test('no copy is left while the player is still trying whether more lines help', async () => {
+  let more = 1; const x = setup({ net: 'mobile', more: () => more-- > 0 });
+  x.e.start(A, [A, B], { first: A, stay: false }); x.e.playing(1500); await pass(20000);
+  x.e.pace(slow()); x.e.pace(slow({ trying: true })); assert.equal(x.on(), 'play 0:1');
+  x.e.pace(slow()); assert.equal(x.on(), 'play 1:7');
+});
+
 test('what a player still says after the app went on to another copy says nothing about that one', async () => {
   const x = setup();
   x.e.start(A, [A, A2, B]);
@@ -388,6 +408,16 @@ test('what a player still says after the app went on to another copy says nothin
   assert.deepEqual([x.on(), x.e.state.run], ['play 1:7', run]);
   x.e.of(run).failed({ reason: 'Player error', playedS: 1 }); await settled();
   assert.notEqual(x.e.state.run, run, 'its own player still counts');
+});
+
+test('how a way stands for a copy: where a channel starts, and which of several too heavy ones comes first', () => {
+  const heavy = { id: '0:91', slot: 0, name: 'US: X FHD' }, less = { id: '0:92', slot: 0, name: 'US: X 720p' }, light = { id: '0:93', slot: 0, name: 'US: X SD' };
+  assert.equal(ways.fits(less, 'car'), '');
+  ways.note('car', 0, 2400);
+  assert.deepEqual([heavy, less, light].map((c) => ways.fits(c, 'car')), ['tight', 'tight', '']);
+  assert.ok(ways.points(light, { net: 'car' }) > ways.points(less, { net: 'car' }) && ways.points(less, { net: 'car' }) > ways.points(heavy, { net: 'car' }));
+  ways.note('car', 0, 9000);
+  assert.deepEqual([heavy, less, light].map((c) => ways.fits(c, 'car')), ['', 'wide', 'wide']);
 });
 
 test('the measurement: what comes in against what the channel needs', () => {

@@ -97,7 +97,14 @@ function findings(events) {
     const m = l.filter((e) => e.kbps), some = (key) => Math.round(median(m.map((e) => e[key])) / 100) / 10;
     out.push(`On ${net === 'mobile' ? 'mobile data' : net}: ${l.length} channel(s) played, the picture stood still ${Math.round((waited / l.reduce((n, e) => n + e.playedS, 0)) * 100)}% of the time`
       + `${m.length ? `; ${some('kbps')} Mbit/s came in for a need of ${some('need')} (medians)` : ''}; video encrypted in ${l.filter((e) => e.secure).length}; ${Math.max(...l.map((e) => e.lines || 1))} line(s) at once${l.some((e) => e.single) ? ', refused by a server' : ''}${l.some((e) => e.vpn) ? '; over a VPN' : ''}.`);
+    const w = l.filter((e) => e.one && (e.two || e.most)), rate = (key) => { const v = w.map((e) => e[key]).filter(Boolean); return v.length ? (Math.round(median(v) / 100) / 10).toFixed(1) : null; };
+    if (w.length) out.push(`Whole pieces at once on ${net === 'mobile' ? 'mobile data' : net} (${w.length} channel(s)): one line brought ${rate('one')} Mbit/s${rate('two') ? `, two ${rate('two')}` : ''}${rate('most') ? `, more ${rate('most')}` : ''}: ${
+      w.filter((e) => Math.max(e.two || 0, e.most || 0) >= e.one * 1.3).length * 2 >= w.length ? 'the limit is on each line, and more lines help' : 'more lines bring no more, the way is slow as a whole'}.`);
+    const no = l.filter((e) => e.refused);
+    if (no.length) out.push(`Several pieces at once were refused on ${no.length} channel(s) (${[...new Set(no.map((e) => e.refused))].join(', ')}).`);
   }
+  const outside = events.filter((e) => e.type === 'live.paused' || e.type === 'vod.paused');
+  if (outside.length) out.push(`Paused from outside the app ${outside.length} time(s) (a call, another app's sound, a headset): ${top(count(outside, (e) => e.sound || 'by a button'))}.`);
   const rebuf = events.filter((e) => e.type === 'live.rebuffer');
   if (rebuf.length) out.push(`Buffering while playing: ${rebuf.length} time(s), ${Math.round(rebuf.reduce((n, e) => n + (e.ms || 0), 0) / 1000)} s in all (longest ${Math.round(Math.max(...rebuf.map((e) => e.ms || 0)) / 1000)} s).`);
   const vf = events.filter((e) => e.type === 'vod.fail');

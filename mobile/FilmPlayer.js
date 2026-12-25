@@ -7,7 +7,7 @@ import { tagMatches } from '../src/lib/language';
 import { log } from './diag';
 import { tag } from './model';
 import { buffering, fallback } from './recovery';
-import { Captions, JUMP, Jumped, Pick, PlayerButton, Seek, Surface, Tracks, clamp, clean, glass, useActive, useCaptionSize, useClock, useControls, useImmersive, useJump, useOrientation } from './player-parts';
+import { Captions, JUMP, Jumped, Pick, PlayerButton, Seek, Surface, Tracks, clamp, clean, glass, useActive, useCaptionSize, useClock, useControls, useImmersive, useInterruptions, useJump, useOrientation } from './player-parts';
 import { Button, C, CD, Header, Notice, Section, Sheet, ds, elapsed, s } from './ui';
 
 const RATES = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
@@ -81,6 +81,8 @@ function Native({ cfg, session, position, callbacks, paused, fit, setFit, landsc
     const timer = setInterval(tick, 1000);
     return () => { clearInterval(timer); status.remove(); end.remove(); if (!dead && !ended) log('vod.end', { tune, ms: Date.now() - t0, status: lastStatus }); };
   }, [player]);
+  useInterruptions(player, paused, stop, true, (on, sound) => { starved.current = buffering(Date.now()); if (!on) callbacks.current.save(); log(on ? 'vod.resumed' : 'vod.paused', { sound }); },
+    () => player.duration > 0 && player.duration - player.currentTime < 2);
   function toggle() {
     paused.current = !paused.current;
     stop(paused.current);

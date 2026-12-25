@@ -214,3 +214,41 @@ test('live: a channel that comes in too slowly gets more lines, then says how mu
   assert.equal(last(), p, 'the same player all along: nothing was started again');
   assert.equal(p.bufferOptions.minBufferForPlayback, 12);
 });
+
+test('live: paused by the phone (a call, another app) it says so instead of buffering, and goes on by itself when the sound is back', async t => {
+  const { _box } = require('expo'); let sound = null;
+  _box.video = { report: () => ({ bytes: 0, ms: 0, need: 0, net: 'mobile', lines: 1, sound }), lines() {} }; t.after(() => { _box.video = null; });
+  providers(t, {});
+  const s = live(t, { two: false });
+  await settle();
+  const p = last();
+  await picture(t, p);
+  p.bufferedPosition = p.currentTime + 38;
+  sound = 'away'; p.playing = false;
+  await tick(t, 3000);
+  assert.ok(byLabel(s.r, 'Play').length, 'the button offers to go on'); has(s.r, /Buffering/, false);
+  await tick(t, 60000);
+  assert.equal(last(), p, 'nothing is started again behind a call');
+  sound = 'back';
+  await tick(t, 1500);
+  assert.equal(p.playing, true);
+  await picture(t, p);
+  assert.ok(byLabel(s.r, 'Pause').length);
+  // for good (another app plays now): it waits for a tap
+  sound = 'gone'; p.playing = false; await tick(t, 20000);
+  assert.equal(p.playing, false); press(s.r, 'Play'); assert.equal(p.playing, true);
+  // paused by hand it stays paused, whatever the sound does
+  await picture(t, p); press(s.r, 'Pause'); sound = 'back'; await tick(t, 5000);
+  assert.equal(p.playing, false);
+});
+
+test('live: a player that stands still with picture in hand is started again within seconds', async t => {
+  providers(t, {});
+  live(t, { two: false });
+  await settle();
+  const p = last();
+  await picture(t, p, 6);
+  p.bufferedPosition = p.currentTime + 38;
+  await tick(t, 9000); await settle();
+  assert.notEqual(last(), p);
+});

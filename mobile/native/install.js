@@ -16,6 +16,10 @@ const CHANGES = {
   'records/PlaybackError.kt': [
     ['return "A playback exception has occurred: $reason"', 'return "A playback exception has occurred (${exception.errorCodeName}): $reason"'],
   ],
+  // (who has the sound: a call or another app pauses the player and nothing starts it again; player-parts.js does)
+  'AudioFocusManager.kt': [
+    ['  override fun onAudioFocusChange(focusChange: Int) {\n', '  override fun onAudioFocusChange(focusChange: Int) {\n    Sound.changed(focusChange)\n'],
+  ],
   // (for liveline.js: what came in and over what kind of network, and how many lines at once)
   'VideoModule.kt': [
     ['    Function("isPictureInPictureSupported") {\n', '    Function("liveLine") { LiveLine.report() }\n    Function("liveLines") { n: Int -> LiveLine.lines(n) }\n\n    Function("isPictureInPictureSupported") {\n'],

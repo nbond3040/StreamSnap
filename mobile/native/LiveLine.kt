@@ -6,10 +6,12 @@ package expo.modules.video
 // goes out to the provider; it means: start that far back (so that much is in hand when the line drops out), notice a dead line in five
 // seconds instead of ten, keep asking while there is picture left, and start again at once when the phone changes networks.
 //
-// On mobile data (LiveWay.kt): the video is asked for encrypted wherever its server can, and over several lines at once when one is too slow.
+// On mobile data (LiveWay.kt): the video is asked for encrypted wherever its server can, and over several lines at once when one is too slow:
+// a piece in parts, or several whole pieces from a server that hands out none.
 // What comes in is counted (LiveMeter), so the app can tell when that is needed, and a slow way from a provider that sends nothing.
 
 import android.content.Context
+import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -55,6 +57,21 @@ internal fun liveItem(item: MediaItem, offset: Int): MediaItem = item.buildUpon(
   MediaItem.LiveConfiguration.Builder().setTargetOffsetMs(offset * 1000L).setMinPlaybackSpeed(0.97f).setMaxPlaybackSpeed(1.03f).build()
 ).build()
 
+/** Who has the phone's sound. The player is paused whenever something else takes it (a call, the assistant, a video in another app), for a moment
+ *  or for good, and isn't started again: the app does that, by what this says. */
+internal object Sound {
+  @Volatile private var now: String? = null
+  fun changed(focus: Int) {
+    now = when (focus) {
+      AudioManager.AUDIOFOCUS_LOSS -> "gone"
+      AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> "away"
+      AudioManager.AUDIOFOCUS_GAIN -> "back"
+      else -> return
+    }
+  }
+  fun report(): Map<String, Any?> = mapOf("sound" to now)
+}
+
 /** The lines to the providers: one set for all channels, dropped when the phone's network changes. */
 internal object LiveLine {
   private var client: OkHttpClient? = null
@@ -84,11 +101,13 @@ internal object LiveLine {
   private fun side(context: Context): OkHttpClient = sides ?: client(context).newBuilder()
     .apply { interceptors().clear() }.protocols(listOf(Protocol.HTTP_1_1)).readTimeout(5, TimeUnit.SECONDS).build().also { sides = it }
 
-  /** `n` lines at once from now on. What is on its way over fewer is asked for again from where it is (LivePolicy sees to that). */
+  /** `n` lines at once from now on. What is on its way over fewer is asked for again from where it is (LivePolicy sees to that), if the server
+   *  hands out parts; else the next pieces are fetched beside it. 0: nobody watches any more. */
   fun lines(n: Int) {
+    if (n < 1) return LiveAhead.quiet()
     val more = n > LiveSplit.lines
     LiveSplit.lines = n
-    if (more) client?.dispatcher?.cancelAll()
+    if (more) { if (LiveSplit.parts) client?.dispatcher?.cancelAll() else LiveAhead.more() }
   }
 
   /** For the app: what came in so far, and over what. */
@@ -101,7 +120,7 @@ internal object LiveLine {
       now.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "cable"
       else -> "other"
     }
-    return LiveMeter.report() + LiveSplit.report() + mapOf("net" to net, "vpn" to (now?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true))
+    return LiveMeter.report() + LiveSplit.report() + LiveAhead.report() + LiveSecure.report() + Sound.report() + mapOf("net" to net, "vpn" to (now?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true))
   }
 
   private fun watch(context: Context, client: OkHttpClient) {
@@ -124,6 +143,7 @@ internal object LiveLine {
     thread {
       LiveSecure.forget()
       LiveSplit.forget()
+      LiveAhead.forget()
       client.dispatcher.cancelAll()
       client.connectionPool.evictAll()
     }
@@ -153,6 +173,7 @@ internal object LiveMeter : MediaSourceEventListener {
   private fun need() = pieces.sumOf { it.second }.let { if (it > 0) pieces.sumOf { p -> p.first } * 8 / it / 1000 else 0.0 }
   /** Another channel: what the last one needed says nothing about it. */
   @Synchronized fun listen(source: MediaSource): MediaSource {
+    LiveAhead.next()
     pieces.clear()
     seconds = 0.0
     early = 0

@@ -193,3 +193,15 @@ test('downloaded captions: search, pick, overlay follows the clock, timing nudge
   press(s.r, 'Off');
   has(s.r, /First line/, false);
 });
+
+test('paused by the phone: the button says so, and it goes on when the sound is back', async t => {
+  const { _box } = require('expo'); let sound = null;
+  _box.video = { report: () => ({ sound }), lines() {} }; t.after(() => { _box.video = null; });
+  const s = onDemand(t), p = last(), go = ms => { for (; ms > 0; ms -= 400) act(() => t.mock.timers.tick(400)); };
+  act(() => { p.duration = 3000; p.status = 'readyToPlay'; p.emit('statusChange', { status: 'readyToPlay' }); });
+  go(2000); p.currentTime = 100;
+  sound = 'away'; p.playing = false; go(2000);
+  assert.ok(byLabel(s.r, 'Play').length);
+  sound = 'back'; go(800); assert.equal(p.playing, true); go(2000);
+  assert.ok(byLabel(s.r, 'Pause').length);
+});

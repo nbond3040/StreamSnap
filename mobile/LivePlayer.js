@@ -10,13 +10,13 @@ import { connections, diagnoseLive, liveSource, providerName } from './catalog';
 import { log } from './diag';
 import { network, online, whenNetwork } from './net';
 import { received, setLines } from './liveline';
-import { lines, mbit, meter, more, LINES } from './pace';
+import { fits, lines, mbit, meter, more, LINES } from './pace';
 import { account, nextOn, nowOn, peek, useListings } from './epg';
 import { ChannelRow, Schedule } from './Live';
 import { behindLive, bufferOptions, startOptions } from './model';
 import { get as measured, label as quality } from '../src/lib/chanmarks';
 import { chanName } from '../public/gamelook';
-import { Captions, JUMP, Jumped, Pick, PlayerButton, Surface, Tracks, clean, glass, useActive, useCaptionSize, useControls, useImmersive, useJump, useOrientation } from './player-parts';
+import { Captions, JUMP, Jumped, Pick, PlayerButton, Surface, Tracks, clean, glass, useActive, useCaptionSize, useControls, useImmersive, useInterruptions, useJump, useOrientation } from './player-parts';
 import { Button, C, CD, F, Icon, Progress, Search, Section, Segments, Sheet, Slant, Tap, clock, ds, elapsed, s, useMinute } from './ui';
 
 const android = Platform.OS === 'android';
@@ -55,17 +55,24 @@ function moreLines() {
   return true;
 }
 
+const NEAR = 40;   // seconds behind live at most on a slow way: most lists hold sixty, and what is further back leaves them before it is here
+const whole = n => (n ? Math.round(n) : undefined);
+/** Of the pieces fetched at once, for the diagnostics. */
+const pieces = g => ({ cert: g?.cert || undefined, ahead: g?.ahead || undefined, wide: g?.wide > 1 ? g.wide : undefined, one: whole(g?.one), two: whole(g?.two), most: whole(g?.most), shared: g?.shared || undefined, refused: g?.refused || undefined });
+
 /** The player itself, one per start: it tells the engine what it sees and is gone when the engine moves on. */
 function Stream({ cfg, channel, ts, attempt, engine, run, paused, fit, view, pip, item, onPlayer, onPicture, onStall, onInfo, onPip }) {
+  // (a slow way: from a place on the provider's list that isn't about to leave it, and with a little more in hand than usual)
+  const way = useMemo(() => fits(channel, netNow()), []), far = way === 'tight' || (way !== 'wide' && netNow() === 'mobile') ? Math.min(NEAR, behindLive(cfg.buffer)) : behindLive(cfg.buffer);
   const source = useMemo(() => {
     setLines(lines(netNow()));
     const s = liveSource(account(cfg, channel), channel.stream, ts);
     // (how far behind live: the player on Android takes it from here, native/LiveLine.kt, and keeps it to itself)
-    return android && s.contentType === 'hls' ? { ...s, headers: { ...s.headers, 'x-live-offset': String(behindLive(cfg.buffer)) } } : s;
+    return android && s.contentType === 'hls' ? { ...s, headers: { ...s.headers, 'x-live-offset': String(far) } } : s;
   }, []);
   const player = useVideoPlayer(source, p => {
-    p.bufferOptions = startOptions(cfg.buffer);
-    if (!android && !ts) p.targetOffsetFromLive = behindLive(cfg.buffer);
+    p.bufferOptions = { ...startOptions(cfg.buffer), ...(way === 'tight' && { minBufferForPlayback: 6 }) };
+    if (!android && !ts) p.targetOffsetFromLive = far;
     p.keepScreenOnWhilePlaying = true;
     p.play();
   });
@@ -74,9 +81,9 @@ function Stream({ cfg, channel, ts, attempt, engine, run, paused, fit, view, pip
     // One "tune" id ties this start's events together in the phone's diagnostics.
     const t0 = Date.now(), tune = t0.toString(36) + Math.random().toString(36).slice(2, 5);
     const mine = engine.of(run);
-    let dead = false, lastError = '', errorTicks = 0, lastStatus = '', playedAt = 0, still = t0, last = null, rebuffers = 0, calm = false, seen = false, counted = 0, stalled = false;
+    let dead = false, lastError = '', errorTicks = 0, lastStatus = '', playedAt = 0, still = t0, last = null, rebuffers = 0, calm = false, seen = false, counted = 0, stalled = false, loaded = 0;
     let speed = null, deep = false, noted = 0;
-    const pace = meter(), net = () => { const g = received(); return { net: netNow() || undefined, vpn: g?.vpn || undefined, secure: g?.secure, lines: g?.lines, split: g?.split, single: g?.single || undefined, kbps: speed?.kbps, need: speed?.need }; };
+    const pace = meter(), net = () => { const g = received(); return { net: netNow() || undefined, vpn: g?.vpn || undefined, secure: g?.secure, lines: g?.lines, split: g?.split, single: g?.single || undefined, ...pieces(g), kbps: speed?.kbps, need: speed?.need }; };
     const stats = () => { try { return { offset: player.currentOffsetFromLive, buffered: player.bufferedPosition - player.currentTime }; } catch { return {}; } };
     const played = () => (playedAt ? Math.max(1, Math.round((Date.now() - playedAt) / 1000)) : 0);
     onPlayer(player);
@@ -112,12 +119,13 @@ function Stream({ cfg, channel, ts, attempt, engine, run, paused, fit, view, pip
       if (player.status === 'error') { if (++errorTicks >= 2) fail('Player error'); return; }
       const t = Date.now(), time = player.currentTime, moving = Number.isFinite(time) && last !== null && Math.abs(time - last) >= 0.1;
       if (Number.isFinite(time)) last = time;
-      if (paused.current) { still = counted = t; return; }
+      // (paused by the phone, for a call or another app's sound, is no buffering either: useInterruptions says so on the button)
+      if (paused.current || (playedAt && player.status === 'readyToPlay' && !player.playing)) { still = counted = t; return; }
       // how fast it comes in against how fast it plays
       const got = received(), hand = stats().buffered;
       if (got) {
         speed = pace.sample({ at: t, bytes: got.bytes, ms: got.ms, need: got.need, hand }) || speed;
-        if (mine.pace(speed)) { pace.again(); speed = null; }
+        if (mine.pace(speed && { ...speed, trying: !!got.trying })) { pace.again(); speed = null; }
         if (dead) return;
         if (playedAt && t - noted >= (noted ? 120000 : 0) && t - playedAt >= 15000) { noted = t; log('live.pace', { tune, hand: Math.round(hand), ...net() }); }
         // a connection that only just doesn't keep up: fewer, longer waits rather than one every few seconds
@@ -132,7 +140,7 @@ function Stream({ cfg, channel, ts, attempt, engine, run, paused, fit, view, pip
         picture();   // (a channel without a picture, a radio station, plays too)
         const gap = t - still;
         if (gap >= 2500) { rebuffers++; log('live.rebuffer', { tune, ms: gap, ...stats(), ...net() }); mine.hiccup(gap); }
-        still = t;
+        still = t; loaded = 0;
         if (stalled) { stalled = false; onStall(false); }
         // it started on the first second and a half: from here on the setting's own cushion counts
         if (!calm && t - playedAt > 4000) { calm = true; player.bufferOptions = bufferOptions(cfg.buffer); }
@@ -140,11 +148,12 @@ function Stream({ cfg, channel, ts, attempt, engine, run, paused, fit, view, pip
         if (t - counted >= 30000) { mine.watched(t - counted); counted = t; }
       } else {
         if (playedAt && !stalled && t - still >= 1500) { stalled = true; onStall(true); }
-        mine.waiting(t - still, !!playedAt);
+        if (!(player.status === 'readyToPlay' && player.playing && hand >= 3)) loaded = 0; else loaded = loaded || t;
+        mine.waiting(t - still, !!playedAt, !!loaded && t - loaded >= 4000);
       }
     }, 1000);
     return () => {
-      clearInterval(timer); status.remove(); end.remove(); onPlayer(null);
+      clearInterval(timer); status.remove(); end.remove(); onPlayer(null); setLines(0);
       if (!dead) log('live.end', { tune, ms: Date.now() - t0, playedS: played(), rebuffers, status: lastStatus, ...net() });
       dead = true;
     };
@@ -236,6 +245,8 @@ export default function LivePlayer({ cfg, session, close, select, favorite, save
     return () => clearInterval(t);
   }, [player]);
 
+  useInterruptions(player, paused, stop, playing, (on, sound) => log(on ? 'live.resumed' : 'live.paused', { ch: st.channel && nameOf(st.channel), sound }));
+
   const now = useMinute(), [rows, seeRows] = useState([]), wanted = useMemo(() => [item, ...rows.filter(c => c.id !== item.id)], [item, rows]);
   useListings(cfg, wanted, active, now);
   const viewable = useRef(({ viewableItems }) => seeRows(viewableItems.map(v => v.item))).current;
@@ -288,7 +299,7 @@ export default function LivePlayer({ cfg, session, close, select, favorite, save
       <StateCard st={st} name={name} cfg={cfg} act={act} others={several ? () => open('channels') : null} /></View>}
     {stall && playing && !inPip && <View pointerEvents="none" style={[StyleSheet.absoluteFill, s.center]}>
       <View style={[s.row, { backgroundColor: glass(), borderRadius: 16, paddingHorizontal: 18, paddingVertical: 12 }]}><ActivityIndicator color="#fff" /><View><Text style={ds.name}>Buffering</Text>
-        {!!st.lag && <Text style={ds.small}>{`${mbit(st.lag.kbps)} of the ${mbit(st.lag.need)} Mbit/s this needs is coming in`}</Text>}</View></View></View>}
+        {!!st.lag && <Text style={ds.small}>{`${mbit(st.lag.kbps)} of the ${mbit(st.lag.need)} Mbit/s this needs is coming in${received()?.shared ? '. This connection gives live TV no more' : ''}`}</Text>}</View></View></View>}
     {!inPip && <Jumped jump={jump} />}
     {show && !inPip && <View pointerEvents="box-none" onTouchStart={touched} style={StyleSheet.absoluteFill}>
       <View pointerEvents="box-none" style={[s.row, { position: 'absolute', top: upright ? 8 : Math.max(12, insets.top), left: upright ? 8 : Math.max(14, insets.left), right: upright ? 8 : Math.max(14, insets.right) }]}>

@@ -4,6 +4,7 @@ import { AppState, PanResponder, Platform, ScrollView, StatusBar, StyleSheet, Te
 import * as NavigationBar from 'expo-navigation-bar';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import Storage from '@react-native-async-storage/async-storage';
+import { received } from './liveline';
 import { mediaId } from './model';
 import * as subtitles from './subtitles';
 import { Button, C, CD, Choices, F, Icon, Notice, Section, Segments, Sheet, Tap, ds, elapsed, s, useRequest } from './ui';
@@ -286,6 +287,26 @@ export function Jumped({ jump }) {
       <Icon name={jump.side < 0 ? 'play-back' : 'play-forward'} size={26} color={CD.ink} />
       <Text style={[ds.score, { fontSize: 24, lineHeight: 28 }]}>{jump.side < 0 ? '−' : '+'}{jump.total} s</Text>
     </View></View>;
+}
+/** The phone pauses a player by itself when something else takes the sound (a call, the assistant, a video in another app), and so does a headset's
+ *  button. The app has to know: else it looks like buffering without an end. After a short interruption it goes on by itself. */
+export function useInterruptions(player, paused, stop, active, onChange, over) {
+  useEffect(() => {
+    if (!player || !active) return;
+    let ticks = 0, byItself = false;
+    const t = setInterval(() => {
+      // (in the background the system pauses it and starts it again on the way back)
+      let on; try { on = player.playing; if (player.status !== 'readyToPlay' || AppState.currentState !== 'active' || over?.()) { ticks = 0; return; } } catch { return; }
+      if (byItself && !paused.current) byItself = false;
+      if (byItself && !on && received()?.sound === 'back') { byItself = false; player.play(); return; }
+      if (on !== paused.current || ++ticks < 3) { if (on !== paused.current) ticks = 0; return; }
+      ticks = 0;
+      byItself = !on;
+      paused.current = !on; stop(!on);
+      onChange?.(on, received()?.sound || undefined);
+    }, 400);
+    return () => clearInterval(t);
+  }, [player, active]);
 }
 export function useJump() {
   const [jump, set] = useState(null);
