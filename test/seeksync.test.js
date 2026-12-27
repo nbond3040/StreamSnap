@@ -43,6 +43,33 @@ test('after a seek the sound and the picture start at the same place', { skip: !
   for (const t of [37.3, 62.9, 14.2]) assert.ok(Math.abs(measure(t)) < 0.35, `at ${t}s the sound is ${measure(t).toFixed(2)} s from the picture`);
 });
 
+test('a converted stream keeps the film’s own time, whichever keyframe it starts on', { skip: !haveFfmpeg && 'ffmpeg not installed' }, () => {
+  // every picture carries its own number as 12 black and white bars; B-frames, a keyframe every 5 s, and sound that needs converting
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-clock-')), src = path.join(dir, 'src.mkv'), out = path.join(dir, 'out.mp4'), W = 192, H = 32, N = 24 * 40;
+  const raw = Buffer.alloc(N * W * H * 3 / 2, 128);
+  for (let f = 0; f < N; f++) for (let y = 0; y < H; y++) for (let b = 0; b < 12; b++) raw.fill(f >> b & 1 ? 235 : 16, f * W * H * 1.5 + y * W + b * 16, f * W * H * 1.5 + y * W + b * 16 + 16);
+  const gen = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-s', `${W}x${H}`, '-r', '24', '-i', '-', '-f', 'lavfi', '-i', 'sine=440:sample_rate=48000:duration=40',
+    '-c:v', 'libx264', '-preset', 'veryfast', '-g', '120', '-sc_threshold', '0', '-bf', '3', '-c:a', 'ac3', '-f', 'matroska', src], { input: raw, maxBuffer: 1e8 });
+  assert.equal(gen.status, 0, String(gen.stderr));
+  const first = (opts, media = {}) => {
+    const { args } = compatArgs(src, { video: 'h264', eightBit: true, audio: 'ac3', audioIndex: 0, height: H, ...media }, opts);
+    args.splice(args.lastIndexOf('-f'), 0, '-t', String(opts.clock ? opts.t + 4 : 4)); args[args.length - 1] = out;
+    assert.equal(spawnSync('ffmpeg', ['-y', ...args]).status, 0);
+    const says = +spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time', '-read_intervals', '%+#1', '-of', 'csv=p=0', out]).stdout.toString().split(/[\n,]/)[0];
+    const px = spawnSync('ffmpeg', ['-v', 'error', '-i', out, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-'], { maxBuffer: 1e8 }).stdout;
+    let n = 0; for (let b = 0; b < 12; b++) if (px[W * 16 + b * 16 + 8] > 128) n |= 1 << b;
+    return { film: n / 24, says };
+  };
+  for (const t of [0, 12, 15, 33.4]) for (const media of [{}, { eightBit: false }]) {   // copied; re-encoded
+    const r = first({ t, clock: true }, media);
+    assert.ok(Math.abs(r.says - 10 - r.film) < 0.01, `asked for ${t}: the picture is ${r.film} s, the stream says ${(r.says - 10).toFixed(3)}`);
+    assert.ok(r.film <= t + 0.05 && t - r.film < 10.1, `asked for ${t}: starts at ${r.film}`);
+  }
+  // without the film's clock the keyframe's own time is passed: it has to start on that one, not on the one before
+  for (const t of [5, 15]) assert.equal(first({ t }).film, t);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test('compat arguments: copied video starts on a keyframe without trimming the audio, transcoded video is cut exactly', () => {
   const copy = compatArgs('u', { video: 'h264', eightBit: true, audio: 'ac3' }, { t: 30 });
   assert.equal(copy.copyVideo, true);

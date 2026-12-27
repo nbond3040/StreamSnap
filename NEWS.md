@@ -19,6 +19,7 @@ One section per version, newest first. The section of a version is what the apps
 - Computer: going back and going live again no longer interrupts a channel, or makes the app convert it from then on
 - Computer: a channel picked right after the app starts plays, instead of saying that ffmpeg is missing
 - Computer: Electron 45 on Linux and Windows
+- Computer: captions stay with the picture after you resume or skip. In converted videos they ran a few seconds early, and skipping landed a few seconds short
 - Computer: captions inside a file show at once, wherever you jump in it. They used to take minutes, and Blu-ray ones didn't show at all
 - Computer: anime captions look as they were made, signs and songs included, and the full dialogue is picked instead of the signs only
 - Computer: captions stay on or off from one title to the next, and come on by themselves when the sound isn't in your language

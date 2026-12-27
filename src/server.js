@@ -541,10 +541,15 @@ const copiesVideo = (info, forceTranscode = false) => !forceTranscode && ((info.
  * ffmpeg arguments that remux (or transcode when needed) one file to fragmented MP4 from `t` seconds on.
  * Copied video can only start on a keyframe, so it starts a little before `t` and the audio must start at that same moment:
  * trimming the audio to start at `t` instead (aresample first_pts=0) leaves the sound running seconds ahead of the picture.
- * The client asks /api/keyframe first and passes the keyframe's own time as `t`, so the two agree on where the stream starts.
+ * `clock`: the stream carries the film's own times (plus CLOCK_LEAD, because MP4 has no negative ones), so nobody has to know which
+ * keyframe it starts on. Without it the stream counts from 0, and the client asks /api/keyframe and passes that keyframe's time as `t`:
+ * ffmpeg looks for a keyframe from 3/23 s before the time it is given (it allows for B-frames that way), so given the keyframe's exact
+ * time it starts on the one BEFORE that. Captions ran a whole keyframe early after every jump. Hence the little extra.
+ * (negative_cts_offsets: without it copied video with B-frames is written two pictures late, behind the sound and the captions.)
  */
-function compatArgs(url, info, { t = 0, delay = 0, maxH = 1080, transcode = false, encoder = 'cpu', hwDecode = false } = {}) {
-  const copyVideo = copiesVideo(info, transcode);
+const CLOCK_LEAD = 10;   // (msefeed.js takes the same off again)
+function compatArgs(url, info, { t = 0, delay = 0, maxH = 1080, transcode = false, encoder = 'cpu', hwDecode = false, clock = false } = {}) {
+  const copyVideo = copiesVideo(info, transcode), from = String(copyVideo && !clock && t > 0 ? t + 0.2 : t);
   const copyAudio = info.audio === 'opus'; // Opus-in-MP4 decodes in every Chromium build, AAC needs proprietary codecs
   delay = Math.max(-10, Math.min(10, delay));
   const seekFlags = copyVideo ? ['-noaccurate_seek'] : [];
@@ -553,8 +558,8 @@ function compatArgs(url, info, { t = 0, delay = 0, maxH = 1080, transcode = fals
   const gpu = !copyVideo && encoder === 'nvenc';
   const hw = gpu && hwDecode ? ['-hwaccel', 'cuda'] : [];   // decode on the card too (only the video input)
   const inputs = delay
-    ? [...seekFlags, ...retry, ...hw, '-ss', String(t), '-i', url, '-itsoffset', String(delay), ...seekFlags, ...retry, '-ss', String(t), '-i', url]
-    : [...seekFlags, ...retry, ...hw, '-ss', String(t), '-i', url];
+    ? [...seekFlags, ...retry, ...hw, '-ss', from, '-i', url, '-itsoffset', String(delay), ...seekFlags, ...retry, '-ss', from, '-i', url]
+    : [...seekFlags, ...retry, ...hw, '-ss', from, '-i', url];
   const aIn = delay ? 1 : 0;
   const big = info.height > 1080 || maxH <= 480;
   const scale = info.height > maxH || !info.height ? [`scale=-2:'min(${maxH},ih)'${gpu ? ':flags=bilinear' : ''}`] : [];
@@ -566,7 +571,8 @@ function compatArgs(url, info, { t = 0, delay = 0, maxH = 1080, transcode = fals
       : gpu ? [...gpuVf, ...gpuenc.nvencArgs(maxH)]
         : ['-c:v', 'libx264', '-preset', big ? 'ultrafast' : 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p', ...vf]),
     ...(copyAudio ? ['-c:a', 'copy'] : ['-c:a', 'libopus', '-b:a', '160k', '-ar', '48000', '-ac', '2', '-strict', '-2', '-af', 'aresample=async=1']),
-    '-avoid_negative_ts', 'make_zero', '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', 'pipe:1'] };
+    ...(clock ? ['-copyts', '-output_ts_offset', String(CLOCK_LEAD), '-avoid_negative_ts', 'disabled'] : ['-avoid_negative_ts', 'make_zero']),
+    '-f', 'mp4', '-movflags', `frag_keyframe+empty_moov+default_base_moof+negative_cts_offsets${clock ? '+frag_discont' : ''}`, 'pipe:1'] };
 }
 
 /** Start time of the keyframe a copy-mode stream beginning at `t` would actually start on (null when it can't be found). */
@@ -586,7 +592,7 @@ async function keyframeBefore(ref, t) {
 
 const compatRunning = new Set();   // converter processes alive right now (to spot ones left running)
 /** Remux (or transcode when needed) to fragmented MP4 so any stream plays in the app window. */
-async function compatStream(req, res, ref, t, delay = 0, maxH = 1080, lang, transcode = false) {
+async function compatStream(req, res, ref, t, delay = 0, maxH = 1080, lang, transcode = false, clock = false) {
   // through the local copy of the file's start and end when possible (a stale link is replaced there), straight from the provider otherwise
   const url = localSrc(ref) ? (await resolveFinal(ref), localSrc(ref)) : await checkedUrl(ref);
   const info = await probe(ref, lang);
@@ -599,7 +605,7 @@ async function compatStream(req, res, ref, t, delay = 0, maxH = 1080, lang, tran
   // On the graphics card when it can; if that fails before the first byte, the same conversion again on the processor.
   // The response header waits for the first byte, so the player never sees the failed attempt.
   const attempt = (encoder) => {
-    const { copyVideo, encoder: used, args } = compatArgs(url, info, { t, delay, maxH, transcode, encoder, hwDecode: encoder === 'nvenc' && gpuenc.decodeArgs().length > 0 });
+    const { copyVideo, encoder: used, args } = compatArgs(url, info, { t, delay, maxH, transcode, clock, encoder, hwDecode: encoder === 'nvenc' && gpuenc.decodeArgs().length > 0 });
     const t0 = Date.now();
     ff = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
     const me = ff;
@@ -1486,7 +1492,7 @@ function createServer(port) {
           from: Number(sp.get('from')) > 0 ? Number(sp.get('from')) : null, carry: sp.get('carry') === '1', live: sp.get('live') === '1',
           past: Number(sp.get('past')) > 0 ? Number(sp.get('past')) : null, convert: sp.get('convert') === '1' });
       }
-      if ((m = /^\/api\/compat\/([0-9a-f]{20})$/.exec(url.pathname)) && req.method === 'GET') return await compatStream(req, res, m[1], parseFloat(url.searchParams.get('t')) || 0, parseFloat(url.searchParams.get('a')) || 0, [1080, 720, 480].includes(Number(url.searchParams.get('q'))) ? Number(url.searchParams.get('q')) : 1080, /^[a-z]{2,3}$/.test(url.searchParams.get('al') || '') ? url.searchParams.get('al') : undefined, url.searchParams.get('tx') === '1');
+      if ((m = /^\/api\/compat\/([0-9a-f]{20})$/.exec(url.pathname)) && req.method === 'GET') return await compatStream(req, res, m[1], parseFloat(url.searchParams.get('t')) || 0, parseFloat(url.searchParams.get('a')) || 0, [1080, 720, 480].includes(Number(url.searchParams.get('q'))) ? Number(url.searchParams.get('q')) : 1080, /^[a-z]{2,3}$/.test(url.searchParams.get('al') || '') ? url.searchParams.get('al') : undefined, url.searchParams.get('tx') === '1', url.searchParams.get('c') === '1');
       if ((m = /^\/api\/insub\/([0-9a-f]{20})\/(\d{1,2})\/(\d{1,6})$/.exec(url.pathname)) && req.method === 'GET') {   // one picture caption, as in the file
         const b = mkvsubs.picture(m[1], Number(m[2]), Number(m[3])); if (!b) throw new HttpError(404, 'Not found');
         res.writeHead(200, { 'content-type': 'application/octet-stream', 'cache-control': 'no-store' }); return res.end(b);

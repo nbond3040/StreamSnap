@@ -58,17 +58,12 @@ const Player = (() => {
   const mseOff = new Set();        // streams the browser refused through MSE: played the plain way
   const forceTx = new Set();       // HEVC streams the graphics chip couldn't decode after all: re-encoded on the CPU instead
   function stopFeed() { if (feed) { feed.stop(); feed = null; } }
-  // with the feeder, the exact spot is reached by a normal seek once that part is loaded
-  const jumpWhenLoaded = () => {
-    if (!feed || !pendingSeek) return;
-    if (feed.buffered(pendingSeek)) { const t = pendingSeek; pendingSeek = 0; video.currentTime = t; }
-  };
-  for (const ev of ['progress', 'loadeddata', 'canplay', 'timeupdate']) video.addEventListener(ev, jumpWhenLoaded);
   /**
    * Point the video at the stream, starting at `at`. A converted stream is not seekable in the browser (it has no length or index),
-   * so every jump re-opens it. One that copies the video can only begin on a keyframe, up to several seconds before `at`: ask where it
-   * will really begin, start it there (picture and sound together, clock correct), then play through the lead-in at high speed
-   * (muted by the browser at that speed) so it arrives at `at` within a moment.
+   * so every jump past what's loaded re-opens it. One that copies the video can only begin on a keyframe, up to several seconds before
+   * `at`. Fed by ourselves (msefeed.js) that needs no care: the stream carries the film's own times, so everything lands where it belongs
+   * and playing starts at `at` itself. Played the plain way it counts from 0: ask where it will really begin, start it there, then play
+   * through the lead-in at high speed (muted by the browser at that speed) so it arrives at `at` within a moment.
    */
   async function setSource(at, play) {
     at = Math.max(0, at || 0);
@@ -77,13 +72,6 @@ const Player = (() => {
     pendingSeek = 0; video.defaultPlaybackRate = 1;
     status('spin', mode === 'compat' ? 'Preparing stream (compatibility mode)…' : 'Buffering…');
     if (mode === 'compat') {
-      let start = at;
-      if (info.copyVideo && at > 1) {
-        const k = await api(`/keyframe?ref=${stream.ref}&t=${at}`).catch(() => null);
-        if (seq !== srcSeq) return;
-        if (k && Number.isFinite(k.start)) start = k.start;
-      }
-      offset = start;
       const compatUrl = (from) => `/api/compat/${stream.ref}?t=${from}&a=${audioDelay / 1000}${alParam()}` + (maxH < 1080 ? `&q=${maxH}` : '') + (forceTx.has(stream.ref) ? '&tx=1' : '');
       // Preferred: feed the stream into the element ourselves (a big buffer, instant seeks inside it, reconnects without a restart)
       const mime = MseFeed.mimeFor(info);
@@ -91,21 +79,27 @@ const Player = (() => {
         stopFeed();
         const s0 = stream;
         feed = MseFeed(video, {
-          url: compatUrl, start, duration: total(), mime,
-          keyframe: (t) => api(`/keyframe?ref=${s0.ref}&t=${t}`).then((k) => k.start),
+          url: (from) => compatUrl(from) + '&c=1', start: at, duration: total(), mime,
           onFatal: (e) => {                                   // the browser wouldn't take this stream this way: play it the plain way
             if (stream !== s0 || seq !== srcSeq) return;
             Diag.log('mse.fallback', { key: `vod:${s0.ref}`, error: String(e && e.message || e).slice(0, 120) });
             mseOff.add(s0.ref); setSource(cur() || at, !video.paused || play);
           },
         });
-        pendingSeek = at - start > 0.5 ? at - start : 0;      // jump to the exact spot as soon as it's loaded (no fast lead-in needed)
-        Diag.log('seek.open', { key: `vod:${stream.ref}`, at: Math.round(at), start: Math.round(start * 10) / 10, mse: true });
+        offset = 0;                                           // (its times are the film's)
+        Diag.log('seek.open', { key: `vod:${stream.ref}`, at: Math.round(at), mse: true });
         caps.place();
         if (play) video.play().catch(() => {});
         return;
       }
       stopFeed();
+      let start = at;
+      if (info.copyVideo && at > 1) {
+        const k = await api(`/keyframe?ref=${stream.ref}&t=${at}`).catch(() => null);
+        if (seq !== srcSeq) return;
+        if (k && Number.isFinite(k.start)) start = k.start;
+      }
+      offset = start;
       // the lead-in plays at up to 8x, which needs the file 8x faster than normal: only as fast as a ~30 Mbit/s link allows for this
       // file's bitrate, and not at all for heavy files (a 4K stream at 8x would stall); then it simply starts at the keyframe
       const kbps = stream.size && info.duration ? (stream.size * 8) / info.duration / 1000 : 0;
@@ -122,7 +116,7 @@ const Player = (() => {
     if (play) video.play().catch(() => {});
   }
   function finishLeadIn() {
-    if (!pendingSeek || feed) return;
+    if (!pendingSeek) return;
     if (video.currentTime >= pendingSeek - 0.05 || video.ended) { pendingSeek = 0; video.defaultPlaybackRate = 1; video.playbackRate = 1; }
   }
   video.addEventListener('timeupdate', finishLeadIn);

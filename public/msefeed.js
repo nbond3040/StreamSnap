@@ -6,14 +6,15 @@
    buffer by itself.
 
    MseFeed(video, {
-     url(at): string            stream URL starting at `at` seconds (a keyframe)
-     keyframe(at): Promise<num> where a stream asked to start at `at` really starts (the keyframe at or before it)
-     start: number              where this stream starts (already a keyframe)
+     url(at): string            stream URL from the keyframe before `at` seconds on. It carries the film's own times, CLOCK_LEAD s added
+                                (server.js, compatArgs), so what arrives lands in its place whichever keyframe it begins with
+     start: number              where to begin playing
      duration: number           length of the whole title, for knowing when an ending is the real end
      mime: string               e.g. 'video/mp4; codecs="avc1.640028,opus"'
      onFatal(err)               the browser refused the stream: the caller falls back to plain playback
-   })                           -> { stop(), buffered(at) }   timeline inside the element: seconds since `start` */
+   })                           -> { stop(), buffered(at) }   timeline inside the element: the film's */
 function MseFeed(video, o) {
+  const CLOCK_LEAD = 10;
   const ahead = o.ahead || 120, behind = o.behind || 30;
   // The browser also caps how much a video buffer may hold (~150 MB) and silently throws away data, even the part playing, past that.
   // So "ahead" is limited by size too: what fits in ~100 MB at this stream's bitrate, less what's kept behind.
@@ -33,14 +34,23 @@ function MseFeed(video, o) {
     for (let attempt = 0; attempt < 3; attempt++) {
       await waitIdle();
       if (stopped) return;
-      const before = bufEnd();
-      try { sb.appendBuffer(buf); await waitIdle(); appended += buf.length; appendedSecs += Math.max(0, bufEnd() - before); return; }
+      const before = sb.buffered.length ? bufEnd() : null;
+      try {
+        sb.appendBuffer(buf); await waitIdle(); appended += buf.length;
+        if (sb.buffered.length) { const first = sb.buffered.start(0); appendedSecs += Math.max(0, bufEnd() - (before == null ? first : before)); if (before == null) begin(first); }
+        return;
+      }
       catch (e) {
         if (e.name !== 'QuotaExceededError') throw e;
         await evict(5);                                   // memory full: let go of more of what's behind, then try again
         await sleep(300);
       }
     }
+  }
+  /** Some files' times begin later than 0, others have nothing at the very spot: begin where there is something, instead of waiting for what never comes. */
+  function begin(first) {
+    const gap = first - video.currentTime;
+    if (gap > 0.5 && gap < 30) { dlog('mse.begin', { at: Math.round(video.currentTime), first: Math.round(first * 100) / 100 }); video.currentTime = first + 0.01; }
   }
   async function evict(keep = behind) {
     const cut = video.currentTime - keep;
@@ -61,13 +71,13 @@ function MseFeed(video, o) {
     for (;;) {
       const { value, done } = await reader.read();
       if (stopped) { reader.cancel().catch(() => {}); return true; }
-      if (done) { await flush(); dlog('mse.streamEnd', { from: Math.round(at), loadedTo: Math.round(o.start + bufEnd()), mbPerMin: Math.round(bytesPerSec() * 60 / 1e6) }); break; }
+      if (done) { await flush(); dlog('mse.streamEnd', { from: Math.round(at), loadedTo: Math.round(bufEnd()), mbPerMin: Math.round(bytesPerSec() * 60 / 1e6) }); break; }
       pending.push(value); size += value.length;
       if (size >= 512 * 1024) await flush();          // append in ~0.5 MB pieces
       // enough is ready: stop reading (the server and ffmpeg wait with us) until the viewer catches up
       while (!stopped && bufEnd() - video.currentTime > aheadLimit()) { await flush(); await evict(); await sleep(500); }
     }
-    const reached = o.start + bufEnd();
+    const reached = bufEnd();
     return !o.duration || reached >= o.duration - Math.min(Math.max(30, o.duration * 0.02), o.duration * 0.1);
   }
 
@@ -84,16 +94,12 @@ function MseFeed(video, o) {
       if (stopped) return;
       if (done) { await waitIdle(); try { if (ms.readyState === 'open') ms.endOfStream(); } catch { /* already ended */ } return; }
       // The connection ended early (the provider dropped it, a link expired, the converter stopped): carry on from the end of the buffer.
-      // The new stream starts at a keyframe a little before that point; appending it over the overlap replaces those frames exactly.
+      // The new stream starts at a keyframe a little before that point; its frames replace the same ones already there.
       if (++restarts > 8) { stopped = true; o.onFatal && o.onFatal(new Error('The stream keeps stopping.')); return; }
-      const want = o.start + bufEnd() - 1;
-      let k = await o.keyframe(want).catch(() => null);
-      if (!Number.isFinite(k) || k < o.start || k > want) k = want;
-      dlog('mse.resume', { from: Math.round(want), keyframe: Math.round(k), attempt: restarts });
+      at = Math.max(0, bufEnd() - 1);
+      dlog('mse.resume', { from: Math.round(at), attempt: restarts });
       await waitIdle();
       try { sb.abort(); } catch { /* nothing half-read */ }   // the cut-off stream left a half-read piece: drop it before starting the next one
-      sb.timestampOffset = k - o.start;
-      at = k;
       await sleep(Math.min(4000, 400 * restarts));
     }
   }
@@ -101,12 +107,13 @@ function MseFeed(video, o) {
   ms.addEventListener('sourceopen', () => {
     try {
       sb = ms.addSourceBuffer(o.mime);
-      sb.mode = 'segments';
-      if (o.duration) ms.duration = Math.max(1, o.duration - o.start);
+      sb.mode = 'segments'; sb.timestampOffset = -CLOCK_LEAD;
+      if (o.duration) ms.duration = Math.max(1, o.duration);
     } catch (e) { stopped = true; o.onFatal && o.onFatal(e); return; }
     run();
   }, { once: true });
   video.src = objectUrl;
+  if (o.start > 0) video.currentTime = o.start;             // (kept until something is loaded, then playing begins there)
 
   return {
     stop() { stopped = true; if (ac) ac.abort(); try { URL.revokeObjectURL(objectUrl); } catch { /* fine */ } },
