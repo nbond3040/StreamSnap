@@ -85,9 +85,9 @@ test('anime: catalog, dub/sub availability, per-kind stream picks, audio-track c
   assert.equal((await fetch(`${base}/api/insub?ref=nonsense&n=0`)).status, 400);
 
   // anime downloads are asked for under the IMDb number and season the catalog gives
-  assert.deepEqual(await kitsu.imdb('kitsu:2:3'), { type: 'series', id: 'tt770001:2:3' });
-  assert.deepEqual(await kitsu.imdb('kitsu:6'), { type: 'movie', id: 'tt770006' });
-  assert.equal(await kitsu.imdb('kitsu:4:1'), null);   // the catalog doesn't say which season: nothing rather than another season's
+  assert.deepEqual((await kitsu.imdb('kitsu:2:3'))[0], { type: 'series', id: 'tt770001:2:3' });
+  assert.deepEqual((await kitsu.imdb('kitsu:6'))[0], { type: 'movie', id: 'tt770006' });
+  assert.deepEqual(await kitsu.imdb('kitsu:4:1'), []);   // the catalog doesn't say which season: nothing rather than another season's
   assert.equal((await get('/api/subtitles?type=series&id=kitsu:2:3')).length, 1);
   assert.equal((await get('/api/subtitles?type=series&id=kitsu:4:1')).length, 0);
 

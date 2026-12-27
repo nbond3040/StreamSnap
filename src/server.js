@@ -1069,9 +1069,9 @@ function createServer(port) {
       }
       try {
         // (the caption service knows titles by their IMDb number; anime goes by another catalog's, which knows the IMDb one of nearly every episode)
-        const known = anime.isKitsuId(id) ? await kitsu.imdb(id).catch(() => null) : { type, id };
-        const list = known ? await subtitles.listSubtitles(known.type, known.id, cfg.nativeLanguage, file) : [];
-        if (st) diag.log('subs.list', { key: `vod:${ref}`, found: list.length, noImdb: known ? undefined : true, forFile: list.filter((x) => x.match === 'file').length, hashed, ms: Date.now() - t0 });
+        const known = anime.isKitsuId(id) ? await kitsu.imdb(id).catch(() => []) : [{ type, id }];
+        let list = [], tries = 0; while (!list.length && tries < known.length) { const k = known[tries++]; list = await subtitles.listSubtitles(k.type, k.id, cfg.nativeLanguage, file); }
+        if (st) diag.log('subs.list', { key: `vod:${ref}`, found: list.length, noImdb: known.length ? undefined : true, tries: tries > 1 ? tries : undefined, forFile: list.filter((x) => x.match === 'file').length, hashed, ms: Date.now() - t0 });
         return list;
       } catch (e) { diag.log('subs.list.fail', { reason: String(e.message).slice(0, 100) }); return []; }
     },

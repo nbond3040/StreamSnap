@@ -66,7 +66,7 @@ async function list(type, id, lang, file, signal) {
 const shows = new Map();
 async function known(type, id, signal) {
   const [show] = /^kitsu:\d+/.exec(id) || [];
-  if (!show) return { type, id };
+  if (!show) return [{ type, id }];
   if (!shows.has(show)) {
     const res = await fetch(ANIME + '/meta/anime/' + show + '.json', { signal });
     if (!res.ok) throw Error('The anime catalog returned HTTP ' + res.status);
@@ -80,13 +80,14 @@ async function known(type, id, signal) {
 // Subtitles for what is playing. The fingerprint needs two small range
 // requests; if the host refuses them the search is by title alone.
 async function search({ type, id, lang, source, filename }, signal) {
-  const title = await known(type, id, signal);
-  if (!title) return [];
+  const titles = await known(type, id, signal);   // (the likeliest number first)
+  if (!titles.length) return [];
   let file = filename ? { filename } : null;
   if (source?.uri && /^https:\/\//i.test(source.uri)) {
     try { file = { ...file, ...await fileHash(source.uri, signal) }; } catch { /* title-only search */ }
   }
-  return list(title.type, title.id, lang, file, signal);
+  for (const t of titles) { const found = await list(t.type, t.id, lang, file, signal); if (found.length) return found; }
+  return [];
 }
 
 // windows-1252 for subtitles that are not UTF-8 (common for older SRT files).

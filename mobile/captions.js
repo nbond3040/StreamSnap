@@ -35,7 +35,7 @@ function filmCaptions({ subtitles, storage, log, changed, wait = ms => new Promi
   const say = () => { if (!gone) changed(); };
   const wanted = () => (foreign ? saved.foreign !== 'off' : saved.on === 'on');
   const show = () => session?.title?.id || '';
-  const toRead = () => downloads.find(d => d.mine !== false);   // (not one in another language)
+  const toRead = () => { const mine = downloads.filter(d => d.mine !== false); return mine.find(d => !d.scrap) || mine[0]; };   // (not one in another language; a scrap only when there is nothing else)
   const all = () => [...inFile.filter(t => t.own).sort((a, b) => b.best - a.best || a.part - b.part), ...downloads, ...inFile.filter(t => !t.own)];
 
   /** What is to play: another title starts afresh, another source of the same one keeps what was chosen. */
@@ -117,6 +117,11 @@ function filmCaptions({ subtitles, storage, log, changed, wait = ms => new Promi
       } finally { clearTimeout(timer); }
       if (mine !== turn) return;
       loading = null;
+      let duration = 0; try { duration = player.duration; } catch { /* released */ }
+      if (!byHand && SubSync.scrap(item.raw, duration)) {
+        item.scrap = true; log('caps.scrap', { lines: item.raw.length });
+        const next = toRead(); if (next !== item) { on = next; say(); return fetchOne(on, tries); }
+      }
     }
     fit(item); say();
     lineUp(item);

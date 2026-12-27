@@ -38,3 +38,9 @@ test('subsync: lines running past the end of the video by a frame-rate speed-up'
   assert.equal(SubSync.fitToLength(film, 5400), null);
   assert.equal(SubSync.fitToLength(map(film, 1.3, 0), 5400), null);       // far longer: a different cut, not a speed-up
 });
+
+test('subsync: a file whose lines stop long before the video does is only a scrap', () => {
+  assert.equal(SubSync.scrap(film.slice(0, 11), 1440), true);
+  assert.equal(SubSync.scrap(film, 5400), false);
+  assert.equal(SubSync.scrap(film.slice(0, 11), 0), false);               // length not known yet: can't say
+});

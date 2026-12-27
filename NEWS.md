@@ -23,6 +23,7 @@ One section per version, newest first. The section of a version is what the apps
 - Computer: anime captions look as they were made, signs and songs included, and the full dialogue is picked instead of the signs only
 - Computer: captions stay on or off from one title to the next, and come on by themselves when the sound isn't in your language
 - Computer: downloaded captions for anime are found, and downloaded ones are lined up with the video within seconds
+- Downloaded captions are also found for anime films and for shows with hundreds of episodes, and a file with only a few lines in it is passed over
 - Captions move up above the player's buttons, so they can be read while a film is paused
 - Phone: captions inside a file show, which they often didn't. Most anime releases pack them in a way Android's own player can't open
 - Phone: anime captions look as they were made, signs and songs included, and Blu-ray and DVD ones sit where they belong

@@ -419,7 +419,7 @@ http.createServer((req, res) => {
     return json({ streams: [stream('1080p', 'AC3', 'b.mkv'), stream('720p', 'OPUS', 'a.webm'), stream('480p', 'OPUS2', 'a.webm'), stream('1080p', 'FR', 'a.webm', '\n🇫🇷'), stream('1080p', 'UNFLAGGEDFR', 'c.webm'), stream('2160p', 'DUALTRACK', 'd.mkv')] });
   }
   if (u.pathname.startsWith('/subtitles/')) {   // asked with the file's fingerprint: one made for that file comes back too
-    if (u.pathname.includes('tt0000010')) return json({ subtitles: [{ id: '3', lang: 'eng', url: `${self}/late.srt` }] });
+    if (u.pathname.includes('tt0000010')) return json({ subtitles: [{ id: '4', lang: 'eng', url: `${self}/sub.srt` }, { id: '3', lang: 'eng', url: `${self}/late.srt` }] });   // (the first is only a scrap: two lines)
     const list = [{ id: '1', lang: 'eng', url: `${self}/sub.srt` }];
     if (/videoHash=[0-9a-f]{16}/.test(u.pathname)) list.push({ id: '2', lang: 'eng', url: `${self}/sub-file.srt`, m: 'h' });
     return json({ subtitles: list });

@@ -87,9 +87,9 @@ async function meta(id) {
   return { ...m, ...base, id, imdb_id: id, type: isMovie ? 'movie' : 'series', anime: true, videos: isMovie ? [] : videos, episodeCount: videos.length };
 }
 
-/** The same episode or film under its IMDb number (anime.js); null when the catalog doesn't know. */
+/** The same episode or film under its IMDb numbers, the likeliest first (anime.js); none when the catalog doesn't know. */
 async function imdb(id) {
-  const [show] = /^kitsu:\d+/.exec(id || '') || []; if (!show) return null;
+  const [show] = /^kitsu:\d+/.exec(id || '') || []; if (!show) return [];
   await meta(show);   // (fetched or remembered)
   const hit = cache.get(`/meta/anime/${show}.json`) || cache.get(`/meta/series/${show}.json`);
   return imdbOf(hit && hit.value.meta, id);

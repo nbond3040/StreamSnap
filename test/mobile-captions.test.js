@@ -65,7 +65,7 @@ test('a choice by hand holds for the next source and the next episode', async ()
 });
 
 test('none in the file: a downloaded one comes on, the next one when that can’t be had, lined up with the lines of another language', async () => {
-  const mine = cues(10), late = mine.map((c) => ({ ...c, start: c.start + 2.7, end: c.end + 2.7 }));
+  const mine = cues(10, 200), late = mine.map((c) => ({ ...c, start: c.start + 2.7, end: c.end + 2.7 }));
   const s = make({ found: [{ id: 'a', url: 'x' }, { id: 'b', url: 'y' }], files: { y: late } });
   const p = player([T('3', 'es', 'Español', { codec: 'application/x-subrip' })], ['ja'], {}, { 3: { whole: true, at: mine.map((c) => c.start) } });
   s.caps.open(anime(), cfg); await s.caps.attach(p); await flush();
@@ -77,6 +77,18 @@ test('none in the file: a downloaded one comes on, the next one when that can’
   // a delay set by hand is kept for the show
   s.caps.setDelay(0.5); await flush();
   assert.equal(JSON.parse(s.store['streamsnap.captionDelays'])['kitsu:7'], 0.5);
+});
+
+test('a file with only a scrap of the captions is passed over, unless there is nothing else', async () => {
+  const bit = cues(5, 11, 9), whole = cues(10, 200);
+  const s = make({ found: [{ id: 'a', url: 'x' }, { id: 'b', url: 'y' }], files: { x: bit, y: whole } }), p = player([], ['ja']);
+  s.caps.open(anime(), cfg); await s.caps.attach(p); await flush();
+  assert.equal(s.caps.state.on.id, 'b'); assert.equal(s.caps.state.cues.length, 200);
+  s.caps.pick(s.caps.state.list.find((t) => t.id === 'a')); await flush();
+  assert.equal(s.caps.state.on.id, 'a', 'chosen by hand it stays');
+  const only = make({ found: [{ id: 'a', url: 'x' }, { id: 'b', url: 'x' }], files: { x: bit } }), q = player([], ['ja']);
+  only.caps.open(anime(), cfg); await only.caps.attach(q); await flush();
+  assert.equal(only.caps.state.on.id, 'a'); assert.equal(only.caps.state.cues.length, 11);
 });
 
 test('nothing anywhere: said in the report, and a search that failed can be tried again', async () => {
@@ -91,9 +103,14 @@ test('nothing anywhere: said in the report, and a search that failed can be trie
 
 test('anime is looked up under its IMDb number', async (t) => {
   const meta = { type: 'series', imdb_id: 'tt9', videos: [{ id: 'kitsu:7:1', imdbSeason: 2, imdbEpisode: 13, imdb_id: 'tt9' }, { id: 'kitsu:7:2', imdbSeason: 2, imdbEpisode: 14 }] };
-  assert.deepEqual(imdbOf(meta, 'kitsu:7:2'), { type: 'series', id: 'tt9:2:14' });
-  assert.deepEqual(imdbOf({ type: 'movie', imdb_id: 'tt8' }, 'kitsu:8'), { type: 'movie', id: 'tt8' });
-  assert.equal(imdbOf({ videos: [{ id: 'kitsu:1:1' }, { id: 'kitsu:1:2' }] }, 'kitsu:1:2'), null);
+  assert.deepEqual(imdbOf(meta, 'kitsu:7:2'), [{ type: 'series', id: 'tt9:2:14' }]);   // (this entry starts in the middle of a season: its own count is no running number)
+  assert.deepEqual(imdbOf({ type: 'movie', imdb_id: 'tt8' }, 'kitsu:8'), [{ type: 'movie', id: 'tt8' }]);
+  // a film has an episode 1 in that catalog: looked for as a film first
+  assert.deepEqual(imdbOf({ type: 'movie', imdb_id: 'tt8', videos: [{ id: 'kitsu:8', episode: 1, imdb_id: 'tt8', imdbSeason: 1, imdbEpisode: 1 }] }, 'kitsu:8'), [{ type: 'movie', id: 'tt8' }, { type: 'series', id: 'tt8:1:1' }]);
+  // a show that never stops: by season, then by its running number
+  const long = { type: 'series', imdb_id: 'tt5', videos: [{ id: 'kitsu:5:1', episode: 1, imdbSeason: 1, imdbEpisode: 1 }, { id: 'kitsu:5:70', episode: 70, imdbSeason: 4, imdbEpisode: 3 }] };
+  assert.deepEqual(imdbOf(long, 'kitsu:5:70').map((x) => x.id), ['tt5:4:3', 'tt5:1:70']);
+  assert.deepEqual(imdbOf({ videos: [{ id: 'kitsu:1:1' }, { id: 'kitsu:1:2' }] }, 'kitsu:1:2'), []);
   const urls = [];
   t.mock.method(global, 'fetch', async (url) => { urls.push(String(url)); return Response.json(/kitsu/.test(url) ? { meta } : { subtitles: [{ id: 's', url: 'https://subs.example/s.srt', lang: 'eng' }] }); });
   const list = await subtitles.search({ type: 'series', id: 'kitsu:7:2', lang: 'en' });

@@ -83,6 +83,12 @@ const SubSync = (() => {
     return fits.length ? { scale: fits[0], offset: 0, byLength: true } : null;
   }
 
-  return { align, fitToLength };
+  /** Whether this is only a scrap of the captions: the lines stop long before the video does (some files hold a dozen lines and end after two minutes). */
+  function scrap(cues, duration) {
+    if (!duration || duration < 600) return false;
+    return cues.reduce((last, c) => (c.end > last ? c.end : last), 0) < duration * 0.6;
+  }
+
+  return { align, fitToLength, scrap };
 })();
 if (typeof module !== 'undefined') module.exports = { SubSync };

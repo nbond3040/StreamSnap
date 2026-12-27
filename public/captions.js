@@ -72,7 +72,7 @@ const Captions = (host) => {
     const best = like || inFile.find((t) => t.best) || (known || !inFile.length ? toRead() : null);
     if (best && best !== on) show(best);
   }
-  const toRead = () => downloads.find((d) => d.mine !== false);   // (not one in another language)
+  const toRead = () => { const mine = downloads.filter((d) => d.mine !== false); return mine.find((d) => !d.scrap) || mine[0]; };   // (not one in another language; a scrap only when there is nothing else)
   const showKey = () => { const c = host.ctx(); return (c && c.meta && c.meta.id) || ''; };
   /** Chosen in the menu, with C, or from the phone. */
   function pick(t) {
@@ -151,6 +151,10 @@ const Captions = (host) => {
         toast('Couldn’t load captions'); on = null; menu(); return;
       }
       if (my !== turn) return;
+      if (!chosen && SubSync.scrap(t.lines, host.total())) {
+        t.scrap = true; Diag.log('subs.scrap', { key: key(), lines: t.lines.length });
+        const next = toRead(); if (next !== t) return show(next);
+      }
     }
     write(t, t.lines);
     lineUp(t);
