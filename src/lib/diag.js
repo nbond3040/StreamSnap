@@ -161,6 +161,11 @@ function summarize(events, sinceMs) {
     const n = (f) => auto.filter(f).length;
     findings.push(`Downloaded captions were checked against the video ${auto.length} time(s): ${n((e) => e.how === 'track' && !e.already)} lined up using the file’s own subtitles, ${n((e) => e.how === 'length')} by the video’s length, ${n((e) => e.already)} already in time, ${n((e) => e.how === 'none')} couldn’t be checked${n((e) => e.how === 'none' && e.ref === 'none') ? ` (${n((e) => e.how === 'none' && e.ref === 'none')} had no subtitles in the file to compare with)` : ''}.`);
   }
+  const heard = ev.filter((e) => e.type === 'subs.heard');
+  if (heard.length) {
+    const sure = heard.filter((e) => e.sure), moved = sure.filter((e) => Math.abs(e.by) >= 0.4);
+    findings.push(`Downloaded captions were compared with the voices ${heard.length} time(s): ${moved.length} moved${moved.length ? ` (by ${moved.slice(-6).map((e) => `${e.by > 0 ? '+' : ''}${e.by}`).join(', ')} s)` : ''}, ${sure.length - moved.length} right as they were, ${heard.length - sure.length} not clear enough to say.`);
+  }
   // who was using the processor: the window, its graphics process, the server, the converters (each as % of one core)
   const cpu = ev.filter((e) => e.type === 'appcpu');
   if (cpu.length) {

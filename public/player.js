@@ -13,7 +13,8 @@ const Player = (() => {
     const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60;
     return (h ? `${h}:${String(m).padStart(2, '0')}` : m) + `:${String(s).padStart(2, '0')}`;
   };
-  const caps = Captions({ video, cur: () => cur(), offset: () => offset, total: () => total(), stream: () => stream, ctx: () => ctx, info: () => info, token: () => token });   // captions.js
+  const ears = Hearing({ log: (type, f) => Diag.log(type, { key: stream ? `vod:${stream.ref}` : '', ...f }) });   // hearing.js: the sound, for lining captions up with it
+  const caps = Captions({ video, cur: () => cur(), offset: () => offset, total: () => total(), stream: () => stream, ctx: () => ctx, info: () => info, token: () => token, ears: () => ears, soundAlone });   // captions.js
   let rest = null, restTimer = null;   // rest: { at } while a long pause has let go of the stream (see goToRest)
   const cur = () => (rest ? rest.at : offset + (video.currentTime || 0));
   const total = () => duration || video.duration || 0;
@@ -53,6 +54,14 @@ const Player = (() => {
     updateQuality();
   }
 
+  /** The sound of a video that doesn't pass through our hands on its way: asked for by itself, unless the file is a heavy one (it all has to be read for that). */
+  function soundAlone() {
+    if (feed || !info.ffmpeg) return;
+    const kbps = stream.size && total() ? (stream.size * 8) / total() / 1000 : 0;
+    if (!kbps || kbps > 15000) return;
+    ears.fetchFrom(stream.ref, Math.max(0, cur() - 30), 420);
+  }
+
   let srcSeq = 0, pendingSeek = 0;
   let feed = null;                 // the MSE feeder of the current converted stream, if one is used
   const mseOff = new Set();        // streams the browser refused through MSE: played the plain way
@@ -80,6 +89,7 @@ const Player = (() => {
         const s0 = stream;
         feed = MseFeed(video, {
           url: (from) => compatUrl(from) + '&c=1', start: at, duration: total(), mime,
+          onOpen: () => { if (stream === s0) ears.stream(s0.ref); }, onBytes: (u) => { if (stream === s0) ears.bytes(u); },
           onFatal: (e) => {                                   // the browser wouldn't take this stream this way: play it the plain way
             if (stream !== s0 || seq !== srcSeq) return;
             Diag.log('mse.fallback', { key: `vod:${s0.ref}`, error: String(e && e.message || e).slice(0, 120) });
@@ -550,7 +560,7 @@ const Player = (() => {
     markProgress(); nowPlaying(null); token++; cancelAutoplay();
     stopFeed(); video.pause(); video.removeAttribute('src'); video.load();
     clearTimeout(restTimer); rest = null; video.removeAttribute('poster');
-    caps.close();
+    caps.close(); ears.forget();
     root.hidden = true; $('#pWarn').hidden = true; document.body.style.overflow = '';
     if (document.fullscreenElement) document.exitFullscreen();
     if (window.onPlayerClosed) onPlayerClosed();

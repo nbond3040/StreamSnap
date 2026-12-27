@@ -11,6 +11,7 @@
      start: number              where to begin playing
      duration: number           length of the whole title, for knowing when an ending is the real end
      mime: string               e.g. 'video/mp4; codecs="avc1.640028,opus"'
+     onOpen(), onBytes(u)       a stream begins, and its bytes as they come (hearing.js takes the sound out of them)
      onFatal(err)               the browser refused the stream: the caller falls back to plain playback
    })                           -> { stop(), buffered(at) }   timeline inside the element: the film's */
 function MseFeed(video, o) {
@@ -65,6 +66,7 @@ function MseFeed(video, o) {
     const res = await fetch(o.url(at), { signal: ac.signal });
     if (!res.ok || !res.body) { if (res.body) res.body.cancel().catch(() => {}); throw new Error(`The stream answered ${res.status}`); }
     const reader = res.body.getReader();
+    if (o.onOpen) o.onOpen();
     feedStarted = Date.now();
     let pending = [], size = 0;
     const flush = async () => { if (!size) return; const b = new Uint8Array(size); let p = 0; for (const c of pending) { b.set(c, p); p += c.length; } pending = []; size = 0; await append(b); };
@@ -72,6 +74,7 @@ function MseFeed(video, o) {
       const { value, done } = await reader.read();
       if (stopped) { reader.cancel().catch(() => {}); return true; }
       if (done) { await flush(); dlog('mse.streamEnd', { from: Math.round(at), loadedTo: Math.round(bufEnd()), mbPerMin: Math.round(bytesPerSec() * 60 / 1e6) }); break; }
+      if (o.onBytes) o.onBytes(value);
       pending.push(value); size += value.length;
       if (size >= 512 * 1024) await flush();          // append in ~0.5 MB pieces
       // enough is ready: stop reading (the server and ffmpeg wait with us) until the viewer catches up

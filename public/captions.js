@@ -3,7 +3,7 @@
    Inside the file: the server takes them from the video as it goes by (lib/mkvsubs.js), so they are timed to it and there wherever you
    jump. They come in three kinds: plain text (drawn by the browser), styled text as anime releases have it (libass, with the fonts from the file)
    and pictures from a Blu-ray or DVD (subpics.js, on a canvas of our own).
-   Downloaded: plain text, lined up with the lines inside the file when it has any (subsync.js).
+   Downloaded: plain text, lined up with the lines inside the file when it has any (subsync.js), otherwise with the voices (hearing.js, speech.js).
    Which one is shown is chosen by itself: the whole dialogue in your language, the file's own first. Whether captions are on is
    remembered; when the sound isn't in your language they are on unless you turned them off. */
 const Captions = (host) => {
@@ -306,7 +306,7 @@ const Captions = (host) => {
    * inside the file, in any language, pictures included; most files list those for the whole film, others give them as they go by.
    */
   async function lineUp(t) {
-    if (t.fit !== undefined || typeof SubSync === 'undefined') return;
+    if (t.fit !== undefined || typeof SubSync === 'undefined') { if (t.listen) listen(t); return; }
     t.fit = null;
     const my = turn, s = host.stream(), live = () => my === turn && host.stream() === s;
     let result = null, how = null, ref = null, whole = false;
@@ -325,11 +325,47 @@ const Captions = (host) => {
     if (!live()) { t.fit = undefined; return; }
     if (result) how = 'track'; else { result = SubSync.fitToLength(t.lines, host.total()); if (result) how = 'length'; }
     Diag.log('subs.autosync', { key: key(), how: how || 'none', ref: ref ? 'in-file' : 'none', whole, refKind: ref ? ref.kind : undefined, refLang: ref ? ref.lang : undefined, scale: result ? Math.round(result.scale * 10000) / 10000 : undefined, offset: result ? result.offset : undefined, matched: result && result.matched, of: result && result.of, already: !!(result && result.already), forFile: t.match === 'file' });
+    if (how !== 'track') { t.listen = true; listen(t); }
     if (!result) return;
     t.fit = result;
     if (delay) nudge(-delay, true);                        // (a delay set by hand for an earlier, mistimed one would now push this one off)
     place();
     if (!result.already) toast(`Captions lined up with this video (${result.scale !== 1 ? 'adjusted for a different frame rate' : `moved ${Math.abs(result.offset)} s ${result.offset < 0 ? 'earlier' : 'later'}`})`);
+  }
+  /** Nothing inside the file to compare a download with: by when people speak. It looks again whenever more was heard; two looks in a row have to
+      say the same, clearly. Then now and then again, for the ones that drift. One moved by hand stays where it was put. */
+  const SPEEDS = [1, 23.976 / 25, 25 / 23.976, 24 / 25, 25 / 24], SURE = 2.5, LINES = 10;
+  async function listen(t) {
+    const ears = host.ears && host.ears(), my = turn; if (!ears || t.ear === my || t.byHand || !ears.start()) return;
+    t.ear = my;
+    const s = host.stream(), live = () => my === turn && host.stream() === s && !t.byHand && !ears.broken, t0 = performance.now();
+    const apart = (r, f) => { const x = (host.cur() - r.offset) / r.scale; return x * (r.scale - f.scale) + r.offset - f.offset; };   // how much later `r` puts the line of now than `f`
+    let last = null, looked = 0, found = !!(t.fit && t.fit.heard), top = 0;
+    host.soundAlone();
+    while (live()) {
+      if (ears.secs >= 60 && ears.secs >= looked + (found ? 120 : 20)) {
+        looked = ears.secs;
+        const r = await ears.lineUp(t.lines, host.cur(), { scales: SPEEDS }); if (!live()) break;
+        const sure = r && r.margin >= SURE && r.lines >= LINES; if (r && r.lines >= LINES) top = Math.max(top, r.margin);
+        if (sure && last && Math.abs(apart(r, last)) < 0.3) {
+          const now = fit(), by = Math.round((apart(r, now) - delay) * 100) / 100;
+          if (!found || Math.abs(by) >= 0.4) Diag.log('subs.heard', { key: key(), sure: true, offset: r.offset, scale: Math.round(r.scale * 10000) / 10000, by, delay: delay || undefined, margin: r.margin, lines: r.lines, secs: r.secs, ms: Math.round(performance.now() - t0), forFile: t.match === 'file' || undefined });
+          // (who makes captions sets them a little before or after the voice: less than this is taste)
+          if (Math.abs(by) >= 0.4) {
+            t.fit = { scale: r.scale, offset: r.offset, heard: true };
+            if (delay) nudge(-delay, true);
+            place(); if (!found) toast(`Captions lined up with the voices (${Math.abs(by)} s ${by < 0 ? 'earlier' : 'later'})`);
+          }
+          if (!found) ears.stop();
+          found = true;
+        }
+        last = sure ? r : null;
+      }
+      await new Promise((q) => setTimeout(q, 2000));
+    }
+    if (t.ear === my) t.ear = null;
+    if (!on || !on.ear) ears.stop();
+    if (!found && looked) Diag.log('subs.heard', { key: key(), sure: false, margin: top, secs: Math.round(looked) });
   }
   // a delay set by hand, remembered for the show or movie (G earlier, H later)
   let delayLog;
@@ -344,6 +380,7 @@ const Captions = (host) => {
     place();
     const out = $('#pSubDelay'); if (out) out.textContent = delayText();
     if (quiet) return;
+    if (on && on.src === 'download') { on.byHand = delay !== 0; if (!on.byHand && on.listen) listen(on); }
     toast(delay === 0 ? 'Caption timing reset' : `Captions ${Math.abs(delay)} s ${delay > 0 ? 'later' : 'earlier'}`);
     clearTimeout(delayLog);
     delayLog = setTimeout(() => Diag.log('subs.delay', { key: key(), delay, source: on ? on.src : 'none', forFile: !!(on && on.match === 'file') }), 3000);
