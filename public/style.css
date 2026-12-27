@@ -259,8 +259,8 @@ details.alts summary { cursor:pointer; color:var(--dim); font-size:15px; font-we
 #player.idle, #livePlayer.idle { cursor:none; }
 #video, #liveVideo { position:absolute; inset:0; width:100%; height:100%; background:#000; }
 #video::cue { background:rgba(0,0,0,.75); color:#fff; font:600 clamp(18px,2.2vw,32px) Archivo, system-ui; }
-#video::-webkit-media-text-track-container { transition:transform .25s; } #player .JASSUB, #player .cap-pics { transition:translate .25s; }
-#player:not(.idle) #video::-webkit-media-text-track-container { transform:translateY(calc(-1 * var(--text-up, 0px))); } #player:not(.idle) .JASSUB { translate:0 calc(-1 * var(--ass-up, 0px)); } #player:not(.idle) .cap-pics { translate:0 calc(-1 * var(--pic-up, 0px)); }
+#video::-webkit-media-text-track-container { transition:transform .25s; } #player .JASSUB canvas, #player .cap-pics { transition:translate .25s; } /* (not the box around it: JASSUB measures that one, and would undo the move) */
+#player:not(.idle) #video::-webkit-media-text-track-container { transform:translateY(calc(-1 * var(--text-up, 0px))); } #player:not(.idle) .JASSUB canvas, #player:not(.idle) .cap-pics { translate:0 calc(-1 * var(--pic-up, 0px)); }
 .p-top, .p-bottom, .lp-bar, .lp-back { transition:opacity .25s; }
 #player.idle .p-top, #player.idle .p-bottom, #livePlayer.idle .lp-bar, #livePlayer.idle .lp-back { opacity:0; pointer-events:none; }
 .pbtn { display:inline-flex; align-items:center; justify-content:center; gap:8px; flex:none; min-width:50px; height:50px; padding:0 12px; border:0; border-radius:12px; background:none; color:#fff; font-size:15px; font-weight:600; }

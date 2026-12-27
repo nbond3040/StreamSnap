@@ -517,8 +517,7 @@ const Player = (() => {
   function clearOfBar() {
     const v = video.getBoundingClientRect(), need = v.bottom - $('.p-bottom').getBoundingClientRect().top + 10, tall = video.videoWidth ? Math.min(v.height, v.width * video.videoHeight / video.videoWidth) : v.height;
     const up = (n) => Math.round(Math.max(0, Math.min(n, v.height * 0.3))) + 'px';
-    root.style.setProperty('--text-up', up(need));
-    root.style.setProperty('--ass-up', up(need - v.height * 0.03)); root.style.setProperty('--pic-up', up(need - (v.height - tall) / 2 - tall * 0.03));   // (these keep a little distance of their own; styled ones also use the black below the picture)
+    root.style.setProperty('--text-up', up(need)); root.style.setProperty('--pic-up', up(need - (v.height - tall) / 2 - tall * 0.03));   // (drawn ones keep a little distance of their own)
   }
   addEventListener('resize', () => { if (!root.hidden) clearOfBar(); }); video.addEventListener('loadedmetadata', clearOfBar);
   function wake() {
