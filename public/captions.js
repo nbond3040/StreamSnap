@@ -334,7 +334,7 @@ const Captions = (host) => {
   }
   /** Nothing inside the file to compare a download with: by when people speak. It looks again whenever more was heard; two looks in a row have to
       say the same, clearly. Then now and then again, for the ones that drift. One moved by hand stays where it was put. */
-  const SPEEDS = [1, 23.976 / 25, 25 / 23.976, 24 / 25, 25 / 24], SURE = 2.5, LINES = 10;
+  const SPEEDS = [1, 23.976 / 25, 25 / 23.976, 24 / 25, 25 / 24];
   async function listen(t) {
     const ears = host.ears && host.ears(), my = turn; if (!ears || t.ear === my || t.byHand || !ears.start()) return;
     t.ear = my;
@@ -346,10 +346,10 @@ const Captions = (host) => {
       if (ears.secs >= 60 && ears.secs >= looked + (found ? 120 : 20)) {
         looked = ears.secs;
         const r = await ears.lineUp(t.lines, host.cur(), { scales: SPEEDS }); if (!live()) break;
-        const sure = r && r.margin >= SURE && r.lines >= LINES; if (r && r.lines >= LINES) top = Math.max(top, r.margin);
+        const sure = r && r.sure; if (r && r.lines >= 10) top = Math.max(top, r.margin);
         if (sure && last && Math.abs(apart(r, last)) < 0.3) {
           const now = fit(), by = Math.round((apart(r, now) - delay) * 100) / 100;
-          if (!found || Math.abs(by) >= 0.4) Diag.log('subs.heard', { key: key(), sure: true, offset: r.offset, scale: Math.round(r.scale * 10000) / 10000, by, delay: delay || undefined, margin: r.margin, lines: r.lines, secs: r.secs, ms: Math.round(performance.now() - t0), forFile: t.match === 'file' || undefined });
+          if (!found || Math.abs(by) >= 0.4) Diag.log('subs.heard', { key: key(), sure: true, offset: r.offset, scale: Math.round(r.scale * 10000) / 10000, by, delay: delay || undefined, margin: r.margin, agree: `${r.agree}/${r.parts}`, lines: r.lines, secs: r.secs, ms: Math.round(performance.now() - t0), forFile: t.match === 'file' || undefined });
           // (who makes captions sets them a little before or after the voice: less than this is taste)
           if (Math.abs(by) >= 0.4) {
             t.fit = { scale: r.scale, offset: r.offset, heard: true };

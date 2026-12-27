@@ -7,8 +7,10 @@
 
    lineUp(cues): slides the captions over that, 60 s each way, and finds where "a caption is up" and "somebody talks" agree best. A line counts only for
    as long as it takes to say: many stay up for seconds after that. Then the lines' starts say it exactly. `margin` is how far the best place
-   stands out from the next best one elsewhere. Measured with real films under loud music: right places 3 to 5 with five minutes of sound or
-   more, wrong ones and another film's captions never above 2.1. So the caller can tell when it isn't known, and leave the captions alone. */
+   stands out from the next best one elsewhere; `agree` of `parts` separate stretches of the sound, each asked by itself, give the same place.
+
+   sure(r): whether that can be trusted. One high score isn't proof: a dozen lines of another film once scored 3.35, all in one corner of the
+   sound. Stretches that don't know of each other hardly ever err alike. When it can't be trusted, the captions are left alone. */
 const Speech = (() => {
   const SR = 8000, HOP = 400, RATE = SR / HOP, WIN = 480, FAR = 100;   // (50 ms steps; the pitch is looked for in 60 ms, from 80 to 400 Hz)
 
@@ -73,38 +75,46 @@ const Speech = (() => {
     /** Where these captions belong, by the sound heard from 8 minutes before `near` to 4 after it: { scale, offset, margin, lines, secs }, or null. */
     function lineUp(cues, near, { scales = [1], reach = 60 } = {}) {
       const from = Math.max(0, Math.round((near - 480) * RATE)), to = Math.min(loud.length, Math.round((near + 240) * RATE)); if (to - from < 60 * RATE) return null;
-      const v = talk(from, to), idx = [], val = []; let mean = 0;
-      for (let i = 0; i < v.length; i++) if (!Number.isNaN(v[i])) { idx.push(i); val.push(v[i]); mean += v[i]; }
+      const v = talk(from, to), idx = []; for (let i = 0; i < v.length; i++) if (!Number.isNaN(v[i])) idx.push(i);
       const n = idx.length; if (n < 60 * RATE) return null;
-      mean /= n; let sv = 0; for (let i = 0; i < n; i++) { val[i] -= mean; sv += val[i] * val[i]; }
-      if (!(sv > 0)) return null;
-      const lines = spoken(cues), max = reach * RATE; let win = null;
-      for (const scale of scales) {
-        const up = new Uint8Array(v.length + 2 * max);
-        for (const c of lines) for (let i = Math.max(0, Math.round(c.start * scale * RATE) - from + max), e = Math.min(up.length, Math.round(c.end * scale * RATE) - from + max); i < e; i++) up[i] = 1;
+      const lines = spoken(cues), max = reach * RATE;
+      const sum = new Float64Array(v.length + 1); for (let i = 0; i < v.length; i++) sum[i + 1] = sum[i] + (v[i] || 0);
+      const av = (a, z) => (sum[Math.min(v.length, z)] - sum[Math.max(0, a)]) / (z - a);
+      const upAt = (scale) => { const up = new Uint8Array(v.length + 2 * max); for (const c of lines) for (let i = Math.max(0, Math.round(c.start * scale * RATE) - from + max), e = Math.min(up.length, Math.round(c.end * scale * RATE) - from + max); i < e; i++) up[i] = 1; return up; };
+      /** The best place by the heard moments [a, z) alone. */
+      const place = (up, scale, a, z) => {
+        const n = z - a, val = new Float32Array(n); let mean = 0, sv = 0; for (let i = 0; i < n; i++) mean += v[idx[a + i]]; mean /= n; for (let i = 0; i < n; i++) { val[i] = v[idx[a + i]] - mean; sv += val[i] * val[i]; }
+        if (!(sv > 0)) return null;
         const curve = new Float32Array(2 * max + 1); let b = 0, m = 0, q = 0;
         for (let d = 0; d <= 2 * max; d++) {
-          let k = 0, s = 0; for (let i = 0; i < n; i++) if (up[idx[i] + d]) { k++; s += val[i]; }
+          let k = 0, s = 0; for (let i = 0; i < n; i++) if (up[idx[a + i] + d]) { k++; s += val[i]; }
           const spread = k - k * k / n; curve[d] = k < n * 0.03 || spread <= 0 ? 0 : s / Math.sqrt(sv * spread);
           if (curve[d] > curve[b]) b = d; m += curve[d]; q += curve[d] * curve[d];
         }
         m /= curve.length; const sd = Math.sqrt(q / curve.length - m * m) || 1; let next = -1; for (let d = 0; d < curve.length; d++) if (Math.abs(d - b) > 2 * RATE && curve[d] > next) next = curve[d];
-        const r = { scale, offset: (max - b) / RATE, margin: (curve[b] - next) / sd };
+        const offset = (max - b) / RATE, lo = idx[a], hi = idx[z - 1] + 1;
+        // where exactly: talking sets in when the lines start
+        let top = null, inside = 0;
+        for (let d = -16; d <= 16; d++) {
+          let s = 0, c = 0; for (const l of lines) { const i = Math.round((l.start * scale + offset) * RATE) - from + d; if (i < lo + 16 || i > hi - 12 || Number.isNaN(v[i])) continue; s += av(i, i + 10) - av(i - 12, i); c++; }
+          const x = c ? s / c : 0; if (!top || x > top.x) top = { d, x }; if (d === 0) inside = c;
+        }
+        return { offset: offset + top.d / RATE, margin: (curve[b] - next) / sd, lines: inside };
+      };
+      let win = null, winUp = null;
+      for (const scale of scales) {
+        const up = upAt(scale), r = place(up, scale, 0, n); if (!r) return null;
         // (another speed only when it says so much more clearly)
-        if (!win || r.margin > win.margin + 1) win = r;
+        if (!win || r.margin > win.margin + 1) { win = { scale, ...r }; winUp = up; }
       }
-      // where exactly: talking sets in when the lines start
-      const sum = new Float64Array(v.length + 1); for (let i = 0; i < v.length; i++) sum[i + 1] = sum[i] + (v[i] || 0);
-      const av = (a, z) => (sum[Math.min(v.length, z)] - sum[Math.max(0, a)]) / (z - a);
-      let top = null, inside = 0;
-      for (let d = -16; d <= 16; d++) {
-        let s = 0, c = 0; for (const l of lines) { const i = Math.round((l.start * win.scale + win.offset) * RATE) - from + d; if (i < 16 || i > v.length - 12 || Number.isNaN(v[i])) continue; s += av(i, i + 10) - av(i - 12, i); c++; }
-        const x = c ? s / c : 0; if (!top || x > top.x) top = { d, x }; if (d === 0) inside = c;
-      }
-      return { scale: win.scale, offset: Math.round((win.offset + top.d / RATE) * 100) / 100, margin: Math.round(win.margin * 100) / 100, lines: inside, secs: Math.round(n / RATE) };
+      // and what do separate stretches of it say, each by itself?
+      const parts = Math.min(3, Math.floor(n / (60 * RATE))); let agree = 0;
+      if (parts > 1) for (let i = 0; i < parts; i++) { const r = place(winUp, win.scale, Math.floor(n * i / parts), Math.floor(n * (i + 1) / parts)); if (r && r.lines && Math.abs(r.offset - win.offset) < 0.5) agree++; }
+      return { scale: win.scale, offset: Math.round(win.offset * 100) / 100, margin: Math.round(win.margin * 100) / 100, lines: win.lines, parts, agree, secs: Math.round(n / RATE) };
     }
     return { add, lineUp, get secs() { return heard / RATE; } };
   }
-  return { Ear, Thin, SR };
+  const sure = (r) => !!r && r.lines >= 10 && ((r.margin >= 2.5 && r.agree >= 2) || (r.margin >= 0.6 && r.parts === 3 && r.agree === 3));
+  return { Ear, Thin, SR, sure };
 })();
 if (typeof module !== 'undefined') module.exports = { Speech };

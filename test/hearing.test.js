@@ -59,11 +59,13 @@ function heard(lines, from, to) {
 test('captions that are off are found by the voices; ones that belong to something else are not', () => {
   const lines = script(900), ear = heard(lines, 300, 560), moved = (by, k = 1) => lines.map((c) => ({ ...c, start: c.start / k + by, end: c.end / k + by }));
   assert.ok(Math.abs(ear.secs - 260) < 1);
-  for (const by of [0, -0.75, 1.75, -21]) { const r = ear.lineUp(moved(by), 440); assert.ok(Math.abs(r.offset + by) < 0.3 && r.margin > 2.5 && r.lines >= 10, `${by}: ${JSON.stringify(r)}`); }
+  for (const by of [0, -0.75, 1.75, -21]) { const r = ear.lineUp(moved(by), 440); assert.ok(Math.abs(r.offset + by) < 0.3 && r.margin > 2.5 && r.agree === 3 && Speech.sure(r), `${by}: ${JSON.stringify(r)}`); }
   // made for a film at another speed: the speed is found too (lines near the moment land where they belong)
   const k = 23.976 / 25, r = ear.lineUp(moved(0, k), 440, { scales: [1, k, 1 / k] }), x = lines.find((c) => c.start > 440).start; assert.ok(Math.abs(x / k * r.scale + r.offset - x) < 0.35 && r.margin > 2.5, JSON.stringify(r));
-  for (let i = 0; i < 5; i++) { const w = ear.lineUp(script(900), 440); assert.ok(w.margin < 2.5, `someone else's captions: ${JSON.stringify(w)}`); }
-  assert.equal(Speech.Ear().lineUp(lines, 440), null);
+  for (let i = 0; i < 5; i++) { const w = ear.lineUp(script(900), 440); assert.ok(!Speech.sure(w), `someone else's captions: ${JSON.stringify(w)}`); }
+  // lines in one corner of the sound only: however well they fit there, that is no proof
+  const corner = ear.lineUp(moved(1.75).filter((c) => c.start < 385), 440); assert.ok(corner.margin > 2.5 && corner.lines >= 10 && !Speech.sure(corner), JSON.stringify(corner));
+  assert.equal(Speech.Ear().lineUp(lines, 440), null); assert.equal(Speech.sure(null), false);
 });
 
 test('sound that arrives after a jump, or twice, is put where it belongs and counted once', () => {

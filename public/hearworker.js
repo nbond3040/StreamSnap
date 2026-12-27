@@ -37,6 +37,6 @@ async function work() {
 onmessage = ({ data }) => {
   if (data.config || data.packet) { queue.push(data); work(); return; }
   if (!data.id) return;
-  let fit = null; try { fit = ear.lineUp(data.cues, data.near, data.more); } catch (e) { lost(e); }
+  let fit = null; try { fit = ear.lineUp(data.cues, data.near, data.more); if (fit) fit.sure = Speech.sure(fit); } catch (e) { lost(e); }
   postMessage({ id: data.id, secs: ear.secs, fit });
 };
