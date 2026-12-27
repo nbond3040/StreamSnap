@@ -370,7 +370,7 @@ async function buildContext(base, vid, ep, episodes) {
   const isAnime = /^kitsu:/.test(vid);
   const [res, subs] = await Promise.all([api('/streams?' + q + (isAnime && Anime.pref() ? `&audio=${Anime.pref()}` : '')), api('/subtitles?' + q).catch(() => [])]);
   const idx = ep ? episodes.findIndex((e) => e.vid === vid) : -1;
-  const nxt = idx >= 0 ? episodes[idx + 1] : null;
+  const after = idx >= 0 ? episodes[idx + 1] : null, nxt = after && !(Date.parse(after.released) > Date.now()) ? after : null;   // (one that isn't out yet can't be next)
   const label = (e) => (isAnime ? `Episode ${e.episode}: ${e.title}` : `Season ${e.season}, episode ${e.episode}: ${e.title}`);
   return {
     type: base.type, vid, title: base.name, subtitleLine: ep ? label(ep) : '', key: `${base.type}:${vid}`,

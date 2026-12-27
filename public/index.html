@@ -47,16 +47,20 @@
   </div>
   <div id="pStatus" hidden></div>
   <div class="warnbar" id="pWarn" hidden></div>
-  <div id="pUpNext" hidden></div>
   <aside id="pSide" hidden>
     <div class="side-h"><b>Episodes</b><button class="pbtn" id="pSideClose" title="Close"><span data-icon="close"></span></button></div>
     <select id="pSeason" class="pill"></select>
     <div id="pEpList"></div>
   </aside>
+  <div id="pUpNext" role="region" aria-label="Next episode" hidden>
+    <small></small><b></b>
+    <div class="row"><button class="btn sm" id="pUpGo">Play now</button><button class="btn ghost sm" id="pUpNo">Not now</button></div>
+  </div>
   <div class="p-bottom">
     <div id="pSeek"><div class="buf"></div><div class="fill"></div><div class="thumb"></div><div class="tip" hidden></div></div>
     <div class="p-row">
       <button class="pbtn" id="pPlay" title="Play / pause (Space)"><span data-icon="play"></span></button>
+      <button class="pbtn" id="pNext" hidden><span data-icon="next"></span></button>
       <button class="pbtn" id="pMute" title="Mute (M)"><span data-icon="volume"></span></button>
       <input id="pVol" type="range" min="0" max="1" step="0.05" value="1">
       <span id="pTime">0:00 / 0:00</span>
@@ -130,6 +134,7 @@
 <script src="/hearing.js"></script>
 <script src="/subpics.js"></script>
 <script src="/captions.js"></script>
+<script src="/nextup.js"></script>
 <script src="/player.js"></script>
 <script src="/live.js"></script>
 <script src="/gamelook.js"></script>

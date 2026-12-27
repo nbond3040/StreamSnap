@@ -608,9 +608,12 @@ a.extra.on { background:var(--s3); color:var(--fg); } a.extra small { color:var(
 
 .diag-findings { margin:6px 0 0; padding-left:20px; color:var(--fg2); } .diag-findings li { margin:3px 0; }
 
-/* "Up next" at the end of an episode (Autoplay next) */
-#pUpNext { position:absolute; right:26px; bottom:clamp(120px, 15vh, 170px); z-index:4; display:flex; flex-direction:column; gap:2px; max-width:min(400px, 80vw); padding:18px 22px; border-radius:16px; background:var(--panel); color:#fff; font-size:18px; pointer-events:none; }
-#pUpNext small { color:var(--dim); font-size:15px; } #pUpNext b { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } #pUpNext span { color:var(--fg2); font-size:16px; }
+/* the next episode: offered from the credits on, and "Up next" at the end */
+#pUpNext { position:absolute; right:24px; bottom:clamp(130px, 15vh, 170px); z-index:3; display:flex; flex-direction:column; gap:4px; width:max-content; max-width:min(400px, 80vw); padding:16px 18px 18px 20px; border-radius:16px; background:var(--panel); color:#fff; font-size:18px; animation:slide .2s; }
+#pUpNext small { color:var(--fg2); font-size:15px; font-variant-numeric:tabular-nums; } #pUpNext b { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#pUpNext .row { display:flex; gap:10px; margin-top:12px; } #pUpNext .btn { flex:1; min-height:42px; font-size:15px; }
+#pSide:not([hidden]) ~ #pUpNext { display:none; }
+#pNext.busy .ico { animation:nextwait .7s ease-in-out infinite alternate; } @keyframes nextwait { to { opacity:.3; } }
 .card .rm.info { top:44px; bottom:auto; }
 
 /* ---- a sport's page: the day's games, and the one picked ---- */

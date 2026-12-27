@@ -21,6 +21,7 @@ const ICON = {
   back30: '<path d="M12 5V1L7 6l5 5V7a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8z"/>', fwd30: '<path d="M12 5V1l5 5-5 5V7a6 6 0 1 0 6 6h2a8 8 0 1 1-8-8z"/>',
   vol: '<path d="M3 9v6h4l5 5V4L7 9zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4z"/>', mute: '<path d="M3 9v6h4l5 5V4L7 9zm16.6 3 2.4-2.4-1.4-1.4-2.4 2.4-2.4-2.4-1.4 1.4 2.4 2.4-2.4 2.4 1.4 1.4 2.4-2.4 2.4 2.4 1.4-1.4z"/>',
   up: '<path d="M7 14l5-5 5 5z"/>', down: '<path d="M7 10l5 5 5-5z"/>', full: '<path d="M5 5h5v2H7v3H5zm9 0h5v5h-2V7h-3zM5 14h2v3h3v2H5zm12 0h2v5h-5v-2h3z"/>',
+  next: '<path d="M5 5v14l11-7zM17 5h2.5v14H17z"/>',
   cc: '<path d="M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zm4 5a2 2 0 0 0-2 2 2 2 0 0 0 2 2h2v-1H8a1 1 0 0 1 0-2h2v-1zm6 0a2 2 0 0 0-2 2 2 2 0 0 0 2 2h2v-1h-2a1 1 0 0 1 0-2h2v-1z"/>',
   stop: '<path d="M6 6h12v12H6z"/>', search: '<path d="M10 4a6 6 0 1 0 3.5 10.9l4.3 4.3 1.4-1.4-4.3-4.3A6 6 0 0 0 10 4zm0 2a4 4 0 1 1 0 8 4 4 0 0 1 0-8z"/>',
 };
@@ -85,6 +86,7 @@ function paintNow() {
   const e = nowEls;
   e.art.src = s.poster || '/icon.svg'; e.title.textContent = s.title || ''; e.sub.textContent = s.sub || '';
   e.playBtn.replaceChildren(icon(s.paused ? 'play' : 'pause'));
+  if (e.next) { e.next.hidden = !s.next; e.next.lastChild.textContent = s.next ? `Next: ${s.next}` : ''; }
   if (e.past) { e.past.hidden = !s.rewind; e.badge.textContent = s.behind ? `${fmt(s.behind)} BEHIND LIVE` : 'LIVE'; }
   e.muteBtn.replaceChildren(icon(s.muted || !s.volume ? 'mute' : 'vol'));
   if (!e.volDrag) e.vol.value = s.muted ? 0 : s.volume;
@@ -106,12 +108,13 @@ function buildVod() {
   e.seek.addEventListener('input', () => { dragging = true; e.pos.textContent = fmt(+e.seek.value); });
   e.seek.addEventListener('change', () => { cmd({ type: 'ctl', action: 'seek', value: +e.seek.value }); setTimeout(() => (dragging = false), 1500); });
   e.playBtn = h('button', { class: 'main', 'aria-label': 'Play or pause', onclick: () => cmd({ type: 'ctl', action: 'toggle' }) });
+  e.next = h('button', { class: 'nextep', hidden: true, onclick: () => cmd({ type: 'ctl', action: 'next' }, 'Next episode') }, icon('next'), h('span'));
   e.root = h('div', { class: 'np' }, e.art, e.title, e.sub, e.seek, h('div', { class: 'times' }, e.pos, e.dur),
     h('div', { class: 'ctl' },
       h('button', { 'aria-label': 'Back 30 seconds', onclick: () => cmd({ type: 'ctl', action: 'skip', value: -30 }) }, icon('back30')),
       e.playBtn,
       h('button', { 'aria-label': 'Forward 30 seconds', onclick: () => cmd({ type: 'ctl', action: 'skip', value: 30 }) }, icon('fwd30'))),
-    volumeRow(e),
+    e.next, volumeRow(e),
     h('div', { class: 'row2' },
       h('button', { onclick: () => cmd({ type: 'ctl', action: 'captions' }) }, icon('cc'), 'Captions'),
       h('button', { onclick: () => cmd({ type: 'ctl', action: 'fullscreen' }) }, icon('full'), 'Fullscreen'),

@@ -6,7 +6,7 @@ const Player = (() => {
   const root = $('#player'), video = $('#video'), seek = $('#pSeek');
   let ctx, pick, stream, mode, offset = 0, duration = 0, info = {}, fellBack = false;
   let maxH = 1080;   // ceiling for converted (re-encoded) playback; steps down if this computer can't keep up
-  let audioDelay = Number(localStorage.getItem('ss.audioDelay') || 0), lastSave = 0, nextPromise = null, idleTimer, token = 0;
+  let audioDelay = Number(localStorage.getItem('ss.audioDelay') || 0), lastSave = 0, idleTimer, token = 0, opened = 0;
 
   const fmt = (t) => {
     t = Math.max(0, Math.floor(t || 0));
@@ -21,8 +21,9 @@ const Player = (() => {
   const resLabel = (r) => (r === '2160p' ? '4K' : r);
 
   // ---------- opening / loading ----------
-  async function open(c, resolution, startAt) {
-    cancelAutoplay(); ctx = c; nextPromise = null; earlyEnds = 0; failovers = 0; failedRefs.clear(); $('#pWarn').hidden = true; watch.reset(true);
+  async function open(c, resolution, startAt, done) {   // (done: the one playing counts as watched)
+    const my = ++opened;
+    leave(done); ctx = c; ahead = null; earlyEnds = 0; failovers = 0; failedRefs.clear(); $('#pWarn').hidden = true; watch.reset(true);
     maxH = 1080;
     pick = ctx.picks.find((p) => p.resolution === resolution) || ctx.picks[0];
     $('#pTitle').textContent = ctx.title;
@@ -34,9 +35,25 @@ const Player = (() => {
     $('#pEps').hidden = !ctx.series;
     $('#pExt').hidden = !(window.APPINFO && (APPINFO.players.mpv || APPINFO.players.vlc));
     if (!ctx.series) closeSide(); else if (!$('#pSide').hidden) renderSide();
+    paintNext(); status('spin', 'Loading ' + resLabel(pick.resolution) + '…');
     if (startAt == null) startAt = (await api('/resume?key=' + encodeURIComponent(ctx.key)).catch(() => ({ pos: 0 }))).pos;
+    if (my !== opened) return;   // closed, or something else chosen, in the meantime
     wake();
     await load(pick.stream, startAt, true);
+  }
+
+  /**
+   * What was playing gives way to what was just chosen: its place is kept, and its video goes at once. It used to play on under the new
+   * episode's name for the seconds the new one took to load, and whatever it did then counted for the new one: ending there, it had the
+   * new episode marked as watched, before it had begun, and the one after it started.
+   */
+  function leave(done = finishing()) {
+    if (ctx && stream) markProgress(done);
+    nowPlaying(null); stopCount(); over = false; going = null; offered = null; declined = null; plan = null;
+    token++; srcSeq++; stopFeed(); stream = null; duration = 0;
+    clearTimeout(restTimer); rest = null; offset = 0;
+    if (video.getAttribute('src')) { video.pause(); video.removeAttribute('src'); video.load(); }
+    video.removeAttribute('poster');
   }
 
   async function load(s, at, autoplay) {
@@ -48,7 +65,7 @@ const Player = (() => {
     if (my !== token) return;
     caps.loaded(my);
     Diag.log('play', { key: `vod:${s.ref}`, title: String(ctx.title || '').slice(0, 80), episode: ctx.subtitleLine ? String(ctx.subtitleLine).slice(0, 60) : undefined, res: s.resolution, mode: info.mode === 'compat' || (audioDelay !== 0 && info.ffmpeg) ? 'compat' : 'direct', video: info.video || '', audio: info.audio || '', copy: !!info.copyVideo, sizeMB: s.size ? Math.round(s.size / 1e6) : null, mins: info.duration ? Math.round(info.duration / 60) : null, at: Math.round(at || 0), anime: ctx.anime ? ctx.anime.kind : undefined });
-    duration = info.duration || 0;
+    duration = info.duration || 0; plan = null;
     mode = info.mode === 'compat' || (audioDelay !== 0 && info.ffmpeg) ? 'compat' : 'direct';
     setSource(at, autoplay);
     updateQuality();
@@ -56,7 +73,7 @@ const Player = (() => {
 
   /** The sound of a video that doesn't pass through our hands on its way: asked for by itself, unless the file is a heavy one (it all has to be read for that). */
   function soundAlone() {
-    if (feed || !info.ffmpeg) return;
+    if (feed || !stream || !info.ffmpeg) return;
     const kbps = stream.size && total() ? (stream.size * 8) / total() / 1000 : 0;
     if (!kbps || kbps > 15000) return;
     ears.fetchFrom(stream.ref, Math.max(0, cur() - 30), 420);
@@ -120,7 +137,7 @@ const Player = (() => {
     } else {
       stopFeed();
       offset = 0; video.src = `/api/stream/${stream.ref}`;
-      video.addEventListener('loadedmetadata', () => { if (at) video.currentTime = at; }, { once: true });
+      video.addEventListener('loadedmetadata', () => { if (at && seq === srcSeq) video.currentTime = at; }, { once: true });   // (one that was given up before it loaded has no say in the next)
     }
     caps.place();
     if (play) video.play().catch(() => {});
@@ -224,7 +241,7 @@ const Player = (() => {
     const d = duration || 0, t = cur();
     const nearEnd = d > 0 && t >= d - Math.min(Math.max(45, d * 0.03), d * 0.1);   // the last 45 s or so (less for a short video)
     Diag.log('ended', { key: `vod:${stream.ref}`, pos: Math.round(t), dur: Math.round(d), nearEnd, mode });
-    if (nearEnd) { markProgress(true); autoplayCountdown(); return; }
+    if (nearEnd) { markProgress(true); atEnd(); return; }
     if (!d) { markProgress(); return; }                                   // length unknown: can't tell, so neither mark it watched nor move on
     markProgress();
     if (++earlyEnds > 3) return status('err', 'The stream keeps stopping before the end of this episode.', h('div', { class: 'row', style: 'justify-content:center;margin-top:12px' },
@@ -232,29 +249,106 @@ const Player = (() => {
     toast('The stream stopped early. Picking up where it left off…');
     load(stream, Math.max(0, t - 2), true);
   });
-  // When an episode finishes and Autoplay next is on, show "Up next" with a short countdown, then start it. Any other action cancels.
-  let autoTimer = null;
-  function cancelAutoplay() { clearInterval(autoTimer); autoTimer = null; $('#pUpNext').hidden = true; }
-  async function autoplayCountdown() {
-    if (!ctx || !ctx.next) return;
+  // ---------- the next episode ----------
+  // Offered on a card from the credits on (nextup.js says when), started by itself after a countdown at the real end (Autoplay next), and a
+  // button in the bar at any time. Every way to another episode runs through `goTo`, one at a time.
+  let going = null;            // a move to another episode under way: what is playing plays on until the new one is found
+  let ahead = null;            // the next episode, looked up: { at, promise, ready, failed, warm }
+  let count = null, over = false;   // the countdown at the end: { n, timer }; the end was reached
+  let plan = null;             // when to offer it: { d, list }
+  let offered = null, declined = null;   // the stretch it's being offered in; the one it was turned down in
+  const SEEN = 'ss.nextFrom';   // { show: [seconds before the end] }: where the viewer went on by hand
+  const seenAll = () => { try { return JSON.parse(localStorage.getItem(SEEN)) || {}; } catch { return {}; } };
+  function stretches() {
+    const d = total();
+    if (!plan || plan.d !== d) plan = { d, list: ctx && ctx.series ? NextUp.plan({ chapters: info.chapters, duration: d, learned: NextUp.learned(seenAll()[ctx.meta.id]) }) : [] };
+    return plan.list;
+  }
+  /** The credits are on, and nothing comes after them: leaving now is having watched it. */
+  const finishing = () => { const w = ctx && stream && NextUp.at(stretches(), cur()); return !!w && w.to === Infinity; };
+
+  /** The next episode's streams. One that couldn't be found is looked up again: at once when it's asked for, now and then until then. */
+  function nextUp(asked) {
+    const age = ahead ? Date.now() - ahead.at : 0;
+    if (!ahead || (ahead.failed && (asked || age > 30000)) || age > 3600000) {
+      const mine = ahead = { at: Date.now(), ready: null, failed: false, warm: false };
+      mine.promise = ctx.next.load().then((n) => { if (n && n.picks.length) mine.ready = n; else mine.failed = true; return n; }, (e) => { mine.failed = true; mine.error = e; return null; });
+    }
+    return ahead.promise;
+  }
+  /** Read what's inside its file too, so that it starts at once: when this one has some seconds in hand, or is loaded to its end. */
+  function warmUp() {
+    if (!ahead || !ahead.ready || ahead.warm || !pick) return;
+    const b = video.buffered;
+    if (!b.length || offset + b.end(b.length - 1) < Math.min(cur() + 8, total() - 5)) return;
+    ahead.warm = true;
+    const n = ahead.ready, p = n.picks.find((x) => x.resolution === bestPick(n, pick.resolution));
+    api('/probe?ref=' + p.stream.ref + alOf(n)).catch(() => {});
+  }
+
+  async function goTo(find, name, how) {
+    if (!ctx || !stream || (going && how !== 'list')) return;   // (pressed twice; from the list, the last choice counts)
+    const my = going = {}, from = ctx.key, at = cur(), d = total(), w = NextUp.at(stretches(), at), t0 = Date.now(), done = video.ended || !!w;
+    stopCount(); paintNext(); status('spin', `Finding ${name}…`);
+    if (how !== 'auto' && how !== 'list' && ctx.series && !(w && w.why === 'chapter')) {
+      const all = seenAll(), id = ctx.meta.id, was = stretches()[0];
+      const v = NextUp.learn(all[id], { left: d - at, duration: d, offered: w && was ? d - was.from : 0 });
+      delete all[id]; if (v.length) all[id] = v;                // (the latest shows last: the oldest go when it gets long)
+      try { localStorage.setItem(SEEN, JSON.stringify(Object.fromEntries(Object.entries(all).slice(-300)))); } catch { /* storage off */ }
+    }
+    let error = null;
+    const next = await Promise.resolve().then(find).catch((e) => { error = e; return null; });
+    if (going !== my) return;                                   // closed, or another one chosen, in the meantime
+    const ok = !!(next && next.picks.length);
+    Diag.log('next', { how, from, at: Math.round(at), dur: Math.round(d), offer: w ? w.why : '', ms: Date.now() - t0, ok, error: error ? String(error.message || error).slice(0, 100) : undefined });
+    if (!ok) { going = null; status(null); paintNext(); return toast(error ? `Couldn’t look up ${name}: ${error.message}` : `No streams available for ${name}`); }
+    open(next, bestPick(next, pick.resolution), null, done);    // (from where it was left, if it was begun before)
+  }
+  const playNext = (how) => { if (ctx && ctx.next) return goTo(() => nextUp(true).then((n) => { if (!n && ahead && ahead.error) throw ahead.error; return n; }), ctx.next.label, how); };
+
+  /** The episode is over: "Up next", and with Autoplay next on it starts after a few seconds. Any other action stops that. */
+  async function atEnd() {
+    if (!ctx.next || going || over) return;                     // (the end can be announced twice: two countdowns would run, and one couldn't be stopped)
+    over = true;
+    const mine = count = { n: 8, timer: null };
     const cfg = await api('/config').catch(() => ({}));
-    if (!cfg.autoplayNext) return;
-    nextPromise = nextPromise || ctx.next.load().catch(() => null);
-    const box = $('#pUpNext');
-    let n = 8;
-    const draw = () => box.replaceChildren(h('small', {}, 'Up next'), h('b', {}, ctx.next.label), h('span', {}, `Starting in ${n} s. Esc to cancel.`));
-    draw(); box.hidden = false;
-    autoTimer = setInterval(() => { n--; if (n > 0) return draw(); cancelAutoplay(); playNext(); }, 1000);
+    if (count !== mine) return;
+    declined = null;
+    if (!cfg.autoplayNext) { count = null; offer(); return paintNext(); }
+    nextUp();
+    mine.timer = setInterval(() => { if (--mine.n > 0) return paintNext(); stopCount(); playNext('auto'); }, 1000);
+    paintNext();
   }
-  async function playNext() {
-    const next = await (nextPromise || ctx.next.load()).catch(() => null);
-    if (!next || !next.picks.length) return toast('No streams available for the next episode');
-    markProgress(true);
-    open(next, pick.resolution, 0);
+  function stopCount() { if (count) { clearInterval(count.timer); count = null; } }
+  /** Called as time goes by: is this the moment to offer it? */
+  function offer() {
+    const w = ctx && ctx.next && stream ? NextUp.at(stretches(), cur()) : null;
+    if (declined && declined !== w) declined = null;            // (left that stretch, by going back: the next time it's offered again)
+    if (w === offered) return;
+    if (w && w !== declined) Diag.log('next.offer', { key: `vod:${stream.ref}`, at: Math.round(cur()), dur: Math.round(total()), why: w.why });
+    offered = w; paintNext();
   }
-  video.addEventListener('play', cancelAutoplay);
-  video.addEventListener('seeking', cancelAutoplay);
-  addEventListener('keydown', (e) => { if (autoTimer && e.key === 'Escape') { e.stopImmediatePropagation(); cancelAutoplay(); } }, true);
+  const card = $('#pUpNext'), nextBtn = $('#pNext');
+  const nextParts = { top: card.querySelector('small'), name: card.querySelector('b'), go: $('#pUpGo'), no: $('#pUpNo') };
+  nextParts.go.onclick = () => { nextParts.go.blur(); playNext('card'); };
+  nextParts.no.onclick = notNow;
+  function notNow() { stopCount(); declined = NextUp.at(stretches(), cur()); paintNext(); Diag.log('next.declined', { key: stream ? `vod:${stream.ref}` : '' }); }
+  /** (only words change here, never the buttons: one replaced between press and release would miss the click) */
+  function paintNext() {
+    const has = !!(ctx && ctx.next), counting = !!(count && count.timer);
+    nextBtn.hidden = !has; nextBtn.disabled = !!going; nextBtn.classList.toggle('busy', !!going);
+    if (has) { nextBtn.title = `Next: ${ctx.next.label} (N)`; nextBtn.setAttribute('aria-label', `Next episode: ${ctx.next.label}`); }
+    card.hidden = !has || !(going || counting || (offered && offered !== declined));
+    if (card.hidden) return;
+    nextParts.top.textContent = going ? 'Getting it ready…' : counting ? `Up next in ${count.n} s` : 'Next episode';
+    nextParts.name.textContent = ctx.next.label;
+    nextParts.go.disabled = !!going; nextParts.no.hidden = !!going;
+  }
+  nextBtn.onclick = () => { nextBtn.blur(); playNext('button'); };
+  const interrupted = () => { if (over && cur() < total() - 3) { over = false; stopCount(); paintNext(); } };   // (back into the episode)
+  video.addEventListener('play', interrupted);
+  video.addEventListener('seeking', interrupted);
+  addEventListener('keydown', (e) => { if (count && e.key === 'Escape') { e.stopImmediatePropagation(); notNow(); } }, true);
 
   // Chromium can't decode AC3/E-AC3/DTS and plays those files silently without raising an error.
   // If nothing has been decoded a few seconds into playback, switch to the converting stream.
@@ -334,9 +428,11 @@ const Player = (() => {
     lastSeek = { t, at: Date.now() };
     if (rest) { rest.at = t; paintSeek(t); return; }   // let go of the stream: the new spot is where play will open it
     Diag.log('seek', { key: stream ? `vod:${stream.ref}` : '', from: Math.round(cur()), to: Math.round(t), mode });
-    if (mode === 'compat' && feed && feed.buffered(t - offset)) { video.currentTime = t - offset; return; }   // already loaded: instant
-    if (mode === 'compat') setSource(t, true);          // otherwise a converted stream is re-opened there
+    const over = video.ended;   // (back from the end: it plays again, as it does everywhere else)
+    if (mode === 'compat' && feed && feed.buffered(t - offset)) video.currentTime = t - offset;   // already loaded: instant
+    else if (mode === 'compat') return setSource(t, true);   // otherwise a converted stream is re-opened there
     else video.currentTime = t;
+    if (over) video.play().catch(() => {});
   }
   video.addEventListener('click', toggle);
   video.addEventListener('dblclick', fullscreen);
@@ -377,15 +473,20 @@ const Player = (() => {
     const b = video.buffered;
     seek.querySelector('.buf').style.width = b.length && total() ? ((offset + b.end(b.length - 1)) / total()) * 100 + '%' : '0';
     if (Date.now() - lastSave > 10000) markProgress();
-    // fetch the next episode's streams a little before the end, so autoplay starts it straight away
-    if (ctx && ctx.next && !nextPromise && total() && total() - t < 120) nextPromise = ctx.next.load().catch(() => null);
+    // the next episode's streams a little before it's wanted, so it starts straight away
+    if (ctx && ctx.next && stream && !going && total()) {
+      const first = stretches()[0];
+      if (total() - t < 120 || (first && t > first.from - 60)) { nextUp(); warmUp(); }
+      offer();
+    }
   });
   video.addEventListener('durationchange', () => { if (!duration) paintSeek(cur()); });
 
   function markProgress(ended) {
     lastSave = Date.now();
-    const d = total(); if (!ctx || !d) return;
+    const d = total(); if (!ctx || !stream || !d) return;
     const pos = ended ? d : cur();
+    if (ended && ctx.series) { const e = ctx.series.episodes.find((x) => x.vid === ctx.vid); if (e) e.watched = true; }   // (its tick in the list)
     // Remember which stream this was so Continue watching can reopen the same one.
     const meta = { ...ctx.meta, stream: { filename: stream.filename, resolution: pick.resolution } };
     api('/progress', { key: ctx.key, pos, dur: d, meta }).catch(() => {});
@@ -444,7 +545,7 @@ const Player = (() => {
     toast(`Switched to ${resLabel(res)}`);
   }
 
-  const alParam = () => (ctx && ctx.anime && ctx.anime.audioLang[ctx.anime.kind] ? `&al=${ctx.anime.audioLang[ctx.anime.kind]}` : '');
+  const alOf = (c) => (c && c.anime && c.anime.audioLang[c.anime.kind] ? `&al=${c.anime.audioLang[c.anime.kind]}` : ''), alParam = () => alOf(ctx);
   function updateAudioBtn() {
     const b = $('#pAudio'); if (!ctx || !ctx.anime) return;
     const k = ctx.anime.kind;
@@ -494,14 +595,7 @@ const Player = (() => {
     sel.onchange = draw; draw();
     $('#pEpList').querySelector('.on')?.scrollIntoView({ block: 'center' });
   }
-  async function playEpisode(e) {
-    status('spin', `Finding streams for ${e.title}…`);
-    try {
-      const next = await ctx.series.load(e);
-      if (!next.picks.length) { status(null); return toast('No streams available for that episode'); }
-      markProgress(); open(next, pick.resolution);
-    } catch (err) { status(null); toast(err.message); }
-  }
+  const playEpisode = (e) => goTo(() => ctx.series.load(e), e.title, 'list');
   function openSide() { $('#pSide').hidden = false; renderSide(); }
   function closeSide() { $('#pSide').hidden = true; }
   $('#pEps').onclick = () => ($('#pSide').hidden ? openSide() : closeSide());
@@ -557,9 +651,7 @@ const Player = (() => {
   function close() {
     if (inPip) { inPip = false; document.exitPictureInPicture().catch(() => {}); root.hidden = false; }
     if (root.hidden) return;
-    markProgress(); nowPlaying(null); token++; cancelAutoplay();
-    stopFeed(); video.pause(); video.removeAttribute('src'); video.load();
-    clearTimeout(restTimer); rest = null; video.removeAttribute('poster');
+    opened++; leave(); paintNext();
     caps.close(); ears.forget();
     root.hidden = true; $('#pWarn').hidden = true; document.body.style.overflow = '';
     if (document.fullscreenElement) document.exitFullscreen();
@@ -584,19 +676,20 @@ const Player = (() => {
     else if (k === 'h') caps.nudge(e.shiftKey ? 1 : 0.25);
     else if (k === 'a' && ctx.anime) switchAudio();
     else if (k === 'y') { toast('Re-syncing picture and sound…'); load(stream, cur(), !video.paused); }
+    else if (k === 'n' && ctx.next && !e.repeat) playNext('key');
     else if (k === 'e' && ctx.series) $('#pSide').hidden ? openSide() : closeSide();
     else if (k === 'escape') {   // what's open on top closes first, then the player
       const menu = ['#pCCMenu', '#pQMenu'].find((x) => !$(x).hidden);
       if (menu) $(menu).hidden = true; else if (!$('#pSide').hidden) closeSide(); else if (!document.fullscreenElement) close();
     }
   });
-  addEventListener('beforeunload', () => { if (!root.hidden) { markProgress(); nowPlaying(null); } });   // closed on purpose: Continue watching has it
+  addEventListener('beforeunload', () => { if (!root.hidden) { markProgress(finishing()); nowPlaying(null); } });   // closed on purpose: Continue watching has it
 
   // what the phone remote (remotectl.js) sees and can do while a movie or episode plays
   const remote = {
     active: () => (!root.hidden || inPip) && !!ctx,
     status: () => ({ kind: 'vod', title: ctx.title, sub: ctx.subtitleLine || '', poster: (ctx.meta && ctx.meta.poster) || '', pos: Math.round(cur()), dur: Math.round(total()),
-      paused: video.paused, volume: Math.round(video.volume * 100) / 100, muted: video.muted, captions: caps.any(), captionsOn: caps.isOn(), fullscreen: !!document.fullscreenElement }),
+      paused: video.paused, volume: Math.round(video.volume * 100) / 100, muted: video.muted, captions: caps.any(), captionsOn: caps.isOn(), fullscreen: !!document.fullscreenElement, next: ctx.next ? ctx.next.label : '' }),
     ctl(action, v) {
       if (action === 'toggle') toggle();
       else if (action === 'skip') seekTo(Math.max(0, cur() + (v || 0)));
@@ -605,6 +698,7 @@ const Player = (() => {
       else if (action === 'mute') video.muted = !video.muted;
       else if (action === 'fullscreen') fullscreen();
       else if (action === 'captions') caps.cycle();
+      else if (action === 'next') playNext('remote');
       else if (action === 'subdelay') caps.nudge(Number(v) || 0);
       else if (action === 'stop') close();
       wake();
