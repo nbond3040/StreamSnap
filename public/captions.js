@@ -19,7 +19,7 @@ const Captions = (host) => {
   /** In the order of the menu: the file's own in your language, downloads, the rest of the file's. */
   const all = () => { const own = inFile.filter((t) => t.own).sort((a, b) => b.best - a.best || a.part - b.part); return [...own, ...downloads, ...inFile.filter((t) => !t.own)]; };
   const fromFile = ({ lines, ...t }) => ({ ...t, count: lines || 0, key: `in:${t.n}:${t.title || ''}`, src: 'in-file', name: t.label + (t.kind === 'pgs' || t.kind === 'dvd' ? ' (picture)' : '') });
-  const fromList = (d) => ({ key: `dl:${d.ref}`, src: 'download', name: d.label, ref: d.ref, lang: d.lang, match: d.match });
+  const fromList = (d) => ({ key: `dl:${d.ref}`, src: 'download', name: d.label, ref: d.ref, lang: d.lang, match: d.match, mine: d.mine });
   /** Another title: nothing is known yet. */
   function open() {
     clear(); inFile = []; downloads = (host.ctx().subs || []).map(fromList); on = null; chosen = false; known = false; delay = delayFor(); foreign = false; noStyled = false; menu();
@@ -69,9 +69,10 @@ const Captions = (host) => {
     if (chosen) return;
     if (!wanted()) { if (on) show(null); return; }
     const like = picked && picked.show === showKey() && all().find((t) => t.src === 'in-file' && t.name === picked.name);
-    const best = like || inFile.find((t) => t.best) || (known || !inFile.length ? downloads[0] : null);
+    const best = like || inFile.find((t) => t.best) || (known || !inFile.length ? toRead() : null);
     if (best && best !== on) show(best);
   }
+  const toRead = () => downloads.find((d) => d.mine !== false);   // (not one in another language)
   const showKey = () => { const c = host.ctx(); return (c && c.meta && c.meta.id) || ''; };
   /** Chosen in the menu, with C, or from the phone. */
   function pick(t) {
@@ -94,7 +95,7 @@ const Captions = (host) => {
   }
   function cycle() {
     if (on) return pick(null);
-    const list = all(), like = picked && list.find((t) => t.name === picked.name), best = like || inFile.find((t) => t.best) || downloads[0] || list[0];
+    const list = all(), like = picked && list.find((t) => t.name === picked.name), best = like || inFile.find((t) => t.best) || toRead() || list[0];
     if (best) pick(best); else toast('No captions found');
   }
 
@@ -254,7 +255,7 @@ const Captions = (host) => {
   let canvas = null, beat = null, raw = new Map(), drawn = null;
   function pictures(t) {
     if (beat) { drawn = null; return; }
-    if (!canvas) { canvas = document.createElement('canvas'); canvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none'; video.after(canvas); }
+    if (!canvas) { canvas = document.createElement('canvas'); canvas.className = 'cap-pics'; canvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none'; video.after(canvas); }
     canvas.hidden = false;
     beat = setInterval(() => tick(t), 80);
   }

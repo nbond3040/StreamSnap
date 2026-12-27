@@ -35,4 +35,17 @@ function availability(streams) {
 
 const isKitsuId = (id) => /^kitsu:\d+(:\d+)?$/.test(id || '');
 
-module.exports = { classify, forKind, availability, isKitsuId };
+/**
+ * An episode or film under its IMDb number ({ type, id: 'tt123:2:5' }), as the anime catalog's entry for the show lists it; null when it doesn't say.
+ * Caption services know nothing else.
+ */
+function imdbOf(meta, id) {
+  const ep = (/^kitsu:\d+:(\d+)$/.exec(id || '') || [])[1], tt = (x) => /^tt\d+$/.test(x || '') && x; if (!meta) return null;
+  const videos = meta.videos || [];
+  const v = ep ? videos.find((x) => x.id === id) || videos.find((x) => Number(x.episode) === Number(ep)) : videos.length === 1 ? videos[0] : null;
+  const title = (v && tt(v.imdb_id)) || tt(meta.imdb_id); if (!title) return null;
+  if (v && Number(v.imdbSeason) > 0 && Number(v.imdbEpisode) > 0) return { type: 'series', id: `${title}:${Number(v.imdbSeason)}:${Number(v.imdbEpisode)}` };
+  return meta.type === 'movie' || meta.subtype === 'movie' || videos.length <= 1 ? { type: 'movie', id: title } : null;
+}
+
+module.exports = { classify, forKind, availability, isKitsuId, imdbOf };

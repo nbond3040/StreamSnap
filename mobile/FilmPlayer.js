@@ -7,7 +7,7 @@ import { tagMatches } from '../src/lib/language';
 import { log } from './diag';
 import { tag } from './model';
 import { buffering, fallback } from './recovery';
-import { Captions, JUMP, Jumped, Pick, PlayerButton, Seek, Surface, Tracks, clamp, clean, glass, useActive, useCaptionSize, useClock, useControls, useImmersive, useInterruptions, useJump, useOrientation } from './player-parts';
+import { Captions, JUMP, Jumped, Pick, PlayerButton, Seek, Surface, Tracks, clamp, clean, glass, useActive, useCaptionLook, useCaptions, useCaptionSize, useClock, useControls, useImmersive, useInterruptions, useJump, useOrientation } from './player-parts';
 import { Button, C, CD, Header, Notice, Section, Sheet, ds, elapsed, s } from './ui';
 
 const RATES = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
@@ -16,18 +16,20 @@ const Speed = ({ rate, choose, close }) => <Sheet title="Playback speed" close={
     {RATES.map(r => <Button key={r} text={r === 1 ? 'Normal' : r + '×'} primary={r === rate} style={{ minWidth: 92 }} onPress={() => { choose(r); close(); }} />)}
   </ScrollView></Sheet>;
 
-function Native({ cfg, session, position, callbacks, paused, fit, setFit, landscape, rotate, rate, pip, text }) {
+function Native({ cfg, session, position, callbacks, paused, fit, setFit, landscape, rotate, rate, pip, caps, size, setSize }) {
   const [sheet, open] = useState(null), close = () => open(null);
   const [stopped, stop] = useState(paused.current), [info, set] = useState({});
   const [held, hold] = useState(false), [scrub, setScrub] = useState(null), [inPip, setPip] = useState(false), [speed, setSpeed] = useState(rate.current);
   const [show, controls, touched] = useControls(!!sheet || stopped || held || scrub !== null), [jump, jumped] = useJump();
-  const { width } = useWindowDimensions(), insets = useSafeAreaInsets(), view = useRef(null);
+  const { width, height } = useWindowDimensions(), insets = useSafeAreaInsets(), view = useRef(null);
   const player = useVideoPlayer(session.row.source, p => {
     p.playbackRate = rate.current;
     p.keepScreenOnWhilePlaying = true;
     if (!paused.current) p.play();
   });
-  const clockOn = (show && !inPip) || scrub !== null, now = useClock(player, clockOn), captionsOn = !!text.captions;
+  const clockOn = (show && !inPip) || scrub !== null, now = useClock(player, clockOn), text = caps.state, captionsOn = !!text.cues;
+  const [bar, tall] = useState(98), low = Math.max(12, insets.bottom), above = show && !inPip ? low + bar + 8 : 0;
+  useCaptionLook(player, size, above);
   useEffect(() => { try { player.timeUpdateEventInterval = clockOn || captionsOn ? 0.25 : 0; } catch { /* released */ } }, [player, clockOn, captionsOn]);
   const starved = useRef(buffering(Date.now()));
   useEffect(() => {
@@ -48,16 +50,14 @@ function Native({ cfg, session, position, callbacks, paused, fit, setFit, landsc
       const matches = (track, code) => tagMatches(code, (track.language || '').split('-')[0]);
       const track = player.availableAudioTracks.find(t => matches(t, lang));
       if (track) player.audioTrack = track;
-      if (lang === 'ja' && session.title?.anime) {
-        const sub = player.availableSubtitleTracks.find(t => matches(t, cfg.nativeLanguage));
-        if (sub) player.subtitleTrack = sub;
-      }
+      caps.attach(player);
     }
     const status = player.addListener('statusChange', e => {
       if (e.status !== lastStatus) log('vod.status', { tune, status: e.status, ms: Date.now() - t0, error: e.error?.message ? clean(e.error.message) : undefined });
       lastStatus = e.status;
       if (e.status === 'error') { lastError = e.error?.message ? clean(e.error.message) : lastError; fail('Player error'); } else init();
     });
+    const more = player.addListener('availableSubtitleTracksChange', () => { if (ready) caps.attach(player); });
     const end = player.addListener('playToEnd', () => { ended = true; callbacks.current.ended(); });
     function tick() {
       if (ended || dead) return;
@@ -74,12 +74,13 @@ function Native({ cfg, session, position, callbacks, paused, fit, setFit, landsc
       if (ready && Number.isFinite(time) && time > 0) {
         position.current = { time, duration };
         if (!played && advancing) { played = true; callbacks.current.playing(); log('vod.playing', { tune, ms: t - t0, height }); }
+        caps.beat();
         if (t - lastSave >= 15000) { callbacks.current.save(); lastSave = t; }
       }
     }
     tick();
     const timer = setInterval(tick, 1000);
-    return () => { clearInterval(timer); status.remove(); end.remove(); if (!dead && !ended) log('vod.end', { tune, ms: Date.now() - t0, status: lastStatus }); };
+    return () => { clearInterval(timer); status.remove(); end.remove(); more.remove(); caps.detach(player); if (!dead && !ended) log('vod.end', { tune, ms: Date.now() - t0, status: lastStatus }); };
   }, [player]);
   useInterruptions(player, paused, stop, true, (on, sound) => { starved.current = buffering(Date.now()); if (!on) callbacks.current.save(); log(on ? 'vod.resumed' : 'vod.paused', { sound }); },
     () => player.duration > 0 && player.duration - player.currentTime < 2);
@@ -110,7 +111,7 @@ function Native({ cfg, session, position, callbacks, paused, fit, setFit, landsc
   return <View style={[s.flex, { backgroundColor: '#000' }]}>
     <VideoView ref={view} style={StyleSheet.absoluteFill} player={player} nativeControls={false} contentFit={fit} allowsPictureInPicture={cfg.pip} startsPictureInPictureAutomatically={cfg.pip}
       onPictureInPictureStart={() => { pip.current = true; setPip(true); controls(false); }} onPictureInPictureStop={() => { pip.current = false; setPip(false); actions.pipStopped?.(); }} />
-    {captionsOn && <Captions player={player} captions={text.captions} delay={text.delay} size={text.size} raised={show && !inPip} />}
+    {captionsOn && <Captions player={player} cues={text.cues} delay={text.delay} size={size} above={above} fill={fit !== 'contain'} />}
     {!inPip && <Surface handlers={gestures} />}
     {info.loading && !stopped && !inPip && <View pointerEvents="none" style={[StyleSheet.absoluteFill, s.center]}><ActivityIndicator size="large" color="#fff" /></View>}
     <Jumped jump={jump} />
@@ -126,18 +127,19 @@ function Native({ cfg, session, position, callbacks, paused, fit, setFit, landsc
           <Text style={ds.name} numberOfLines={1}>{session.title.name}</Text>
           <Text style={ds.small} numberOfLines={1}>{[tag(session.episode), session.episode?.name, info.height && info.height + 'p', speed !== 1 && speed + '×'].filter(Boolean).join(', ')}</Text></View>
       </View>
-      <View pointerEvents="box-none" style={[StyleSheet.absoluteFill, s.row, { justifyContent: 'center', gap: 22 }]}>
+      {/* on its side there is little height: these stand between the two bars, clear of a caption with two rows */}
+      <View pointerEvents="box-none" style={[StyleSheet.absoluteFill, s.row, { justifyContent: 'center', gap: 22 }, width > height && { paddingTop: Math.max(12, insets.top) + 46, paddingBottom: above }]}>
         <PlayerButton boxed icon="play-back" label={'Back ' + JUMP + ' seconds'} size={52} onPress={() => { player.seekBy(-JUMP); jumped(-1); }} />
         <PlayerButton boxed icon={stopped ? 'play' : 'pause'} label={stopped ? 'Play' : 'Pause'} size={68} onPress={toggle} />
         <PlayerButton boxed icon="play-forward" label={'Forward ' + JUMP + ' seconds'} size={52} onPress={() => { player.seekBy(JUMP); jumped(1); }} />
       </View>
-      <View style={{ position: 'absolute', bottom: Math.max(12, insets.bottom), ...pad, borderRadius: 16, backgroundColor: CD.bg, paddingHorizontal: 10, paddingTop: 6, paddingBottom: 2 }}>
+      <View onLayout={e => tall(e.nativeEvent.layout.height)} style={{ position: 'absolute', bottom: low, ...pad, borderRadius: 16, backgroundColor: CD.bg, paddingHorizontal: 10, paddingTop: 6, paddingBottom: 2 }}>
         <Seek time={now.time} buffered={now.buffered || 0} duration={duration} seek={seekTo} hold={hold} />
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', maxWidth: 520 }}>
           {buttons.map(([icon, label, press]) => <PlayerButton key={label} icon={icon} label={label} onPress={press} size={width < 380 ? 42 : 46} />)}</View>
       </View>
     </View>}
-    {sheet === 'tracks' && <Tracks player={player} close={close} session={session} cfg={cfg} duration={duration} {...text} />}
+    {sheet === 'tracks' && <Tracks {...{ player, close, cfg, caps, size, setSize }} />}
     {sheet === 'speed' && <Speed rate={speed} choose={r => { rate.current = r; player.playbackRate = r; setSpeed(r); }} close={close} />}
     {sheet === 'sources' && <Sheet title="Change source" close={close}><ScrollView contentContainerStyle={[s.box, { paddingHorizontal: 4, paddingTop: 0, gap: 2 }]}>
       {session.rows.map(row => <SourceRow key={row.id} row={row} current={row === session.row} onPress={() => { close(); actions.source(row); }} />)}</ScrollView></Sheet>}
@@ -163,8 +165,7 @@ export default function FilmPlayer({ cfg, session, close, watch, record, next })
   const insets = useSafeAreaInsets(), pip = useRef(false), callbacks = useRef({});
   const [problem, stopWith] = useState(''), [done, finish] = useState(false), [revision, remount] = useState(0);
   const [landscape, setLandscape] = useState(cfg.rotate), [note, setNote] = useState(session.notice || '');
-  const [captions, setCaptions] = useState(null), [offset, setOffset] = useState(0), [size, setSize] = useCaptionSize();
-  const text = { captions, setCaptions: c => { setCaptions(c); setOffset(0); }, delay: offset, setDelay: setOffset, size, setSize };
+  const caps = useCaptions(cfg, session), [size, setSize] = useCaptionSize();
   const position = useRef({ time: session.start || 0, duration: 0 }), paused = useRef(false), attempt = useRef({ tried: 0 }), rate = useRef(1);
   const [fit, setFit] = useState('contain');
   const save = () => { if (!done && position.current.duration) record(session, position.current); };
@@ -196,6 +197,6 @@ export default function FilmPlayer({ cfg, session, close, watch, record, next })
       <Notice title="Playback stopped" text="Try again, or pick another source." retry={() => { attempt.current = { tried: 0 }; restart(); }} />
       {!!others.length && <View style={s.box}><Section title="Other sources"><View style={{ marginHorizontal: -14 }}>
         {others.map(row => <SourceRow key={row.id} row={row} onPress={() => callbacks.current.source(row)} />)}</View></Section></View>}
-    </ScrollView> : <Native key={revision} {...{ cfg, session, position, callbacks, paused, fit, setFit, landscape, rate, pip, text }} rotate={() => setLandscape(v => !v)} />}
+    </ScrollView> : <Native key={revision} {...{ cfg, session, position, callbacks, paused, fit, setFit, landscape, rate, pip, caps, size, setSize }} rotate={() => setLandscape(v => !v)} />}
   </View>;
 }

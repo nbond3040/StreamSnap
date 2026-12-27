@@ -77,6 +77,7 @@ The Flatpak builds its own ffmpeg; for the RPM and AppImage install `ffmpeg` (Fe
 
 ## Third-party
 - `public/vendor/jassub`: JASSUB 1.8.8 (libass for the browser), MIT license; the licenses of the libraries inside it (libass, FriBidi, FreeType, HarfBuzz and others) are in `COPYRIGHT` there.
+- The phone app draws styled captions with `io.github.peerless2012:ass-kt` 0.5.1 (libass for Android), MIT license; inside it are libass (ISC), FriBidi (LGPL 2.1), FreeType (FTL), HarfBuzz (MIT), Fontconfig (MIT) and libunibreak (zlib).
 - `public/vendor/qrcode.js`: QR Code Generator for JavaScript by Kazuhiko Arase, MIT licence (header kept in the file).
 
 ## Test

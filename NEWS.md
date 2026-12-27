@@ -23,6 +23,10 @@ One section per version, newest first. The section of a version is what the apps
 - Computer: anime captions look as they were made, signs and songs included, and the full dialogue is picked instead of the signs only
 - Computer: captions stay on or off from one title to the next, and come on by themselves when the sound isn't in your language
 - Computer: downloaded captions for anime are found, and downloaded ones are lined up with the video within seconds
+- Captions move up above the player's buttons, so they can be read while a film is paused
+- Phone: captions inside a file show, which they often didn't. Most anime releases pack them in a way Android's own player can't open
+- Phone: anime captions look as they were made, signs and songs included, and Blu-ray and DVD ones sit where they belong
+- Phone: the full dialogue is picked instead of the signs only, captions stay on or off from one title to the next, and downloaded ones are lined up with the video
 - Phone: Live TV keeps much more in hand, so changing rooms or a gap at the provider doesn't stop it. With Extra stable it plays about 55 seconds behind live, with Balanced 45, with Close 30 (Settings, Live TV, Distance from live)
 - Phone: a dead connection is noticed in five seconds, and a new one starts at once when the phone changes from Wi-Fi to mobile data or back
 - Phone: when the phone's own internet is down, Live TV says so and goes on by itself, instead of blaming a provider and moving to another

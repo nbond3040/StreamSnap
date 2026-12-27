@@ -7,6 +7,10 @@ class Player {
     this.bufferedPosition = 0; this.currentOffsetFromLive = null; this.playbackRate = 1; this.timeUpdateEventInterval = 0;
     this.videoTrack = null; this.l = {}; this.released = false; this.volume = 1; this.muted = false;
   }
+  // (what native/Captions.kt answers; a test sets `known` and `starts`)
+  captionInfo() { if (this.released) throw Error('released'); return { tracks: this.known || {}, styled: false, drawn: 0, ms: 0, fonts: 0, error: null }; }
+  captionTimes(id) { if (this.released) throw Error('released'); return (this.starts || {})[id] || { whole: false, at: [] }; }
+  captionLook(...look) { this.look = look; }
   addListener(e, f) { (this.l[e] ||= []).push(f); return { remove: () => { this.l[e] = this.l[e].filter(x => x !== f); } }; }
   emit(e, payload) { (this.l[e] || []).slice().forEach(f => f(payload)); }
   play() { this.playing = true; } pause() { this.playing = false; }

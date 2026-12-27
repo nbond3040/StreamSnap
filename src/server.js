@@ -1525,7 +1525,7 @@ function createServer(port) {
     } catch { /* try again next tick */ }
   }, 4000);
   timer.unref();
-  server.on('close', () => { clearInterval(timer); clearInterval(sampler); });
+  server.on('close', () => { clearInterval(timer); clearInterval(sampler); for (const o of otherSubs.values()) if (o.stop) o.stop(); });
   return server;
 }
 

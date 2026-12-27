@@ -4,9 +4,10 @@
 // (matched by OpenSubtitles' file fingerprint) first, then ones made for the
 // title. Everything runs on the phone: no server.
 const { LANGS } = require('../src/lib/language');
-const { SubSync } = require('../public/subsync');
+const { imdbOf } = require('../src/lib/anime');
 
 const BASE = 'https://opensubtitles-v3.strem.io';
+const ANIME = 'https://anime-kitsu.strem.fun';
 const CHUNK = 65536;
 
 async function range(url, from, to, signal) {
@@ -61,14 +62,31 @@ async function list(type, id, lang, file, signal) {
   }));
 }
 
+// Anime is numbered by Kitsu here; subtitles are only listed under IMDb's numbers.
+const shows = new Map();
+async function known(type, id, signal) {
+  const [show] = /^kitsu:\d+/.exec(id) || [];
+  if (!show) return { type, id };
+  if (!shows.has(show)) {
+    const res = await fetch(ANIME + '/meta/anime/' + show + '.json', { signal });
+    if (!res.ok) throw Error('The anime catalog returned HTTP ' + res.status);
+    const { meta } = await res.json();
+    if (shows.size > 30) shows.clear();
+    shows.set(show, meta);
+  }
+  return imdbOf(shows.get(show), id);
+}
+
 // Subtitles for what is playing. The fingerprint needs two small range
 // requests; if the host refuses them the search is by title alone.
 async function search({ type, id, lang, source, filename }, signal) {
+  const title = await known(type, id, signal);
+  if (!title) return [];
   let file = filename ? { filename } : null;
   if (source?.uri && /^https:\/\//i.test(source.uri)) {
     try { file = { ...file, ...await fileHash(source.uri, signal) }; } catch { /* title-only search */ }
   }
-  return list(type, id, lang, file, signal);
+  return list(title.type, title.id, lang, file, signal);
 }
 
 // windows-1252 for subtitles that are not UTF-8 (common for older SRT files).
@@ -120,14 +138,12 @@ function parse(text) {
   return cues.sort((x, y) => x.start - y.start);
 }
 
-async function load(url, duration, signal) {
+async function load(url, signal) {
   const res = await fetch(url, { signal });
   if (!res.ok) throw Error('Subtitle download failed (HTTP ' + res.status + ')');
   const cues = parse(decode(new Uint8Array(await res.arrayBuffer())));
   if (!cues.length) throw Error('That subtitle file is empty or unreadable.');
-  // Made for a 25 fps release and running past the end of this one: fix the speed.
-  const fit = SubSync.fitToLength(cues, duration);
-  return fit ? { cues: cues.map(c => ({ ...c, start: c.start * fit.scale, end: c.end * fit.scale })), adjusted: true } : { cues, adjusted: false };
+  return cues;
 }
 
 // The lines on screen at `time`; `delay` moves them later (+) or earlier (-).

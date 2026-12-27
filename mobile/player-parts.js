@@ -5,9 +5,10 @@ import * as NavigationBar from 'expo-navigation-bar';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import Storage from '@react-native-async-storage/async-storage';
 import { received } from './liveline';
-import { mediaId } from './model';
+import { filmCaptions, fitted, tracksOf } from './captions';
+import { log } from './diag';
 import * as subtitles from './subtitles';
-import { Button, C, CD, Choices, F, Icon, Notice, Section, Segments, Sheet, Tap, ds, elapsed, s, useRequest } from './ui';
+import { Button, C, CD, Choices, F, Icon, Notice, Section, Segments, Sheet, Tap, ds, elapsed, s } from './ui';
 
 export const JUMP = 10;
 export const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -215,33 +216,17 @@ export function Pick({ title, text, on, icon, disabled, onPress, warn }) {
     {(on || icon) && <Icon name={on ? 'checkmark' : icon} color={on ? C.onF : C.dim} size={20} />}
   </Tap>;
 }
-export function Tracks({ player, close, session, cfg, live, captions, setCaptions, delay, setDelay, size, setSize, duration }) {
-  const [audio, sound] = useState(player.audioTrack);
-  const [sub, setSub] = useState(player.subtitleTrack);
-  const [loading, setLoading] = useState(null);
-  const [problem, setProblem] = useState('');
-  const name = t => t.label || t.language || 'Unknown';
-  const search = useRequest(signal => subtitles.search({ type: session.title.type, id: mediaId(session.title, session.episode),
-    lang: cfg.nativeLanguage, source: session.row.source, filename: session.row.subtitle }, signal), [], !live, 30000);
-  function embedded(t) {
-    player.subtitleTrack = t;
-    setSub(t);
-    if (t) setCaptions(null);
-  }
-  async function download(item) {
-    setLoading(item.id);
-    setProblem('');
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 20000);
-    try {
-      const { cues, adjusted } = await subtitles.load(item.url, duration, ctrl.signal);
-      embedded(null);
-      setCaptions({ id: item.id, label: item.label, cues, adjusted });
-    } catch (e) { setProblem(ctrl.signal.aborted ? 'The subtitle download timed out.' : e.message); }
-    finally { clearTimeout(timer); setLoading(null); }
-  }
-  const nudge = d => setDelay(v => Math.round(clamp(v + d, -60, 60) * 10) / 10);
-  const list = { gap: 2, marginHorizontal: -14 };
+/** The sound and captions of what plays. For a film `caps` (captions.js) knows them; a channel has only what is in its stream. */
+export function Tracks({ player, close, cfg, caps, size, setSize }) {
+  const [audio, sound] = useState(player.audioTrack), [sub, setSub] = useState(player.subtitleTrack);
+  useEffect(() => { caps?.look(); }, []);
+  const st = caps?.state || { list: tracksOf(player, cfg.nativeLanguage), on: sub, delay: 0 };
+  const choose = t => { if (caps) return caps.pick(t); player.subtitleTrack = t && t.raw; setSub(t); };
+  const own = st.list.filter(t => t.src === 'in-file'), got = st.list.filter(t => t.src === 'download');
+  const name = t => { const said = String(t.name || '').trim(); return !t.label || t.label === 'Unknown' ? said || 'Unknown' : said && said.toLowerCase() !== t.label.toLowerCase() ? t.label + ' · ' + said : t.label; };
+  const row = t => <Pick key={t.key} title={t.label} on={st.on?.id === t.id} disabled={!!st.loading}
+    icon={st.loading === t.key ? 'hourglass-outline' : t.match === 'file' ? 'checkmark-circle-outline' : t.src === 'download' ? 'download-outline' : undefined} onPress={() => choose(t)} />;
+  const list = { gap: 2, marginHorizontal: -14 }, nudge = d => caps.setDelay(st.delay + d), said = fitted(st.fit);
   return <Sheet title="Audio and captions" close={close}>
     <ScrollView contentContainerStyle={[s.box, { paddingTop: 4, gap: 22 }]}>
       <Section title="Audio"><View style={list}>
@@ -249,29 +234,41 @@ export function Tracks({ player, close, session, cfg, live, captions, setCaption
         {player.availableAudioTracks.map(t => <Pick key={t.id} title={name(t)} on={audio?.id === t.id} onPress={() => { player.audioTrack = t; sound(t); }} />)}
       </View></Section>
       <Section title="Captions"><View style={list}>
-        <Pick title="Off" on={!sub && !captions} onPress={() => { embedded(null); setCaptions(null); }} />
-        {player.availableSubtitleTracks.map(t => <Pick key={t.id} title={name(t)} text={live ? '' : 'In the file'} on={!captions && sub?.id === t.id} onPress={() => embedded(t)} />)}
-        {!live && search.data?.map(item => <Pick key={item.id} title={item.label} on={captions?.id === item.id} disabled={!!loading}
-          icon={loading === item.id ? 'hourglass-outline' : item.match === 'file' ? 'checkmark-circle-outline' : 'download-outline'} onPress={() => download(item)} />)}
-      </View>
-        {!live && search.busy && <Notice busy text="Looking for subtitles…" />}
-        {!live && !!search.error && <Notice text={search.error} retry={search.retry} />}
-        {!live && search.data && !search.data.length && <Text style={s.text}>No downloadable subtitles in your language.</Text>}
-        {!!problem && <Text style={[s.text, { color: C.warn }]}>{problem}</Text>}
+        <Pick title="Off" on={!st.on} onPress={() => choose(null)} />
+        {own.map(row)}</View>
+        {!!caps && <Text style={[s.small, { marginTop: 8 }]}>To download</Text>}
+        <View style={list}>{got.map(row)}</View>
+        {!!st.looking && <Notice busy text="Looking for captions…" />}
+        {!!st.error && <Notice text={st.error} retry={caps.look} />}
+        {!!st.looked && !got.length && <Text style={s.text}>None found in your language.</Text>}
+        {!!st.problem && <Text style={[s.text, { color: C.warn }]}>{st.problem}</Text>}
       </Section>
-      {!!captions && <Section title="Timing">
-        {captions.adjusted && <Text style={s.small}>Speed corrected: this file was made for a release at a different frame rate.</Text>}
+      {!!st.cues && <Section title="Timing">
+        {!!said && <Text style={s.small}>{said}</Text>}
         <View style={s.row}>
           <Button icon="remove" label="Captions earlier" onPress={() => nudge(-0.5)} />
-          <Text style={[s.score, { minWidth: 110, textAlign: 'center', fontSize: 24 }]}>{delay === 0 ? 'In sync' : (delay > 0 ? '+' : '−') + Math.abs(delay).toFixed(1) + ' s'}</Text>
+          <Text style={[s.score, { minWidth: 110, textAlign: 'center', fontSize: 24 }]}>{st.delay === 0 ? 'In sync' : (st.delay > 0 ? '+' : '−') + Math.abs(st.delay).toFixed(1) + ' s'}</Text>
           <Button icon="add" label="Captions later" onPress={() => nudge(0.5)} />
-          {delay !== 0 && <Button plain text="Reset" onPress={() => setDelay(0)} />}
+          {st.delay !== 0 && <Button plain text="Reset" onPress={() => caps.setDelay(0)} />}
         </View>
         <Text style={s.small}>Lines too early? Press +. Too late? Press −.</Text>
       </Section>}
-      {(!!captions || !!sub) && <Section title="Size"><Segments label="Caption size" items={[['s', 'Small'], ['m', 'Medium'], ['l', 'Large']]} value={size} choose={setSize} /></Section>}
+      {!!st.on && <Section title="Size"><Segments label="Caption size" items={[['s', 'Small'], ['m', 'Medium'], ['l', 'Large']]} value={size} choose={setSize} /></Section>}
     </ScrollView>
   </Sheet>;
+}
+/** captions.js for the film that plays, following it from source to source. */
+export function useCaptions(cfg, session) {
+  const [, again] = useState(0), box = useRef(null);
+  if (!box.current) box.current = filmCaptions({ subtitles, storage: Storage, log, changed: () => again(n => n + 1) });
+  box.current.open(session, cfg);
+  useEffect(() => () => box.current.close(), []);
+  return box.current;
+}
+/** The file's own captions as large as chosen, and clear of the buttons while those are there (native/Captions.kt draws them). */
+/** How the file's own captions look. `above` = the height taken by the buttons at the bottom (0 = they are hidden). */
+export function useCaptionLook(player, size, above) {
+  useEffect(() => { try { player?.captionLook?.(SIZES[size], above || 26, F.sb); } catch { /* released */ } }, [player, size, above]);
 }
 export function useCaptionSize() {
   const [size, set] = useState('m');
@@ -325,18 +322,21 @@ export function useControls(stay) {
 }
 
 // Downloaded captions drawn over the video, following the player's clock.
-export function Captions({ player, captions, delay, size, raised }) {
-  const [line, setLine] = useState('');
+export function Captions({ player, cues, delay, size, above, fill }) {
+  const [line, setLine] = useState(''), [{ width, height }, room] = useState({ width: 0, height: 0 });
   useEffect(() => {
-    const show = time => setLine(subtitles.at(captions.cues, time, delay));
+    const show = time => setLine(subtitles.at(cues, time, delay));
     try { show(player.currentTime); } catch {}
     const sub = player.addListener('timeUpdate', e => show(e.currentTime));
     return () => sub.remove();
-  }, [player, captions, delay]);
-  if (!line) return null;
-  return <View pointerEvents="none" style={{ position: 'absolute', left: 24, right: 24, bottom: raised ? 150 : 26, alignItems: 'center' }}>
-    <Text style={{ color: '#fff', fontSize: SIZES[size], lineHeight: SIZES[size] * 1.3, fontFamily: F.sb, textAlign: 'center',
-      backgroundColor: '#000a', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6, overflow: 'hidden' }}>{line}</Text>
+  }, [player, cues, delay]);
+  // in the lower part of the picture, where the file's own ones are too: with the phone upright there is much room below it
+  let shape = 16 / 9; try { const v = player.videoTrack?.size; if (v?.width && v?.height) shape = v.width / v.height; } catch { /* released */ }
+  const tall = fill ? height : Math.min(height, width / shape), low = (height - tall) / 2 + Math.min(26, tall * 0.07);
+  const large = Math.min(SIZES[size], (height || 400) * 0.11);   // (in picture in picture there is little room)
+  return <View pointerEvents="none" style={StyleSheet.absoluteFill} onLayout={e => room(e.nativeEvent.layout)}>
+    {!!line && <View style={{ position: 'absolute', left: 24, right: 24, bottom: Math.max(above, low), alignItems: 'center' }}>
+      <Text style={{ color: '#fff', fontSize: large, lineHeight: large * 1.3, fontFamily: F.sb, textAlign: 'center',
+        backgroundColor: '#000a', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6, overflow: 'hidden' }}>{line}</Text></View>}
   </View>;
 }
-

@@ -109,6 +109,14 @@ function findings(events) {
   if (rebuf.length) out.push(`Buffering while playing: ${rebuf.length} time(s), ${Math.round(rebuf.reduce((n, e) => n + (e.ms || 0), 0) / 1000)} s in all (longest ${Math.round(Math.max(...rebuf.map((e) => e.ms || 0)) / 1000)} s).`);
   const vf = events.filter((e) => e.type === 'vod.fail');
   if (vf.length) out.push(`Films and shows: ${vf.length} source(s) failed: ${top(count(vf, (e) => String(e.reason || '').replace(/:.*$/, '').slice(0, 60)), 3)}.`);
+  const on = events.filter((e) => e.type === 'caps.on'), none = events.filter((e) => e.type === 'caps.none'), synced = events.filter((e) => e.type === 'caps.sync');
+  if (on.length || none.length) {
+    const inside = on.filter((e) => e.src === 'in-file'), broken = events.filter((e) => e.type === 'caps.styled.fail'), failed = events.filter((e) => e.type === 'caps.fail');
+    out.push(`Captions were on ${on.length} time(s): ${inside.length} from inside the file (${top(count(inside, 'kind')) || 'none'}), ${on.length - inside.length} downloaded.`
+      + (none.length ? ` Wanted but none found ${none.length} time(s).` : '') + (failed.length ? ` ${failed.length} download(s) failed.` : '')
+      + (synced.length ? ` Lined up with the video: ${synced.filter((e) => e.how !== 'none').length} of ${synced.length} downloaded one(s).` : '')
+      + (broken.length ? ` Styled ones couldn’t be drawn ${broken.length} time(s): ${top(count(broken, 'reason'), 2)}.` : ''));
+  }
   const starts = events.filter((e) => e.type === 'app.start');
   if (starts.length) out.push(`The app started ${starts.length} time(s) in this log; ${events.filter((e) => e.type === 'app.background').length} time(s) sent to the background.`);
   return out;

@@ -1,6 +1,7 @@
 'use strict';
 // Anime catalog and episode lists from the Stremio Kitsu addon (Kitsu is the largest open anime database; its ids, "kitsu:123" for a show and
 // "kitsu:123:5" for episode 5, are what Torrentio's anime providers (Nyaa, TokyoTosho, AniDex) are searched with).
+const { imdbOf } = require('./anime');
 const BASE = () => process.env.STREAMSNAP_KITSU_URL || 'https://anime-kitsu.strem.fun';
 const cache = new Map();
 const TTL = 10 * 60 * 1000, MANIFEST_TTL = 6 * 3600 * 1000;
@@ -86,16 +87,12 @@ async function meta(id) {
   return { ...m, ...base, id, imdb_id: id, type: isMovie ? 'movie' : 'series', anime: true, videos: isMovie ? [] : videos, episodeCount: videos.length };
 }
 
-/** The same episode or film under its IMDb number ({ type, id: 'tt123:2:5' }), as the catalog lists it; null when it doesn't know. */
+/** The same episode or film under its IMDb number (anime.js); null when the catalog doesn't know. */
 async function imdb(id) {
-  const [, show, ep] = /^(kitsu:\d+)(?::(\d+))?$/.exec(id) || []; if (!show) return null;
+  const [show] = /^kitsu:\d+/.exec(id || '') || []; if (!show) return null;
   await meta(show);   // (fetched or remembered)
-  const hit = cache.get(`/meta/anime/${show}.json`) || cache.get(`/meta/series/${show}.json`), m = hit && hit.value.meta; if (!m) return null;
-  const tt = (x) => /^tt\d+$/.test(x || '') && x, videos = m.videos || [];
-  const v = ep ? videos.find((x) => x.id === id) || videos.find((x) => Number(x.episode) === Number(ep)) : videos.length === 1 ? videos[0] : null;
-  const title = (v && tt(v.imdb_id)) || tt(m.imdb_id); if (!title) return null;
-  if (v && Number(v.imdbSeason) > 0 && Number(v.imdbEpisode) > 0) return { type: 'series', id: `${title}:${Number(v.imdbSeason)}:${Number(v.imdbEpisode)}` };
-  return m.type === 'movie' || m.subtype === 'movie' || videos.length <= 1 ? { type: 'movie', id: title } : null;
+  const hit = cache.get(`/meta/anime/${show}.json`) || cache.get(`/meta/series/${show}.json`);
+  return imdbOf(hit && hit.value.meta, id);
 }
 
 module.exports = { catalog, meta, imdb, catalogs, _cache: cache };

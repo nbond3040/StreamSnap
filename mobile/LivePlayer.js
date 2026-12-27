@@ -16,7 +16,7 @@ import { ChannelRow, Schedule } from './Live';
 import { behindLive, bufferOptions, startOptions } from './model';
 import { get as measured, label as quality } from '../src/lib/chanmarks';
 import { chanName } from '../public/gamelook';
-import { Captions, JUMP, Jumped, Pick, PlayerButton, Surface, Tracks, clean, glass, useActive, useCaptionSize, useControls, useImmersive, useInterruptions, useJump, useOrientation } from './player-parts';
+import { JUMP, Jumped, Pick, PlayerButton, Surface, Tracks, clean, glass, useActive, useCaptionLook, useCaptionSize, useControls, useImmersive, useInterruptions, useJump, useOrientation } from './player-parts';
 import { Button, C, CD, F, Icon, Progress, Search, Section, Segments, Sheet, Slant, Tap, clock, ds, elapsed, s, useMinute } from './ui';
 
 const android = Platform.OS === 'android';
@@ -228,10 +228,11 @@ export default function LivePlayer({ cfg, session, close, select, favorite, save
   const [sheet, open] = useState(null), shut = () => open(null);
   const [shown, controls, touched] = useControls(!!sheet || stopped || !playing), show = shown || !playing;   // (nothing to look at yet: the way out stays in sight)
   const [jump, jumped] = useJump();
-  const [captions, setCaptions] = useState(null), [size, setSize] = useCaptionSize(), [delay, setDelay] = useState(0);
+  const [size, setSize] = useCaptionSize();
   useEffect(() => { paused.current = false; stop(false); setStall(false); setInfo({}); }, [st.run]);
 
   // how far behind live, from the nearest this feed gets to it (each has its own distance)
+  useCaptionLook(player, size, show && !inPip ? Math.max(12, insets.bottom) + 72 + 8 : 0);
   const edge = useRef(null), [behind, setBehind] = useState(null);
   useEffect(() => {
     edge.current = null; setBehind(null);
@@ -285,7 +286,6 @@ export default function LivePlayer({ cfg, session, close, select, favorite, save
     {st.view === 'play' && active && <Stream key={st.run} cfg={cfg} channel={st.channel} ts={st.ts} attempt={st.attempt} engine={engine} run={st.run} paused={paused} fit={fit} view={view} pip={pip} item={item}
       onPlayer={setPlayer} onPicture={() => picture(st.run)} onStall={setStall} onInfo={v => setInfo(old => (old.height === v.height && old.fps === v.fps && old.tracks === v.tracks ? old : v))}
       onPip={on => { setPip(on); if (on) controls(false); else pipOver(); }} />}
-    {captions && player && <Captions player={player} captions={captions} delay={delay} size={size} raised={show && !inPip} />}
     {!inPip && (starting || card) && <View style={[StyleSheet.absoluteFill, { backgroundColor: CD.rail }, upright ? null : [s.center, over]]}>
       {upright ? <ChannelPic num={item.title ? null : item.num} name={name} style={{ flex: 1, borderRadius: 0 }} />
         : starting ? <View style={{ width: Math.min(400, width * 0.5), gap: 12 }}>
@@ -368,7 +368,7 @@ export default function LivePlayer({ cfg, session, close, select, favorite, save
       </View>}
       renderItem={({ item: c }) => <ChannelRow channel={c} now={now} on={c.id === item.id} play={() => select(c)} />}
       onViewableItemsChanged={viewable} />}
-    {sheet === 'tracks' && player && <Tracks player={player} close={shut} session={session} cfg={cfg} live {...{ captions, setCaptions, delay, setDelay, size, setSize, duration: 0 }} />}
+    {sheet === 'tracks' && player && <Tracks {...{ player, close: shut, cfg, size, setSize }} />}
     {sheet === 'schedule' && <Schedule channel={item.title ? { ...st.channel, label: feed } : item} cfg={cfg} close={shut} />}
     {sheet === 'channels' && <Channels cfg={cfg} list={list} item={item} close={shut} select={c => { shut(); select(c); }} />}
     {sheet === 'more' && <Sheet title={name} close={shut}><ScrollView contentContainerStyle={[s.box, { paddingTop: 0, gap: 20 }]}>
