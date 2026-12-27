@@ -1,0 +1,33 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawn, spawnSync } = require('child_process');
+
+test('captions in a file that is no MKV: read from where the viewer is, and again after a jump', { skip: spawnSync('ffmpeg', ['-version']).status !== 0 && 'ffmpeg not installed' }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-mp4subs-')), at = (s) => new Date(s * 1000).toISOString().slice(11, 23).replace('.', ',');
+  fs.writeFileSync(path.join(dir, 's.srt'), Array.from({ length: 300 }, (_, i) => `${i + 1}\n${at(i * 2)} --> ${at(i * 2 + 1.5)}\nLine ${i * 2}\n`).join('\n'));
+  const gen = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=d=600:s=64x64:r=5', '-i', path.join(dir, 's.srt'), '-map', '0', '-map', '1', '-c:v', 'libx264', '-g', '10', '-c:s', 'mov_text', '-metadata:s:s:0', 'language=eng', '-f', 'mp4', path.join(dir, 'e.mkv')]);
+  if (gen.status !== 0) return t.skip('no libx264');
+  const mock = spawn('node', [path.join(__dirname, 'devmock.js'), '7963'], { env: { ...process.env, MOCK_VIDEO_DIR: dir }, stdio: 'ignore' });
+  t.after(() => mock.kill());
+  await new Promise((r) => setTimeout(r, 700));
+  process.env.STREAMSNAP_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-mp4subs-home-'));
+  for (const k of ['TORRENTIO', 'CINEMETA', 'SUBS']) process.env[`STREAMSNAP_${k}_URL`] = 'http://127.0.0.1:7963';
+  const app = require('../src/server').createServer(7964);
+  await new Promise((r) => app.listen(7964, '127.0.0.1', r));
+  t.after(() => { app.closeAllConnections(); app.close(); });
+  const get = async (p) => (await fetch('http://127.0.0.1:7964' + p)).json();
+  await fetch('http://127.0.0.1:7964/api/config', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ realDebridKey: 'KEY', verifyAudio: false }) });
+  const ref = (await get('/api/streams?type=movie&id=tt0000009')).picks[0].stream.ref;
+  const info = await get(`/api/probe?ref=${ref}`); assert.equal(info.subTracks[0].best, true);
+  await (await fetch(`http://127.0.0.1:7964/api/stream/${ref}`, { headers: { range: 'bytes=0-70000' } })).arrayBuffer();
+  assert.deepEqual(await get(`/api/insubs?ref=${ref}`), { known: true, tracks: null });
+  const until = async (t0, want) => { for (let i = 0; i < 60; i++) { const r = await get(`/api/insub?ref=${ref}&n=0&after=0&t=${t0}`); if (r.list.some((x) => x.text === want)) return r.list; await new Promise((q) => setTimeout(q, 200)); } return null; };
+  const a = await until(300, 'Line 300'); assert.ok(a, 'the lines at 5:00'); assert.ok(a.every((x) => x.start >= 285), 'not read from the beginning');
+  assert.deepEqual(a.find((x) => x.text === 'Line 300'), { start: 300, end: 301.5, text: 'Line 300' });
+  const b = await until(20, 'Line 20'); assert.ok(b, 'and after a jump back'); assert.ok(b.some((x) => x.text === 'Line 300'));
+  assert.equal(new Set(b.map((x) => x.text)).size, b.length, 'nothing twice');
+});

@@ -19,6 +19,10 @@ One section per version, newest first. The section of a version is what the apps
 - Computer: going back and going live again no longer interrupts a channel, or makes the app convert it from then on
 - Computer: a channel picked right after the app starts plays, instead of saying that ffmpeg is missing
 - Computer: Electron 45 on Linux and Windows
+- Computer: captions inside a file show at once, wherever you jump in it. They used to take minutes, and Blu-ray ones didn't show at all
+- Computer: anime captions look as they were made, signs and songs included, and the full dialogue is picked instead of the signs only
+- Computer: captions stay on or off from one title to the next, and come on by themselves when the sound isn't in your language
+- Computer: downloaded captions for anime are found, and downloaded ones are lined up with the video within seconds
 - Phone: Live TV keeps much more in hand, so changing rooms or a gap at the provider doesn't stop it. With Extra stable it plays about 55 seconds behind live, with Balanced 45, with Close 30 (Settings, Live TV, Distance from live)
 - Phone: a dead connection is noticed in five seconds, and a new one starts at once when the phone changes from Wi-Fi to mobile data or back
 - Phone: when the phone's own internet is down, Live TV says so and goes on by itself, instead of blaming a provider and moving to another

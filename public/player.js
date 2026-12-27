@@ -1,19 +1,19 @@
 'use strict';
-/* In-app video player: quality switching (swaps the underlying stream), captions (off by default),
+/* In-app video player: quality switching (swaps the underlying stream), captions (captions.js),
    next-episode button and episode sidebar. Uses h()/api()/toast() from app.js at call time. */
 const Player = (() => {
   const $ = (s) => document.querySelector(s);
   const root = $('#player'), video = $('#video'), seek = $('#pSeek');
   let ctx, pick, stream, mode, offset = 0, duration = 0, info = {}, fellBack = false;
-  let embedded = [];   // subtitle tracks inside the current file (anime releases carry theirs there)
   let maxH = 1080;   // ceiling for converted (re-encoded) playback; steps down if this computer can't keep up
-  let audioDelay = Number(localStorage.getItem('ss.audioDelay') || 0), lastSave = 0, nextPromise = null, subTracks = [], activeSub = -1, idleTimer, token = 0;
+  let audioDelay = Number(localStorage.getItem('ss.audioDelay') || 0), lastSave = 0, nextPromise = null, idleTimer, token = 0;
 
   const fmt = (t) => {
     t = Math.max(0, Math.floor(t || 0));
     const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60;
     return (h ? `${h}:${String(m).padStart(2, '0')}` : m) + `:${String(s).padStart(2, '0')}`;
   };
+  const caps = Captions({ video, cur: () => cur(), offset: () => offset, total: () => total(), stream: () => stream, ctx: () => ctx, info: () => info, token: () => token });   // captions.js
   let rest = null, restTimer = null;   // rest: { at } while a long pause has let go of the stream (see goToRest)
   const cur = () => (rest ? rest.at : offset + (video.currentTime || 0));
   const total = () => duration || video.duration || 0;
@@ -21,14 +21,14 @@ const Player = (() => {
 
   // ---------- opening / loading ----------
   async function open(c, resolution, startAt) {
-    cancelAutoplay(); ctx = c; nextPromise = null; activeSub = -1; earlyEnds = 0; failovers = 0; failedRefs.clear(); $('#pWarn').hidden = true; watch.reset(true);
+    cancelAutoplay(); ctx = c; nextPromise = null; earlyEnds = 0; failovers = 0; failedRefs.clear(); $('#pWarn').hidden = true; watch.reset(true);
     maxH = 1080;
     pick = ctx.picks.find((p) => p.resolution === resolution) || ctx.picks[0];
     $('#pTitle').textContent = ctx.title;
     $('#pSub').textContent = ctx.subtitleLine || '';
     if (inPip) { inPip = false; document.exitPictureInPicture().catch(() => {}); }   // something new chosen while one played in the small window
     root.hidden = false; document.body.style.overflow = 'hidden';
-    embedded = []; subDelay = delayFor(); buildSubs(); buildMenus();
+    caps.open(); buildMenus();
     $('#pAudio').hidden = !ctx.anime; updateAudioBtn();
     $('#pEps').hidden = !ctx.series;
     $('#pExt').hidden = !(window.APPINFO && (APPINFO.players.mpv || APPINFO.players.vlc));
@@ -45,8 +45,7 @@ const Player = (() => {
     status('spin', 'Loading ' + resLabel(s.resolution) + '…');
     info = await api('/probe?ref=' + s.ref + alParam()).catch(() => ({ mode: 'direct' }));
     if (my !== token) return;
-    adoptEmbeddedSubs(s);
-    refreshSubs(s, my);
+    caps.loaded(my);
     Diag.log('play', { key: `vod:${s.ref}`, title: String(ctx.title || '').slice(0, 80), episode: ctx.subtitleLine ? String(ctx.subtitleLine).slice(0, 60) : undefined, res: s.resolution, mode: info.mode === 'compat' || (audioDelay !== 0 && info.ffmpeg) ? 'compat' : 'direct', video: info.video || '', audio: info.audio || '', copy: !!info.copyVideo, sizeMB: s.size ? Math.round(s.size / 1e6) : null, mins: info.duration ? Math.round(info.duration / 60) : null, at: Math.round(at || 0), anime: ctx.anime ? ctx.anime.kind : undefined });
     duration = info.duration || 0;
     mode = info.mode === 'compat' || (audioDelay !== 0 && info.ffmpeg) ? 'compat' : 'direct';
@@ -102,7 +101,7 @@ const Player = (() => {
         });
         pendingSeek = at - start > 0.5 ? at - start : 0;      // jump to the exact spot as soon as it's loaded (no fast lead-in needed)
         Diag.log('seek.open', { key: `vod:${stream.ref}`, at: Math.round(at), start: Math.round(start * 10) / 10, mse: true });
-        shiftCues();
+        caps.place();
         if (play) video.play().catch(() => {});
         return;
       }
@@ -119,7 +118,7 @@ const Player = (() => {
       offset = 0; video.src = `/api/stream/${stream.ref}`;
       video.addEventListener('loadedmetadata', () => { if (at) video.currentTime = at; }, { once: true });
     }
-    shiftCues();
+    caps.place();
     if (play) video.play().catch(() => {});
   }
   function finishLeadIn() {
@@ -441,52 +440,6 @@ const Player = (() => {
     toast(`Switched to ${resLabel(res)}`);
   }
 
-  // ---------- captions (off by default) ----------
-  function parseVtt(text) {
-    const cues = [];
-    const ts = (s) => { const p = s.replace(',', '.').split(':').map(parseFloat); return p.length === 3 ? p[0] * 3600 + p[1] * 60 + p[2] : p[0] * 60 + p[1]; };
-    for (const block of text.replace(/\r/g, '').split(/\n\n+/)) {
-      const lines = block.split('\n'); const i = lines.findIndex((l) => l.includes('-->'));
-      if (i < 0) continue;
-      const [a, b] = lines[i].split('-->').map((x) => x.trim().split(' ')[0]);
-      const txt = lines.slice(i + 1).join('\n').trim();
-      if (txt) cues.push({ start: ts(a), end: ts(b), text: txt });
-    }
-    return cues;
-  }
-  // the file's own subtitles in your language come first (timed to this very file), then downloaded ones (those made for this file first)
-  const allSubs = () => {
-    const own = embedded.filter((e) => e.native && !e.forced);
-    return [...own, ...ctx.subs, ...embedded.filter((e) => !own.includes(e))];
-  };
-  const subKey = (x) => (x && (x.ref || x.url)) || '';
-  /** Once the release is known, ask again for subtitles by that file's fingerprint and name (the first list was by title only). */
-  async function refreshSubs(s, my) {
-    if (!ctx.type || !ctx.vid) return;
-    const list = await api(`/subtitles?type=${ctx.type}&id=${encodeURIComponent(ctx.vid)}&ref=${s.ref}`).catch(() => null);
-    if (!list || my !== token || stream !== s) return;
-    const on = activeSub >= 0 ? allSubs()[activeSub] : null;
-    if (on && !embedded.includes(on) && !list.some((x) => subKey(x) === subKey(on))) list.push(on);   // keep the one being read
-    const had = new Map(subTracks.filter((t) => t.cues && t.cues.length).map((t) => [subKey(t.sub), t]));
-    ctx.subs = list;
-    buildSubs();
-    for (const t of subTracks) { const o = had.get(subKey(t.sub)); if (o) { t.cues = o.cues; if (o.fit) t.fit = o.fit; } }
-    shiftCues();
-    if (on) setSub(allSubs().findIndex((x) => subKey(x) === subKey(on)), true);
-  }
-  /** Subtitles inside the file (anime). Sub-mode anime turns on the full-dialogue track in the viewer's language by itself, since the audio isn't. */
-  function adoptEmbeddedSubs(s) {
-    const keep = activeSub >= 0 && subTracks[activeSub] ? subTracks[activeSub].sub.label : null;
-    embedded = (info.subTracks || []).map((t) => ({ label: `${t.title || t.langName || t.lang || 'Subtitles'} (in the file)`, lang: t.lang || '', url: `/api/embsub/${s.ref}/${t.n}.vtt`, native: !!t.native, forced: !!t.forced, def: !!t.default, title: t.title || '' }));
-    activeSub = -1; buildSubs();
-    const same = keep ? allSubs().findIndex((x) => x.label === keep) : -1;
-    if (same >= 0) { setSub(same); return; }
-    if (ctx.anime && ctx.anime.kind === 'sub' && embedded.length) {
-      const own = embedded.map((e, i) => ({ e, i })).filter((x) => x.e.native);
-      const best = own.find((x) => x.e.def && !x.e.forced && !/sign|song/i.test(x.e.title)) || own.find((x) => !x.e.forced && !/sign|song/i.test(x.e.title)) || own[0];
-      if (best) setSub(allSubs().indexOf(best.e));
-    }
-  }
   const alParam = () => (ctx && ctx.anime && ctx.anime.audioLang[ctx.anime.kind] ? `&al=${ctx.anime.audioLang[ctx.anime.kind]}` : '');
   function updateAudioBtn() {
     const b = $('#pAudio'); if (!ctx || !ctx.anime) return;
@@ -508,7 +461,7 @@ const Player = (() => {
     const near = picks.find((p) => p.resolution === res) || [...picks].sort((a, b) => Math.abs(order.indexOf(a.resolution) - order.indexOf(res)) - Math.abs(order.indexOf(b.resolution) - order.indexOf(res)))[0];
     if (!near) return;
     ctx.anime.kind = to; ctx.picks = picks; pick = near;
-    activeSub = -1;   // dubbed: captions off again; subbed: the file's own are turned on once it loads
+    caps.redo();      // subbed: the file's own captions are turned on once it loads; dubbed: as you have them for your own language
     Anime.setPref(to);
     const t = cur(), wasPaused = video.paused;
     buildMenus(); updateAudioBtn();
@@ -517,97 +470,6 @@ const Player = (() => {
     if (wasPaused) video.pause();
   }
   $('#pAudio').onclick = switchAudio;
-  // Caption tracks made from script can never be taken off a video: every rebuild (a new episode, a reload, a refreshed list) used
-  // to add a new set, with all their caption lines (17 tracks on one video in a report). A pool of them is reused instead.
-  const trackPool = [];
-  const trackAt = (i) => { while (trackPool.length <= i) trackPool.push(video.addTextTrack('subtitles', '', '')); return trackPool[i]; };
-  function buildSubs() {
-    for (const tr of trackPool) { tr.mode = 'disabled'; for (const c of [...(tr.cues || [])]) tr.removeCue(c); }
-    subTracks = allSubs().map((s, i) => ({ sub: s, track: trackAt(i), cues: null }));
-    const m = $('#pCCMenu');
-    m.replaceChildren(h('div', { class: 'mh' }, 'Captions'),
-      h('button', { class: 'on', 'data-i': -1, onclick: () => setSub(-1) }, 'Off'),
-      ...allSubs().map((s, i) => h('button', { 'data-i': i, onclick: () => setSub(i) }, s.label)));
-    if (!allSubs().length) m.append(h('div', { class: 'mh' }, 'No captions found'));
-    else m.append(h('div', { class: 'mh' }, 'Caption timing'),
-      h('div', { class: 'sync' }, h('span', {}, 'Delay'), h('span', { class: 'st' },
-        h('button', { class: 'pbtn', title: 'Captions earlier (G)', onclick: () => nudgeSubs(-0.25) }, '−'), h('output', { id: 'pSubDelay' }, delayText()),
-        h('button', { class: 'pbtn', title: 'Captions later (H)', onclick: () => nudgeSubs(0.25) }, '+'))),
-      h('button', { class: 'resync', onclick: () => nudgeSubs(-subDelay) }, h('span', {}, 'Reset timing'), h('small', {}, 'G / H')));
-    $('#pCC').classList.remove('on');
-  }
-  async function setSub(i, quiet) {
-    $('#pCCMenu').hidden = true;
-    activeSub = i;
-    const chosen = allSubs()[i];
-    if (chosen && !quiet) Diag.log('subs.on', { key: stream ? `vod:${stream.ref}` : '', source: embedded.includes(chosen) ? 'in-file' : 'download', forFile: chosen.match === 'file', delay: subDelay || undefined });
-    subTracks.forEach((t, j) => { t.track.mode = j === i ? 'showing' : 'disabled'; });
-    $('#pCCMenu').querySelectorAll('button').forEach((b) => b.classList.toggle('on', +b.dataset.i === i));
-    $('#pCC').classList.toggle('on', i >= 0);
-    const t = subTracks[i];
-    if (t && (!t.cues || !t.cues.length)) {   // not loaded yet, or an earlier try came back empty: try again
-      if (t.sub.url) toast('Reading the subtitles from the file…');
-      await loadCues(t);
-    }
-    if (t && !embedded.includes(t.sub) && t.cues && t.cues.length) autoTime(t);
-  }
-  /**
-   * A downloaded subtitle may be timed to another release: line it up with this video (subsync.js). The reference is a subtitle
-   * track inside the file, in any language, read for a few minutes from where you are; with none, only the certain case of lines
-   * running past the end of the video (a 25 fps release's subtitle on a 23.976 fps file) is fixed.
-   */
-  async function autoTime(t) {
-    if (t.fit !== undefined || typeof SubSync === 'undefined') return;
-    t.fit = null;   // working on it (or nothing found): once per track
-    const s = stream;
-    const live = () => stream === s && subTracks.includes(t);   // same file, same list (a seek may reload the stream: that's fine)
-    const pool = embedded.filter((e) => !e.forced && !/sign|song/i.test(e.title));
-    const ref = pool.find((e) => e.lang && t.sub.lang && e.native) || pool[0];
-    let fit = null, how = null, refLang;
-    if (ref) {
-      refLang = ref.lang || '';
-      const from = Math.max(0, Math.floor(cur() - 20));
-      // the reference arrives in stages (a few minutes of the file are read for it): try as it grows, until it fits or is all there
-      for (let i = 0; i < 10 && live(); i++) {
-        let refCues = null, complete = false;
-        try { const r = await fetch(`${ref.url}?from=${from}`); if (r.ok) { refCues = parseVtt(await r.text()); complete = r.headers.get('x-complete') !== '0'; } else if (r.body) r.body.cancel().catch(() => {}); } catch { /* try again */ }
-        if (!live()) return;
-        if (refCues && refCues.length) { fit = SubSync.align(t.cues, refCues); if (fit && (fit.matched >= 20 || (fit.matched >= 12 && fit.matched / fit.of >= 0.6) || complete)) break; }   // (a clear fit needn't wait for more)
-        if (complete) break;
-        await new Promise((r) => setTimeout(r, 12000));
-      }
-      if (fit) how = 'track';
-    }
-    if (!live()) return;
-    if (!fit) { fit = SubSync.fitToLength(t.cues, total()); if (fit) how = 'length'; }
-    Diag.log('subs.autosync', { key: `vod:${s.ref}`, how: how || 'none', ref: ref ? 'in-file' : 'none', refLang, scale: fit ? Math.round(fit.scale * 10000) / 10000 : undefined, offset: fit ? fit.offset : undefined, matched: fit && fit.matched, of: fit && fit.of, already: fit && fit.already ? true : undefined, forFile: t.sub.match === 'file' });
-    if (!fit) return;
-    t.fit = fit;
-    if (subDelay) nudgeSubs(-subDelay, true);   // a delay set by hand for an earlier, mistimed track would now push this one off
-    shiftCues();
-    if (fit.already || subTracks[activeSub] !== t) return;
-    const moved = fit.scale !== 1 ? 'adjusted for a different frame rate' : `moved ${Math.abs(fit.offset)} s ${fit.offset < 0 ? 'earlier' : 'later'}`;
-    toast(`Captions lined up with this video (${moved})`);
-  }
-  /** Fetch a track's cues. Subtitles read from inside the file arrive in stages: keep collecting while the track is on. */
-  async function loadCues(t) {
-    try {
-      const r = await fetch(t.sub.url || `/api/sub/${t.sub.ref}.vtt`);
-      if (!r.ok) { if (r.body) r.body.cancel().catch(() => {}); throw new Error('subtitle request failed'); }
-      t.cues = parseVtt(await r.text());
-      if (r.headers.get('x-complete') === '0') setTimeout(() => { if (subTracks.includes(t) && subTracks[activeSub] === t) loadCues(t); }, 20000);
-    } catch { if (!t.cues) { t.cues = []; toast('Couldn’t load captions'); } }
-    shiftCues();
-  }
-  /** Cue times are absolute; in compatibility mode the video restarts at `offset`, so re-add shifted cues. */
-  function shiftCues() {
-    for (const t of subTracks) {
-      if (!t.cues) continue;
-      for (const c of [...(t.track.cues || [])]) t.track.removeCue(c);
-      const f = t.fit || { scale: 1, offset: 0 };   // the automatic line-up (autoTime), then your own delay
-      for (const c of t.cues) { const a = c.start * f.scale + f.offset + subDelay - offset, b = c.end * f.scale + f.offset + subDelay - offset; if (b > 0) t.track.addCue(new VTTCue(Math.max(0, a), b, c.text)); }
-    }
-  }
   $('#pCC').onclick = () => toggleMenu('#pCCMenu');
   $('#pQ').onclick = () => toggleMenu('#pQMenu');
   function toggleMenu(sel) {
@@ -615,25 +477,6 @@ const Player = (() => {
     document.querySelectorAll('.menu').forEach((x) => (x.hidden = true));
     m.hidden = !show;
   }
-  // ---------- caption timing: a delay you set by hand, remembered for the show or movie (G earlier, H later) ----------
-  let subDelay = 0, delayLog;
-  const delayKey = () => (ctx && ctx.meta && ctx.meta.id) || (ctx && ctx.key) || '';
-  const delays = () => { try { return JSON.parse(localStorage.getItem('ss.subDelay')) || {}; } catch { return {}; } };
-  const delayFor = () => Number(delays()[delayKey()]) || 0;
-  const delayText = () => (subDelay === 0 ? '0 s' : `${subDelay > 0 ? '+' : '−'}${Math.abs(subDelay)} s`);
-  function nudgeSubs(d, quiet) {
-    subDelay = Math.round(Math.max(-60, Math.min(60, subDelay + d)) * 100) / 100;
-    const all = delays(); if (subDelay) all[delayKey()] = subDelay; else delete all[delayKey()];
-    try { localStorage.setItem('ss.subDelay', JSON.stringify(all)); } catch { /* storage off */ }
-    shiftCues();
-    const out = $('#pSubDelay'); if (out) out.textContent = delayText();
-    if (quiet) return;
-    toast(subDelay === 0 ? 'Caption timing reset' : `Captions ${Math.abs(subDelay)} s ${subDelay > 0 ? 'later' : 'earlier'}`);
-    clearTimeout(delayLog);
-    delayLog = setTimeout(() => { const t = subTracks[activeSub]; Diag.log('subs.delay', { key: stream ? `vod:${stream.ref}` : '', delay: subDelay, source: t ? (embedded.includes(t.sub) ? 'in-file' : 'download') : 'none', forFile: !!(t && t.sub.match === 'file') }); }, 2500);
-  }
-  function cycleCaptions() { if (allSubs().length) setSub(activeSub >= 0 ? -1 : 0); else toast('No captions found'); }
-
   // ---------- episode sidebar ----------
   function renderSide() {
     const s = ctx.series, seasons = [...new Set(s.episodes.map((e) => e.season))];
@@ -706,7 +549,7 @@ const Player = (() => {
     markProgress(); nowPlaying(null); token++; cancelAutoplay();
     stopFeed(); video.pause(); video.removeAttribute('src'); video.load();
     clearTimeout(restTimer); rest = null; video.removeAttribute('poster');
-    for (const t of subTracks) t.track.mode = 'disabled';
+    caps.close();
     root.hidden = true; $('#pWarn').hidden = true; document.body.style.overflow = '';
     if (document.fullscreenElement) document.exitFullscreen();
     if (window.onPlayerClosed) onPlayerClosed();
@@ -725,9 +568,9 @@ const Player = (() => {
     else if (k === 'f') fullscreen();
     else if (k === 'p') pip();
     else if (k === 'm') video.muted = !video.muted;
-    else if (k === 'c') cycleCaptions();
-    else if (k === 'g') nudgeSubs(e.shiftKey ? -1 : -0.25);
-    else if (k === 'h') nudgeSubs(e.shiftKey ? 1 : 0.25);
+    else if (k === 'c') caps.cycle();
+    else if (k === 'g') caps.nudge(e.shiftKey ? -1 : -0.25);
+    else if (k === 'h') caps.nudge(e.shiftKey ? 1 : 0.25);
     else if (k === 'a' && ctx.anime) switchAudio();
     else if (k === 'y') { toast('Re-syncing picture and sound…'); load(stream, cur(), !video.paused); }
     else if (k === 'e' && ctx.series) $('#pSide').hidden ? openSide() : closeSide();
@@ -742,7 +585,7 @@ const Player = (() => {
   const remote = {
     active: () => (!root.hidden || inPip) && !!ctx,
     status: () => ({ kind: 'vod', title: ctx.title, sub: ctx.subtitleLine || '', poster: (ctx.meta && ctx.meta.poster) || '', pos: Math.round(cur()), dur: Math.round(total()),
-      paused: video.paused, volume: Math.round(video.volume * 100) / 100, muted: video.muted, captions: allSubs().length > 0, fullscreen: !!document.fullscreenElement }),
+      paused: video.paused, volume: Math.round(video.volume * 100) / 100, muted: video.muted, captions: caps.any(), captionsOn: caps.isOn(), fullscreen: !!document.fullscreenElement }),
     ctl(action, v) {
       if (action === 'toggle') toggle();
       else if (action === 'skip') seekTo(Math.max(0, cur() + (v || 0)));
@@ -750,12 +593,12 @@ const Player = (() => {
       else if (action === 'volume') { video.volume = Math.max(0, Math.min(1, v)); video.muted = video.volume === 0; }
       else if (action === 'mute') video.muted = !video.muted;
       else if (action === 'fullscreen') fullscreen();
-      else if (action === 'captions') cycleCaptions();
-      else if (action === 'subdelay') nudgeSubs(Number(v) || 0);
+      else if (action === 'captions') caps.cycle();
+      else if (action === 'subdelay') caps.nudge(Number(v) || 0);
       else if (action === 'stop') close();
       wake();
     },
   };
 
-  return { open, close, remote };
+  return { open, close, remote, captions: () => caps.state() };
 })();

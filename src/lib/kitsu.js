@@ -86,4 +86,16 @@ async function meta(id) {
   return { ...m, ...base, id, imdb_id: id, type: isMovie ? 'movie' : 'series', anime: true, videos: isMovie ? [] : videos, episodeCount: videos.length };
 }
 
-module.exports = { catalog, meta, catalogs, _cache: cache };
+/** The same episode or film under its IMDb number ({ type, id: 'tt123:2:5' }), as the catalog lists it; null when it doesn't know. */
+async function imdb(id) {
+  const [, show, ep] = /^(kitsu:\d+)(?::(\d+))?$/.exec(id) || []; if (!show) return null;
+  await meta(show);   // (fetched or remembered)
+  const hit = cache.get(`/meta/anime/${show}.json`) || cache.get(`/meta/series/${show}.json`), m = hit && hit.value.meta; if (!m) return null;
+  const tt = (x) => /^tt\d+$/.test(x || '') && x, videos = m.videos || [];
+  const v = ep ? videos.find((x) => x.id === id) || videos.find((x) => Number(x.episode) === Number(ep)) : videos.length === 1 ? videos[0] : null;
+  const title = (v && tt(v.imdb_id)) || tt(m.imdb_id); if (!title) return null;
+  if (v && Number(v.imdbSeason) > 0 && Number(v.imdbEpisode) > 0) return { type: 'series', id: `${title}:${Number(v.imdbSeason)}:${Number(v.imdbEpisode)}` };
+  return m.type === 'movie' || m.subtype === 'movie' || videos.length <= 1 ? { type: 'movie', id: title } : null;
+}
+
+module.exports = { catalog, meta, imdb, catalogs, _cache: cache };

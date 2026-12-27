@@ -306,7 +306,7 @@ async function settings(sectionId, focusId) {
       render: () => seg('preferredResolution', [['2160p', '4K'], ['1080p', '1080p'], ['720p', '720p'], ['480p', '480p']]) },
     { id: 'animeAudio', sec: 'movies', group: 'Choosing a stream', label: 'Anime', hint: 'What Play starts with. You can switch while watching.', keys: 'anime sub dub subbed dubbed japanese',
       render: () => seg('animeAudio', [['sub', 'Subbed'], ['dub', 'Dubbed']], { onSet: async (v) => { await save({ animeAudio: v }); Anime.setPref(''); } }) },
-    { id: 'subtitles', sec: 'movies', group: 'While watching', label: 'Captions in my language', hint: 'Fetched for every title; off until you turn them on in the player.', keys: 'subtitles captions cc srt',
+    { id: 'subtitles', sec: 'movies', group: 'While watching', label: 'Captions in my language', hint: 'Also look for captions online when the file has none. Turn them on or off in the player; it remembers.', keys: 'subtitles captions cc srt',
       render: () => toggle('subtitles', 'Captions in my language') },
     { id: 'autoplayNext', sec: 'movies', group: 'While watching', label: 'Autoplay next episode', hint: 'Starts after a short countdown you can cancel.', keys: 'binge next episode autoplay countdown',
       render: () => toggle('autoplayNext', 'Autoplay next episode') },

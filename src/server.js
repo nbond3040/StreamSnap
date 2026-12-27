@@ -18,6 +18,8 @@ const secrets = require('./lib/secrets');
 const cinemeta = require('./lib/cinemeta');
 const torrentio = require('./lib/torrentio');
 const subtitles = require('./lib/subtitles');
+const mkvsubs = require('./lib/mkvsubs');
+const subpick = require('./lib/subpick');
 const tmdb = require('./lib/tmdb');
 const xtream = require('./lib/xtream');
 const providers = require('./lib/providers');
@@ -33,7 +35,7 @@ const { selectStreams } = require('./lib/select');
 const { LANGS, tagMatches, isUnknownTag, detectLanguages } = require('./lib/language');
 
 const PUBLIC = path.join(__dirname, '..', 'public');
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.wasm': 'application/wasm' };
 
 const streamsByRef = new Map(); // ref -> parsed stream (so the browser never handles URLs/keys)
 const offline = require('./lib/offline');
@@ -203,6 +205,7 @@ const localSrc = (ref) => (selfPort ? `http://127.0.0.1:${selfPort}/api/src/${re
 const srcOpts = (ref) => ({
   getUrl: (fresh) => (fresh ? (resolved.delete(ref), resolveFinal(ref, { fresh: true })) : resolveFinal(ref)),
   onBytes: (n) => { const e = health.entry(`vod:${ref}`); if (e) health.countIn(e, n); },
+  tap: (pos) => mkvsubs.tap(ref, pos),   // (the captions inside the file are taken from what goes by)
 });
 const TITLE_ID = /^(tt\d+|kitsu:\d+)$/;                          // a movie, show or anime: IMDb or Kitsu id
 const EPISODE_ID = /^(tt\d+(:\d+:\d+)?|kitsu:\d+(:\d+)?)$/;   // ...or one of its episodes
@@ -464,9 +467,9 @@ async function ffprobeInfo(url) {
     const j = JSON.parse(stdout);
     const v = (j.streams || []).find((x) => x.codec_type === 'video' && !x.disposition?.attached_pic);
     const audioTracks = (j.streams || []).filter((x) => x.codec_type === 'audio').map((x) => ({ codec: x.codec_name, lang: x.tags?.language || '' }));
-    const TEXT_SUBS = new Set(['subrip', 'srt', 'ass', 'ssa', 'webvtt', 'mov_text', 'text']);
-    const subTracks = (j.streams || []).filter((x) => x.codec_type === 'subtitle').map((x, n) => ({ n, codec: x.codec_name, lang: x.tags?.language || '', title: x.tags?.title || '', forced: !!x.disposition?.forced, default: !!x.disposition?.default }))
-      .filter((t) => TEXT_SUBS.has(t.codec));
+    const KIND = { ass: 'ass', ssa: 'ass', hdmv_pgs_subtitle: 'pgs', dvd_subtitle: 'dvd', subrip: 'text', srt: 'text', webvtt: 'text', mov_text: 'text', text: 'text' };
+    const subTracks = (j.streams || []).filter((x) => x.codec_type === 'subtitle').map((x, n) => ({ n, codec: x.codec_name, kind: KIND[x.codec_name] || '', lang: x.tags?.language || '', title: x.tags?.title || '', forced: !!x.disposition?.forced, default: !!x.disposition?.default, sdh: !!x.disposition?.hearing_impaired }))
+      .filter((t) => t.kind);
     const chapters = (j.chapters || []).map((c) => ({ start: parseFloat(c.start_time), end: parseFloat(c.end_time), title: c.tags?.title || '' }));
     return { duration: parseFloat(j.format?.duration) || 0, video: v ? v.codec_name : '', height: v ? Number(v.height) || 0 : 0, audioTracks, subTracks, eightBit: !v || !/10|12/.test(v.pix_fmt || ''), chapters };
   } catch { return null; }
@@ -498,7 +501,7 @@ async function probe(ref, lang) {
   const videoOk = !raw.video || (SAFE_VIDEO.has(raw.video) && (raw.video !== 'h264' || raw.eightBit));
   const audioOk = !track || SAFE_AUDIO.has(track.codec);
   const needsConvert = !videoOk || !audioOk || idx > 0;
-  return { ...raw, audioIndex: idx, audio: track ? track.codec : '', copyVideo: copiesVideo(raw), subTracks: (raw.subTracks || []).map((t) => ({ ...t, native: tagMatches(cfg.nativeLanguage, t.lang), langName: langName(t.lang) })), mode: raw.ffmpeg && (needsConvert || (streamsByRef.get(ref) || {}).forceCompat) ? 'compat' : 'direct' };
+  return { ...raw, audioIndex: idx, audio: track ? track.codec : '', copyVideo: copiesVideo(raw), subTracks: inFile(ref, raw, cfg.nativeLanguage), foreign: !!track && subpick.foreign(track.lang, cfg.nativeLanguage), mode: raw.ffmpeg && (needsConvert || (streamsByRef.get(ref) || {}).forceCompat) ? 'compat' : 'direct' };
 }
 
 /** Index of the audio track in the user's language (first track if none is tagged). */
@@ -672,62 +675,83 @@ async function animeStreams(cfg, id, wanted) {
   };
 }
 
-// Embedded text subtitles (anime releases carry theirs inside the file) extracted to WebVTT. That means reading the whole file, which
-// used to happen as fast as the connection allowed, right beside the video, competing with it. Now it reads at a limited multiple of
-// the video's own rate (so the video keeps most of the line), and the subtitles found so far are served while it carries on.
-const embeddedSubs = new Map();   // "ref:n" -> { text, done, error, waiters }
+// Captions inside the file. In an MKV (nearly every release) they are taken from the video as it goes by on its way to the player
+// (lib/mkvsubs.js): there at once wherever the film is, and nothing is read twice. Other kinds of file (MP4) are read once more by ffmpeg,
+// from where the viewer is on, at a limited multiple of the video's own rate, and only while captions are on.
+/** The file's caption tracks, described for the menu: from the file itself once its header went by, before that from what's known of it. */
+function inFile(ref, raw, lang) {
+  const seen = mkvsubs.tracks(ref);
+  const list = (seen || (raw && raw.subTracks) || []).map((t) => ({ kind: /^(ass|ssa)$/.test(t.codec) ? 'ass' : 'text', ...t })).filter((t) => t.kind);
+  return subpick.describe(list, lang).map(({ n, kind, lang: l, title, label, part, sounds, own, best, lines }) => ({ n, kind, lang: l || '', title, label, part, sounds, own, best, lines: lines || null }));
+}
+const otherSubs = new Map();   // "ref:n" -> { from, reached, list, had, stop, done, error }
 let readrateOk = null;
 async function supportsReadrate() {
   if (readrateOk == null) { const { stdout } = await run('ffmpeg', ['-hide_banner', '-h', 'full']); readrateOk = /-readrate\b/.test(String(stdout || '')); }
   return readrateOk;
 }
-/**
- * Read subtitle stream `n` out of the file as WebVTT, progressively. With `sample` ({ from, secs }) only that stretch is read (a few
- * minutes from where the viewer is, found through the file's index): a reference for lining downloaded captions up with this file,
- * without pulling the whole file through a second time.
- */
-function embeddedJob(ref, n, sample = null) {
-  const key = sample ? `${ref}:${n}:${sample.from}` : `${ref}:${n}`;
-  if (embeddedSubs.has(key)) return embeddedSubs.get(key);
-  const job = { text: '', done: false, error: null, waiters: [] };
-  const wake = () => { const w = job.waiters; job.waiters = []; w.forEach((f) => f()); };
-  embeddedSubs.set(key, job);
-  while (embeddedSubs.size > 8) embeddedSubs.delete(embeddedSubs.keys().next().value);   // (each holds a whole subtitle track's text)
+const vttTime = (x) => x.split(':').reduce((a, b) => a * 60 + Number(b), 0);
+/** The lines of a track in a file that isn't an MKV, around second `t`: what has been read so far, while the reading goes on. */
+function otherRead(ref, n, t) {
+  const key = `${ref}:${n}`;
+  let job = otherSubs.get(key);
+  if (!job) { job = { list: [], had: new Set(), run: 0, asked: 0 }; otherSubs.set(key, job); while (otherSubs.size > 6) { const [k, o] = otherSubs.entries().next().value; if (o.stop) o.stop(); otherSubs.delete(k); } }
+  job.asked = Date.now();
+  const within = job.from != null && t >= job.from - 5 && (job.done || t <= job.reached + 120);
+  if (within || job.starting) return job;
+  if (job.stop) job.stop();
+  const my = ++job.run; job.starting = true; job.done = false; job.error = null; job.from = Math.max(0, Math.floor(t - 10)); job.reached = job.from;
   (async () => {
     const url = await checkedUrl(ref);
     const raw = probes.has(ref) ? await probes.get(ref).catch(() => null) : null, st = streamsByRef.get(ref) || {};
     const kbps = raw && raw.duration && st.size ? (st.size * 8) / raw.duration / 1000 : 0;
-    // ~25 Mbit/s for the subtitle read at most, never slower than 2x the video (or a long episode would take forever)
-    // (a sample is a few minutes only, so it may go twice as fast)
-    const rate = kbps ? Math.max(2, Math.min(20, Math.round((sample ? 50000 : 25000) / kbps))) : 6;
+    const rate = kbps ? Math.max(2, Math.min(20, Math.round(25000 / kbps))) : 6;   // ~25 Mbit/s at most, never slower than twice the video
     const limit = (await supportsReadrate()) ? ['-readrate', String(rate)] : [];
-    const done = diag.begin('subtitle-extract', { ref, rate: limit.length ? rate : null, sample: sample ? sample.secs : undefined });
-    // -copyts keeps the file's own times (the seek lands on the subtitle before `from`); -to then stops `secs` past it
-    const span = sample ? { pre: ['-ss', String(sample.from), '-copyts'], post: ['-to', String(sample.from + sample.secs)] } : { pre: [], post: [] };
-    const ff = spawn('ffmpeg', ['-v', 'error', '-nostdin', ...limit, ...span.pre, '-i', url, '-map', `0:s:${n}`, ...span.post, '-flush_packets', '1', '-f', 'webvtt', 'pipe:1'], { stdio: ['ignore', 'pipe', 'ignore'] });
-    let size = 0;
-    const timer = setTimeout(() => ff.kill('SIGKILL'), 30 * 60 * 1000);
+    const end = diag.begin('subtitle-extract', { ref, rate: limit.length ? rate : null, from: job.from });
+    const ff = spawn('ffmpeg', ['-v', 'error', '-nostdin', ...limit, ...(job.from ? ['-ss', String(job.from), '-copyts'] : []), '-i', url, '-map', `0:s:${n}`, '-flush_packets', '1', '-f', 'webvtt', 'pipe:1'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    let rest = '';
+    job.starting = false;
+    job.stop = () => { job.stop = null; ff.kill('SIGKILL'); };
+    // (captions switched off, or something else playing: no reason to go on reading)
+    const watch = setInterval(() => { if (Date.now() - job.asked > 60000 && job.stop && job.run === my) { job.from = null; job.stop(); } }, 10000); watch.unref();
     ff.stdout.setEncoding('utf8');
-    ff.stdout.on('data', (c) => { size += c.length; if (size > 25e6) { ff.kill('SIGKILL'); return; } job.text += c; wake(); });
-    ff.on('error', (e) => { clearTimeout(timer); job.error = e.message; job.done = true; done({ ok: false }); wake(); });
-    ff.on('close', (code) => {
-      clearTimeout(timer);
-      job.done = true;
-      if (code !== 0 && !job.text.startsWith('WEBVTT')) job.error = 'Couldn’t read the subtitles in this file.';
-      done({ ok: !job.error, kb: Math.round(size / 1024) });
-      wake();
-      if (job.error) embeddedSubs.delete(key);
+    ff.stdout.on('data', (c) => {
+      const parts = (rest + c).split('\n\n'); rest = parts.pop();
+      if (job.run !== my) return;
+      for (const p of parts) {
+        const m = /^(?:.*\n)?([\d:.]+) --> ([\d:.]+)[^\n]*\n([\s\S]+)$/.exec(p); if (!m) continue;
+        const x = { start: vttTime(m[1]), end: vttTime(m[2]), text: m[3] }, id = `${m[1]}|${m[3]}`;
+        job.reached = Math.max(job.reached, x.start);
+        if (!job.had.has(id)) { job.had.add(id); job.list.push(x); }
+      }
     });
-  })().catch((e) => { job.error = e.message; job.done = true; embeddedSubs.delete(key); wake(); });
+    const over = (ok, why) => { clearInterval(watch); end({ ok, lines: job.list.length }); if (job.run !== my) return; job.stop = null; job.done = ok && job.from != null; job.error = ok ? null : why; };
+    ff.on('error', (e) => over(false, e.message));
+    ff.on('close', (code) => over(code === 0, 'Couldn’t read the captions in this file.'));
+  })().catch((e) => { job.starting = false; job.error = e.message; job.from = null; });
   return job;
 }
-/** What has been extracted so far (waiting a little for the first cues), and whether that's all of it. */
-async function embeddedVtt(ref, n, sample = null) {
-  const job = embeddedJob(ref, n, sample);
-  const deadline = Date.now() + 15000;
-  while (!job.done && !/-->/.test(job.text) && Date.now() < deadline) await new Promise((r) => { job.waiters.push(r); setTimeout(r, 1000); });
-  if (job.error && !job.text) throw new Error(job.error);
-  return { text: job.text.startsWith('WEBVTT') ? job.text : 'WEBVTT\n\n', complete: job.done };
+/** The file's index, read on its own (well under a megabyte) when the player had no reason to ask for it. true: it's here now. */
+const indexReads = new Set();
+async function readIndex(ref) {
+  const at = mkvsubs.indexAt(ref);
+  if (!at || indexReads.has(ref)) return false;
+  indexReads.add(ref); if (indexReads.size > 200) indexReads.clear();
+  try {
+    const r = await fetch(await checkedUrl(ref), { headers: { range: `bytes=${at}-${at + 16e6}` }, signal: AbortSignal.timeout(15000) });
+    if (r.status !== 206) { r.body && r.body.cancel().catch(() => {}); return false; }
+    const look = mkvsubs.tap(ref, at);
+    for await (const b of r.body) { look(Buffer.from(b)); if (mkvsubs.hasIndex(ref)) break; }   // (leaving the loop ends the request)
+  } catch { return false; }
+  return mkvsubs.hasIndex(ref);
+}
+/** Track `n` from its `after`th line on; `wait`: the file hasn't said yet what it holds. */
+function captionsOf(ref, n, after, t) {
+  const mkv = mkvsubs.isMkv(ref);
+  if (mkv) return mkvsubs.read(ref, n, after) || { kind: '', next: 0, list: [] };
+  if (mkv === null) return { kind: '', next: 0, list: [], wait: true };
+  const job = otherRead(ref, n, t);
+  return { kind: 'text', next: job.list.length, list: job.list.slice(after), error: job.error && !job.list.length ? job.error : undefined };
 }
 
 /** In the desktop app: whether video decoding runs on the graphics chip, and which codecs it can decode there. */
@@ -1044,10 +1068,30 @@ function createServer(port) {
         if (fp) { file.size = fp.size; file.hash = fp.hash; hashed = true; }
       }
       try {
-        const list = await subtitles.listSubtitles(type, id, cfg.nativeLanguage, file);
-        if (st) diag.log('subs.list', { key: `vod:${ref}`, found: list.length, forFile: list.filter((x) => x.match === 'file').length, hashed, ms: Date.now() - t0 });
+        // (the caption service knows titles by their IMDb number; anime goes by another catalog's, which knows the IMDb one of nearly every episode)
+        const known = anime.isKitsuId(id) ? await kitsu.imdb(id).catch(() => null) : { type, id };
+        const list = known ? await subtitles.listSubtitles(known.type, known.id, cfg.nativeLanguage, file) : [];
+        if (st) diag.log('subs.list', { key: `vod:${ref}`, found: list.length, noImdb: known ? undefined : true, forFile: list.filter((x) => x.match === 'file').length, hashed, ms: Date.now() - t0 });
         return list;
       } catch (e) { diag.log('subs.list.fail', { reason: String(e.message).slice(0, 100) }); return []; }
+    },
+    // The caption tracks inside the file that's playing, as the file itself lists them (null until its header went by)
+    async 'GET /api/insubs'(req, q) {
+      const ref = q.get('ref') || ''; if (!/^[0-9a-f]{20}$/.test(ref)) throw new HttpError(400, 'bad ref');
+      const mkv = mkvsubs.isMkv(ref);
+      return { known: mkv !== null, tracks: mkv ? inFile(ref, null, config.loadConfig().nativeLanguage) : null };
+    },
+    // Lines of one of them: the ones after the `after`th; `t`: where the viewer is
+    async 'GET /api/insub'(req, q) {
+      const ref = q.get('ref') || '', n = Number(q.get('n')); if (!/^[0-9a-f]{20}$/.test(ref) || !Number.isInteger(n) || n < 0 || n > 99) throw new HttpError(400, 'bad request');
+      return captionsOf(ref, n, Math.max(0, Number(q.get('after')) || 0), Math.max(0, Number(q.get('t')) || 0));
+    },
+    // When the lines of one of them start: what a downloaded caption is lined up with
+    async 'GET /api/insub/starts'(req, q) {
+      const ref = q.get('ref') || '', n = Number(q.get('n')); if (!/^[0-9a-f]{20}$/.test(ref) || !Number.isInteger(n) || n < 0) throw new HttpError(400, 'bad request');
+      let s = mkvsubs.starts(ref, n);
+      if (s && !s.whole && await readIndex(ref)) s = mkvsubs.starts(ref, n);
+      return s || { whole: false, at: [] };
     },
     async 'GET /api/resume'(req, q) {
       const p = config.loadData().progress[q.get('key')];
@@ -1443,12 +1487,13 @@ function createServer(port) {
           past: Number(sp.get('past')) > 0 ? Number(sp.get('past')) : null, convert: sp.get('convert') === '1' });
       }
       if ((m = /^\/api\/compat\/([0-9a-f]{20})$/.exec(url.pathname)) && req.method === 'GET') return await compatStream(req, res, m[1], parseFloat(url.searchParams.get('t')) || 0, parseFloat(url.searchParams.get('a')) || 0, [1080, 720, 480].includes(Number(url.searchParams.get('q'))) ? Number(url.searchParams.get('q')) : 1080, /^[a-z]{2,3}$/.test(url.searchParams.get('al') || '') ? url.searchParams.get('al') : undefined, url.searchParams.get('tx') === '1');
-      if ((m = /^\/api\/embsub\/([0-9a-f]{20})\/(\d{1,2})\.vtt$/.exec(url.pathname)) && req.method === 'GET') {
-        const from = Math.floor(Number(url.searchParams.get('from')));   // ?from=<s>: a short stretch from there (a timing reference)
-        const sample = Number.isFinite(from) && url.searchParams.has('from') ? { from: Math.max(0, Math.min(from, 86400)), secs: 240 } : null;
-        let vtt; try { vtt = await embeddedVtt(m[1], Number(m[2]), sample); } catch (e) { throw new HttpError(502, e.message); }
-        res.writeHead(200, { 'content-type': 'text/vtt; charset=utf-8', 'cache-control': 'no-store', 'x-complete': vtt.complete ? '1' : '0' });
-        return res.end(vtt.text);
+      if ((m = /^\/api\/insub\/([0-9a-f]{20})\/(\d{1,2})\/(\d{1,6})$/.exec(url.pathname)) && req.method === 'GET') {   // one picture caption, as in the file
+        const b = mkvsubs.picture(m[1], Number(m[2]), Number(m[3])); if (!b) throw new HttpError(404, 'Not found');
+        res.writeHead(200, { 'content-type': 'application/octet-stream', 'cache-control': 'no-store' }); return res.end(b);
+      }
+      if ((m = /^\/api\/insub\/([0-9a-f]{20})\/font\/(\d{1,3})$/.exec(url.pathname)) && req.method === 'GET') {
+        const b = mkvsubs.font(m[1], Number(m[2])); if (!b) throw new HttpError(404, 'Not found');
+        res.writeHead(200, { 'content-type': 'font/ttf', 'cache-control': 'no-store' }); return res.end(b);
       }
       if ((m = /^\/api\/sub\/([0-9a-f]{20})\.vtt$/.exec(url.pathname)) && req.method === 'GET') {
         const vtt = await subtitles.fetchVtt(m[1]);
@@ -1514,7 +1559,8 @@ async function proxyStream(req, res, ref, { track = true } = {}) {
   }
   res.writeHead(up.status, out);
   if (!up.body) return res.end();
-  if (!track) { Readable.fromWeb(up.body).on('error', () => res.destroy()).pipe(res); return; }
+  const subs = mkvsubs.tap(ref, up.status === 206 ? Number((/^bytes (\d+)-/.exec(out['content-range'] || '') || [])[1]) || 0 : 0);
+  if (!track) { Readable.fromWeb(up.body).on('data', subs).on('error', () => res.destroy()).pipe(res); return; }
   // measure what the provider is delivering, compared with what this file needs to play without pauses
   const key = `vod:${ref}`;
   let e = health.entry(key);
@@ -1527,7 +1573,7 @@ async function proxyStream(req, res, ref, { track = true } = {}) {
   e.refs++;
   res.on('close', () => { if (--e.refs <= 0) health.untrack(e); });
   const body = Readable.fromWeb(up.body);
-  body.on('data', (c) => health.countIn(e, c.length)).on('error', () => res.destroy()).pipe(res);
+  body.on('data', (c) => { health.countIn(e, c.length); subs(c); }).on('error', () => res.destroy()).pipe(res);
 }
 
 module.exports = { createServer, newEpisodeCount, compatArgs, continueList, nextEpisode };

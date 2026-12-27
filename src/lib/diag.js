@@ -151,6 +151,11 @@ function summarize(events, sinceMs) {
   // captions: how often a file-matched track was found, and how often timing had to be fixed by hand (the last delay set per video)
   const lists = ev.filter((e) => e.type === 'subs.list');
   if (lists.length) findings.push(`Captions were looked up for ${lists.length} video(s); ${lists.filter((e) => e.forFile > 0).length} had a track made for that exact file${lists.some((e) => !e.hashed) ? ` (${lists.filter((e) => !e.hashed).length} couldn’t be fingerprinted)` : ''}.`);
+  const capsOn = ev.filter((e) => e.type === 'subs.on'), capsShown = ev.filter((e) => e.type === 'subs.lines');
+  if (capsOn.length) {
+    const inside = capsOn.filter((e) => e.source === 'in-file'), of = (k) => inside.filter((e) => e.kind === k).length, wait = capsShown.map((e) => e.ms).sort((a, b) => a - b);
+    findings.push(`Captions were on ${capsOn.length} time(s): ${inside.length} from inside the file (${of('ass')} styled, ${of('pgs') + of('dvd')} pictures), ${capsOn.length - inside.length} downloaded.${wait.length ? ` The file’s own lines were there after ${(wait[wait.length >> 1] / 1000).toFixed(1)} s (slowest ${(wait[wait.length - 1] / 1000).toFixed(1)} s).` : ''}${inside.length > capsShown.length ? ` ${inside.length - capsShown.length} time(s) none had come by before it was changed or closed.` : ''}${counts('subs.styled.fail') ? ` Styled ones couldn’t be drawn ${counts('subs.styled.fail')} time(s) (plain text instead).` : ''}${counts('subs.get.fail') ? ` ${counts('subs.get.fail')} download(s) failed.` : ''}`);
+  }
   const auto = ev.filter((e) => e.type === 'subs.autosync');
   if (auto.length) {
     const n = (f) => auto.filter(f).length;

@@ -123,7 +123,8 @@ async function serve(req, res, key, opts) {
   const ac = new AbortController(); e.aborts.add(ac); e.active++;
   let closed = false;
   res.on('close', () => { closed = true; ac.abort(); });
-  const send = async (buf) => { if (closed) throw new Error('closed'); if (!res.write(buf)) await new Promise((r) => { res.once('drain', r); res.once('close', r); }); };
+  const look = opts.tap ? opts.tap(s) : null;   // (whoever wants to see the bytes that go by: the captions are among them)
+  const send = async (buf) => { if (closed) throw new Error('closed'); if (look) look(buf); if (!res.write(buf)) await new Promise((r) => { res.once('drain', r); res.once('close', r); }); };
   let pos = s;
   try {
     const tailStart = e.tail && !e.tail.error ? e.tail.start : Infinity;

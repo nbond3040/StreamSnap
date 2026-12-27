@@ -18,8 +18,9 @@ test('anime: catalog, dub/sub availability, per-kind stream picks, audio-track c
   t.after(() => mock.kill());
   await new Promise((r) => setTimeout(r, 700));
   process.env.STREAMSNAP_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-anime-home-'));
-  for (const k of ['KITSU', 'KITSU_API', 'TORRENTIO', 'CINEMETA']) process.env[`STREAMSNAP_${k}_URL`] = 'http://127.0.0.1:7961';
+  for (const k of ['KITSU', 'KITSU_API', 'TORRENTIO', 'CINEMETA', 'SUBS']) process.env[`STREAMSNAP_${k}_URL`] = 'http://127.0.0.1:7961';
   const { createServer } = require('../src/server');
+  const kitsu = require('../src/lib/kitsu');
   const app = createServer(7962);
   await new Promise((r) => app.listen(7962, '127.0.0.1', r));
   t.after(() => { app.closeAllConnections(); app.close(); });
@@ -73,8 +74,22 @@ test('anime: catalog, dub/sub availability, per-kind stream picks, audio-track c
   const ja = await get(`/api/probe?ref=${ref}&al=ja`), en = await get(`/api/probe?ref=${ref}&al=en`);
   assert.equal(ja.audioIndex, 0); assert.equal(en.audioIndex, 1); assert.equal(en.mode, 'compat');
   assert.equal(ja.subTracks.length, 1); assert.equal(ja.subTracks[0].lang, 'eng');
-  const vtt = await (await fetch(`${base}/api/embsub/${ref}/0.vtt`)).text();
-  assert.ok(vtt.startsWith('WEBVTT') && vtt.includes('Hello from the subtitles'), vtt.slice(0, 80));
+  assert.equal(ja.subTracks[0].kind, 'text'); assert.equal(ja.subTracks[0].best, true); assert.equal(ja.foreign, true); assert.equal(en.foreign, false);
+  // its lines come from the video on its way to the player, without another request to the file's host
+  assert.deepEqual(await get(`/api/insub?ref=${ref}&n=0`), { kind: '', next: 0, list: [], wait: true });
+  await (await fetch(`${base}/api/stream/${ref}`, { headers: { range: 'bytes=0-' } })).arrayBuffer();
+  const lines = await get(`/api/insub?ref=${ref}&n=0`);
+  assert.deepEqual(lines.list.map((x) => [x.start, x.end, x.text]), [[0.5, 2, 'Hello from the subtitles'], [2.5, 4, 'Second line']]);
+  assert.deepEqual((await get(`/api/insub?ref=${ref}&n=0&after=1`)).list.map((x) => x.text), ['Second line']);
+  const own = await get(`/api/insubs?ref=${ref}`); assert.equal(own.known, true); assert.equal(own.tracks[0].label, 'English');
+  assert.equal((await fetch(`${base}/api/insub?ref=nonsense&n=0`)).status, 400);
+
+  // anime downloads are asked for under the IMDb number and season the catalog gives
+  assert.deepEqual(await kitsu.imdb('kitsu:2:3'), { type: 'series', id: 'tt770001:2:3' });
+  assert.deepEqual(await kitsu.imdb('kitsu:6'), { type: 'movie', id: 'tt770006' });
+  assert.equal(await kitsu.imdb('kitsu:4:1'), null);   // the catalog doesn't say which season: nothing rather than another season's
+  assert.equal((await get('/api/subtitles?type=series&id=kitsu:2:3')).length, 1);
+  assert.equal((await get('/api/subtitles?type=series&id=kitsu:4:1')).length, 0);
 
   // the library and watch history accept Kitsu ids
   assert.equal((await post('/api/library/add', { id: 'kitsu:1', type: 'series', name: 'Mock Anime 1', poster: '', genres: [] })).status, 200);

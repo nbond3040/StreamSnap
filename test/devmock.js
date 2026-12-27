@@ -121,7 +121,7 @@ http.createServer((req, res) => {
   if ((m = /^\/meta\/(anime|series)\/kitsu:(\d+)\.json$/.exec(u.pathname))) {
     const n = +m[2], film = n === 6;
     return json({ meta: { id: `kitsu:${n}`, type: film ? 'movie' : 'series', name: `Mock Anime ${n}`, poster: '', background: '', description: `Anime ${n}.`, genres: ['Action'], releaseInfo: String(2019 + n),
-      videos: film ? [{ id: `kitsu:${n}`, title: 'Film' }] : Array.from({ length: 4 }, (_, i) => ({ id: `kitsu:${n}:${i + 1}`, title: `Episode ${i + 1}`, season: 1, episode: i + 1, released: new Date(Date.now() + (i - 2) * 86400000).toISOString() })) } });
+      imdb_id: `tt77000${n}`, videos: film ? [{ id: `kitsu:${n}`, title: 'Film' }] : Array.from({ length: 4 }, (_, i) => ({ id: `kitsu:${n}:${i + 1}`, title: `Episode ${i + 1}`, season: 1, episode: i + 1, ...(n === 4 ? {} : { imdb_id: 'tt770001', imdbSeason: n, imdbEpisode: i + 1 }), released: new Date(Date.now() + (i - 2) * 86400000).toISOString() })) } });
   }
   if ((m = /\/stream\/anime\/kitsu:(\d+)(?::\d+)?\.json$/.exec(u.pathname))) {
     const n = +m[1], sub = (r) => stream(r, 'SubsPlease', 'anime.mkv'), dub = (r) => stream(r, 'English.Dub', 'anime.mkv'), dual = (r) => stream(r, 'Dual.Audio', 'anime.mkv');

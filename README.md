@@ -54,7 +54,8 @@ The Flatpak builds its own ffmpeg; for the RPM and AppImage install `ffmpeg` (Fe
 - Per-resolution auto-selection (4K / 1080p / 720p / 480p), with alternatives per resolution
 - Native-language filter: Torrentio language flags, release-name fallback, optional multi/dual-audio, English untagged handling
 - Only Real-Debrid-cached streams by default (instant start); CAM/screener releases dropped; HDR policy; oversized-file penalty
-- Built-in player: switch quality mid-playback (swaps the underlying stream and keeps your position), captions off by default with a CC menu, an episode/season sidebar, and an "Up next" countdown at the end of an episode when Autoplay next is on
+- Built-in player: switch quality mid-playback (swaps the underlying stream and keeps your position), captions (see below), an episode/season sidebar, and an "Up next" countdown at the end of an episode when Autoplay next is on
+- Captions: the ones inside an MKV are taken from the video as it passes through on its way to the player (`src/lib/mkvsubs.js`), so they are there at once wherever you jump and cost no extra download. Styled anime captions are drawn as made, with the file's own fonts; Blu-ray and DVD picture captions are shown too. The whole dialogue in your language is picked, not a "Signs & Songs" track (`src/lib/subpick.js`). Downloaded captions are lined up with the lines inside the file when their timing is off. Whether captions are on is remembered; when the sound isn't in your language they come on by themselves
 - Seven colors, each in dark, light or system mode (Settings → Appearance), cover-art "+" to add to your library, and every available stream is shown (labelled with its audio language) when nothing exists in your language
 - Live TV (Settings → Live TV): connect an Xtream Codes IPTV service, browse channels by category, search, favorite, see what's on now, and channel-surf with ↑/↓. Needs ffmpeg; your login stays on the server side and never reaches the page
 - Sync with the phone app (Settings → Phone → Turn on syncing; on the phone Settings → This phone → Connect a computer): your library, your place in movies and shows, what you've watched and your favorite channels are the same on both, removals included; whatever changed last counts. The phone finds the computer on the home network and is connected once with a six-digit code. With several computers the phone carries it from one to the next, along with Home's sections and the order of the menu. There is no account and nothing leaves the house; the two talk without encryption, so use it on a network you trust. Logins and keys are never sent: a favorite channel's provider is only named by a fingerprint
@@ -75,6 +76,7 @@ The Flatpak builds its own ffmpeg; for the RPM and AppImage install `ffmpeg` (Fe
 - Keys, usernames and passwords are encrypted: the key to them is held by the system's password storage (KWallet or GNOME Keyring on Linux, the Windows account on Windows), so `~/.config/streamsnap/config.json` or a copy of it shows none of them. On a computer without password storage they stay in that file, readable only by your account, and Settings → Accounts says so. The window never sees them either way
 
 ## Third-party
+- `public/vendor/jassub`: JASSUB 1.8.8 (libass for the browser), MIT license; the licenses of the libraries inside it (libass, FriBidi, FreeType, HarfBuzz and others) are in `COPYRIGHT` there.
 - `public/vendor/qrcode.js`: QR Code Generator for JavaScript by Kazuhiko Arase, MIT licence (header kept in the file).
 
 ## Test
