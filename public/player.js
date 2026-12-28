@@ -16,6 +16,7 @@ const Player = (() => {
   const ears = Hearing({ log: (type, f) => Diag.log(type, { key: stream ? `vod:${stream.ref}` : '', ...f }) });   // hearing.js: the sound, for lining captions up with it
   const caps = Captions({ video, cur: () => cur(), offset: () => offset, total: () => total(), stream: () => stream, ctx: () => ctx, info: () => info, token: () => token, ears: () => ears, soundAlone });   // captions.js
   const skips = SkipIntro({ button: $('#pSkip'), cur: () => cur(), total: () => total(), seek: (t) => seekTo(t), ears, soundAlone: (from, most) => soundAlone(from, most, true), busy: () => caps.hearing(),   // skipintro.js
+    other: { ears: Hearing({ log: (type, f) => Diag.log(type, { other: true, ...f }) }), find: () => otherEpisode(), spare: () => { const b = video.buffered; return b.length ? offset + b.end(b.length - 1) - cur() : 0; } },
     onEnding: () => { if (skips.song && !offered && !declined && !going && !over) plan = null; } });
   let rest = null, restTimer = null;   // rest: { at } while a long pause has let go of the stream (see goToRest)
   const cur = () => (rest ? rest.at : offset + (video.currentTime || 0));
@@ -278,6 +279,14 @@ const Player = (() => {
       mine.promise = ctx.next.load().then((n) => { if (n && n.picks.length) mine.ready = n; else mine.failed = true; return n; }, (e) => { mine.failed = true; mine.error = e; return null; });
     }
     return ahead.promise;
+  }
+  /** Another episode to compare this one's opening with: the next, or the one before it where there is none. The smallest copies will do,
+   *  as the music is the same. -> { vid, refs } | null */
+  async function otherEpisode() {
+    const c = ctx, i = c.series ? c.series.episodes.findIndex((e) => e.vid === c.vid) : -1, before = i > 0 ? c.series.episodes[i - 1] : null;
+    const n = c.next ? await nextUp() : before ? await c.series.load(before) : null; if (ctx !== c || !n) return null;
+    const kbps = (s) => s.size * 8 / total() / 1000, all = n.picks.flatMap((p) => [p.stream, ...(p.alternatives || [])]).filter((s) => s.size > 0 && s.cached !== false && kbps(s) > 100 && kbps(s) < 15000);
+    return all.length ? { vid: n.key, refs: all.sort((x, y) => x.size - y.size).slice(0, 3).map((s) => s.ref) } : null;
   }
   /** Read what's inside its file too, so that it starts at once: when this one has some seconds in hand, or is loaded to its end. */
   function warmUp() {

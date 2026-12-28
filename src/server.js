@@ -646,14 +646,16 @@ async function compatStream(req, res, ref, t, delay = 0, maxH = 1080, lang, tran
 // (frag_discont: without it an MP4 always says that it starts at 0, wherever in the film that was)
 const hearArgs = (url, info, t, rate = 6) => ['-v', 'error', '-readrate', String(rate), '-ss', String(t), '-i', url, '-map', `0:a:${info.audioIndex || 0}`, '-vn', '-sn', '-c:a', 'libopus', '-b:a', '64k', '-ar', '48000', '-ac', '1',
   '-copyts', '-output_ts_offset', String(CLOCK_LEAD), '-avoid_negative_ts', 'disabled', '-f', 'mp4', '-frag_duration', '1000000', '-movflags', 'empty_moov+default_base_moof+frag_discont', 'pipe:1'];
+/** For another episode's opening: up to 16 times as fast as it plays, and about 25 Mbit/s of the connection (all of the file comes along with its sound). */
+const hearRate = (ref, info) => { const st = streamsByRef.get(ref), kbps = st && st.size && info.duration ? st.size * 8 / info.duration / 1000 : 0; return kbps ? Math.round(Math.max(2, Math.min(16, 25000 / kbps))) : 6; };
 /** The sound alone from `t` seconds on, with the film's own times (see CLOCK_LEAD), small and at a few times the speed of playing: for lining
  *  captions up with the voices of a video that is played as it is (public/hearing.js). */
-async function soundStream(req, res, ref, t, slow) {
+async function soundStream(req, res, ref, t, how) {
   const url = localSrc(ref) ? (await resolveFinal(ref), localSrc(ref)) : await checkedUrl(ref);
   const info = await probe(ref); let closed = false, ff = null; const t0 = Date.now();
   res.on('close', () => { closed = true; if (ff) ff.kill('SIGKILL'); });
   if (closed) return;
-  ff = spawn('ffmpeg', hearArgs(url, info, t, slow ? 3 : 6), { stdio: ['ignore', 'pipe', 'pipe'] });
+  ff = spawn('ffmpeg', hearArgs(url, info, t, how === 'slow' ? 3 : how === 'fast' ? hearRate(ref, info) : 6), { stdio: ['ignore', 'pipe', 'pipe'] });
   let got = false, errText = '';
   ff.stderr.on('data', (d) => { errText = (errText + d).slice(-1000); });
   ff.stdout.once('data', (first) => { got = true; if (closed) return; diag.log('hear.firstbyte', { ref, at: Math.round(t), ms: Date.now() - t0 }); res.writeHead(200, { 'content-type': 'audio/mp4', 'cache-control': 'no-store' }); res.write(first); ff.stdout.pipe(res); });
@@ -1519,7 +1521,7 @@ function createServer(port) {
           from: Number(sp.get('from')) > 0 ? Number(sp.get('from')) : null, carry: sp.get('carry') === '1', live: sp.get('live') === '1',
           past: Number(sp.get('past')) > 0 ? Number(sp.get('past')) : null, convert: sp.get('convert') === '1' });
       }
-      if ((m = /^\/api\/hear\/([0-9a-f]{20})$/.exec(url.pathname)) && req.method === 'GET') return await soundStream(req, res, m[1], Math.max(0, parseFloat(url.searchParams.get('t')) || 0), url.searchParams.get('slow') === '1');
+      if ((m = /^\/api\/hear\/([0-9a-f]{20})$/.exec(url.pathname)) && req.method === 'GET') return await soundStream(req, res, m[1], Math.max(0, parseFloat(url.searchParams.get('t')) || 0), ['slow', 'fast'].find((x) => url.searchParams.get(x) === '1'));
       if ((m = /^\/api\/compat\/([0-9a-f]{20})$/.exec(url.pathname)) && req.method === 'GET') return await compatStream(req, res, m[1], parseFloat(url.searchParams.get('t')) || 0, parseFloat(url.searchParams.get('a')) || 0, [1080, 720, 480].includes(Number(url.searchParams.get('q'))) ? Number(url.searchParams.get('q')) : 1080, /^[a-z]{2,3}$/.test(url.searchParams.get('al') || '') ? url.searchParams.get('al') : undefined, url.searchParams.get('tx') === '1', url.searchParams.get('c') === '1');
       if ((m = /^\/api\/insub\/([0-9a-f]{20})\/(\d{1,2})\/(\d{1,6})$/.exec(url.pathname)) && req.method === 'GET') {   // one picture caption, as in the file
         const b = mkvsubs.picture(m[1], Number(m[2]), Number(m[3])); if (!b) throw new HttpError(404, 'Not found');

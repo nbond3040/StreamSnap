@@ -107,16 +107,19 @@ function Hearing({ log = () => {} } = {}) {
   function follow(about, said) { if (!start()) return false; onTunes = said; worker.postMessage({ show: about }); return true; }
   /** What earlier episodes left behind. */
   const recall = (state) => { if (worker) worker.postMessage({ show: { state } }); };
-  /** The sound alone, of a video that is played as it is: `most` seconds of it from `from` on. */
-  async function fetchFrom(of, from, most, whole) {       // (`whole`: wanted to its end, whoever else has enough of it; no hurry then, the video goes first)
-    stream(of); if (!start() || reading) return;
+  /** The beginning of another episode, to compare this one with: { vid, print } */
+  const beside = (head) => { if (worker) worker.postMessage({ show: { beside: head } }); };
+  /** The sound alone, of a video that is played as it is: `most` seconds of it from `from` on. -> did any come? */
+  async function fetchFrom(of, from, most, whole) {       // (`whole`: wanted to its end, whoever else has enough of it; no hurry then, the video goes first. 'fast': as fast as is reasonable)
+    stream(of); if (!start() || reading) return false; let some = false;
     const me = reading = new AbortController(), upTo = secs + most; me.whole = !!whole;
     try {
-      const r = await fetch(`/api/hear/${of}?t=${Math.floor(from)}${whole ? '&slow=1' : ''}`, { signal: me.signal }); if (!r.ok || !r.body) throw new Error(`the sound answered ${r.status}`);
-      for (const it = r.body.getReader(); secs < upTo;) { const { value, done } = await it.read(); if (done || reading !== me) break; bytes(value); }
+      const r = await fetch(`/api/hear/${of}?t=${Math.floor(from)}${whole === 'fast' ? '&fast=1' : whole ? '&slow=1' : ''}`, { signal: me.signal }); if (!r.ok || !r.body) throw new Error(`the sound answered ${r.status}`);
+      for (const it = r.body.getReader(); secs < upTo;) { const { value, done } = await it.read(); if (done || reading !== me) break; some = true; bytes(value); }
     } catch (e) { if (!me.signal.aborted) log('hear.fetch.fail', { reason: String(e.message).slice(0, 80) }); }
     me.abort(); if (reading === me) reading = null;
+    return some;
   }
-  return { stream, bytes, start, lineUp, follow, recall, fetchFrom, stop: (all) => { if (reading && (all || !reading.whole)) { reading.abort(); reading = null; } }, get reading() { return !!reading; }, forget: () => { forget(); ref = ''; }, get secs() { return secs; }, get broken() { return broken; }, get fed() { return !!read && !reading; } };
+  return { stream, bytes, start, lineUp, follow, recall, beside, fetchFrom, stop: (all) => { if (reading && (all || !reading.whole)) { reading.abort(); reading = null; } }, get reading() { return !!reading; }, forget: () => { forget(); ref = ''; }, get secs() { return secs; }, get broken() { return broken; }, get fed() { return !!read && !reading; } };
 }
 if (typeof module !== 'undefined') module.exports = { Mp4Sound, Hearing };

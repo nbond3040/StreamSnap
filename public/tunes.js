@@ -6,7 +6,7 @@
 
    Show: listens to the beginning and the end of an episode (hearworker.js) and says where the opening and the ending song are:
    - a tune known from earlier episodes is found within its first seconds, long before the viewer gets there, as the video loads ahead;
-   - otherwise the episode is laid over the last ones watched. What two of them have in common for 15 seconds or more is the opening (at the
+   - otherwise the episode is laid over the last ones watched (or, with none yet, over the next one: see skipintro.js). What two of them have in common for 15 seconds or more is the opening (at the
      end: the ending song), and is known from then on.
    Its end counts as known only when it was heard to end, or when the tune was followed for long enough. Not found is said as not found:
    there is no guess in here, so the button is there when it's right and not there otherwise.
@@ -121,6 +121,8 @@ const Tunes = (() => {
     /** What earlier episodes left behind (it may come a moment after the first sound does). */
     function knows({ tunes = [], heads = [], tails = [] }) { known = tunes.slice(); others.intro = heads; others.ending = tails; for (const k of ['intro', 'ending']) looked[k] = against[k] = 0; }
     knows(state);
+    /** The beginning of another episode, listened to next to this one, as far as it has come. */
+    function beside({ vid: v, print }) { if (v === vid) return; others.intro = [{ vid: v, print }, ...others.intro.filter((o) => o.vid !== v)]; looked.intro = against.intro = 0; }
     const range = (kind) => span[kind].map((s) => Math.round(s * RATE)), heard = (a) => { let n = 0; for (let i = 0; i < a.length; i++) if (a[i]) n++; return n; };
     const wants = (t) => Object.values(span).some(([from, to]) => t > from - 1.5 && t < to + 1.5);
     /** The last seconds of it are in: what comes now is looked at and kept as it is, nothing more will follow. */
@@ -174,7 +176,7 @@ const Tunes = (() => {
       }
       return fresh ? { tunes: known.map(({ kind, print, n, vid: v, at }) => ({ kind, print, n, vid: v, at })), heads: others.intro, tails: others.ending } : null;
     }
-    return { add: prints.add, knows, wants, look, kept, get heard() { return { intro: heard(prints.at.subarray(...range('intro'))) / RATE, ending: heard(prints.at.subarray(...range('ending'))) / RATE }; } };
+    return { add: prints.add, knows, beside, wants, look, kept, get heard() { return { intro: heard(prints.at.subarray(...range('intro'))) / RATE, ending: heard(prints.at.subarray(...range('ending'))) / RATE }; } };
   }
 
   // ---- by name ----

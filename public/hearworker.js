@@ -41,7 +41,7 @@ async function work() {
 }
 onmessage = ({ data }) => {
   if (data.config || data.packet) { queue.push(data); work(); return; }
-  if (data.show) { try { if (data.show.vid) show = Tunes.Show(data.show); if (data.show.state && show) { show.knows(Tunes.read(data.show.state)); if (fresh || said) lookForTunes(); } } catch (e) { lost(e); } return; }
+  if (data.show) { try { if (data.show.vid) show = Tunes.Show(data.show); if (data.show.beside && show) { show.beside(Tunes.read({ heads: [data.show.beside] }).heads[0]); lookForTunes(); } if (data.show.state && show) { show.knows(Tunes.read(data.show.state)); if (fresh || said) lookForTunes(); } } catch (e) { lost(e); } return; }
   if (!data.id) return;
   let fit = null; try { fit = ear.lineUp(data.cues, data.near, data.more); if (fit) fit.sure = Speech.sure(fit); } catch (e) { lost(e); }
   postMessage({ id: data.id, secs: ear.secs, fit });
