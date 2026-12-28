@@ -47,7 +47,7 @@ const lines = require('./lines');
 const livetape = require('./livetape');
 const broadcasts = require('./broadcasts');
 const { TsGuard, places } = require('./tsguard');
-const { TsHoles } = require('./tsholes');
+const { TsHoles, since } = require('./tsholes');
 const { PROVIDER_UA } = require('./xtream');
 
 // what each source keeps of what it received (the join is searched in this): a minute, at most 150 MB. (Cut to 64 MB once while looking
@@ -81,6 +81,15 @@ const BY_HAND_MS = 120000;
 const SHUN_MS = { revert: 60000, silent: 20000, ended: 20000, lost: 30000, stalls: 60000, slow: 60000, failed: 180000, placeholder: 3600000 };
 // falling behind real time: the provider still sends, but less broadcast than time passes (seconds lost over the last 2 minutes)
 const SLOW_LAG = 6, SLOW_FOR_MS = 20000;
+// How much more of the broadcast than the player was sent a standby must hold to be worth moving to whatever its line is doing (s); and
+// what the player must have in hand for a copy that is merely slow to be left alone (a move is quick once the other one holds more).
+// Dec 28: moved off a slow copy with 63 s in hand, onto one that needed 9 s for its first picture and was slower still; and back and
+// forth three times in 80 s, once onto a copy known to be 20 s behind, as the player's own request only asked whether it was connected
+const MORE_S = 8, PLENTY_S = 20;
+/** Seconds from moment `b` to moment `a` on one copy's clock; null: not known, or the clock began anew in between. */
+const apart = (a, b) => { if (a == null || b == null) return null; const s = since(a, b) / 90000; return Math.abs(s) < 900 ? s : null; };
+/** The same between two copies: each has a clock of its own, which may stand hours from the other's. */
+const across = (a, b) => (a == null || b == null ? null : since(a, b) / 90000);
 
 // ---------------------------------------------------------------------------------------------------------------------------
 /** One connection to a provider for one channel, read into a ring of what arrived lately. */
@@ -100,17 +109,27 @@ class Source {
    *  over the last 2 minutes (what the player's cushion has lost). Measured right after each arrival, against the best moment of
    *  the last 2 minutes, so the sawtooth of whole segments and the burst of backlog at the start don't count. */
   noteMedia(dur, seq = null) {
-    const now = Date.now();
-    this.lastSeg = seq == null ? null : { seq, at: now, n: this.n };   // (n: what comes after it in the ring)
+    const now = Date.now(), whole = this.via === 'hls';
+    if (whole) this.lastSeg = seq == null ? null : { seq, at: now, n: this.n };   // (n: what comes after it in the ring)
     if (!this.media) this.media = { t0: now, sum: 0, marks: [], slowSince: 0 };
     const m = this.media;
-    m.sum += dur; m.bytes = this.pushed; this.lastSegDur = dur;
+    m.sum += dur; m.bytes = this.pushed; if (whole) this.lastSegDur = dur;
     const lead = m.sum - (now - m.t0) / 1000;
     m.marks.push({ t: now, lead });
     while (m.marks.length > 1 && now - m.marks[0].t > 120000) m.marks.shift();
     this.lag = Math.round((Math.max(...m.marks.map((x) => x.lead)) - lead) * 10) / 10;
     if (this.lag >= 4) m.slowSince = m.slowSince || now; else if (this.lag < 2) m.slowSince = 0;
   }
+  /** Seconds of broadcast received per second over the last 45 s or so (1: it keeps up); null: not known yet. */
+  pace(now = Date.now()) {
+    const l = this.media ? this.media.marks : []; if (l.length < 2) return null;
+    const end = l[l.length - 1], from = l.filter((x) => now - x.t >= 45000).pop() || l[0], s = (end.t - from.t) / 1000;
+    if (s < 15) return null;
+    const late = now - end.t > ((this.lastSegDur || 0) + 3) * 1000 ? (now - end.t) / 1000 : 0;   // (the next piece is overdue: that counts)
+    return Math.round((end.lead - from.lead + s) / (s + late) * 100) / 100;
+  }
+  /** How far on it is, on the stream's own clock: the last it received of this connection. */
+  get clock() { for (let i = this.ring.length - 1; i >= 0 && this.ring[i].epoch === this.epoch; i--) if (this.ring[i].c != null) return this.ring[i].c; return null; }
   /** Receiving right now, not just lately: the next HLS segment isn't overdue (one whose last segment came 15 s ago, with 11 s
    *  segments, has stopped too), it isn't falling behind real time, and a .ts stream sent something in the last 4 s. When the
    *  playing copy goes quiet, a standby that is only "healthy" (data within a segment and 5 s) may be going quiet with it: both
@@ -131,6 +150,8 @@ class Source {
   watchHoles(buf) {
     if (!this.holes || this.holes.epoch !== this.epoch) { this.tellHoles(); this.holes = Object.assign(new TsHoles({ onHole: (h) => { const t = this.holes.told; t.n++; t.s += h.gap; } }), { epoch: this.epoch, told: { n: 0, s: 0, at: 0 } }); }
     this.holes.push(buf);
+    // (a continuous stream has no segments to go by: how much broadcast came in is read off its clock. It was never seen to fall behind)
+    if (this.via !== 'hls') { const s = this.holes.span - (this.holes.counted || 0); if (s >= 2) { this.holes.counted = this.holes.span; this.noteMedia(s); } }
     const t = this.holes.told;
     if (t.n && Date.now() - t.at > 60000) this.tellHoles();
   }
@@ -167,8 +188,11 @@ class Source {
     this.pushed += buf.length;
     const e = { n: this.n++, t: now, mt: Number.isFinite(mt) ? mt : now, buf, epoch: this.epoch, end: this.pushed };
     this.ring.push(e); this.ringBytes += buf.length;
-    this.watchHoles(buf);
-    while (this.ring.length > 2 && (now - this.ring[0].t > RING_MS || this.ringBytes > (this.role === 'active' ? RING_WATCHED : RING_MAX))) this.ringBytes -= this.ring.shift().buf.length;
+    this.watchHoles(buf); e.c = this.holes.clock;
+    // (the one standing by keeps what the viewer hasn't been sent yet for longer: with the copy playing a minute behind, half a minute of
+    // the game was gone when playing moved here)
+    const old = (x) => now - x.t > RING_MS && !(this.need != null && (apart(x.c, this.need) ?? -Infinity) > -22);
+    while (this.ring.length > 2 && (old(this.ring[0]) || this.ringBytes > (this.role === 'active' ? RING_WATCHED : RING_MAX))) this.ringBytes -= this.ring.shift().buf.length;
     if (this.onData) this.onData(this, e);
     this.wake();
   }
@@ -197,6 +221,11 @@ class Source {
    *  25 s of what the viewer got, and copying all 45 s for each of up to six tries made hundreds of MB of copies per join. */
   epochBytes(recentMs = 0) {
     const now = Date.now(), e = this.ring.filter((x) => x.epoch === this.epoch && (!recentMs || now - x.t <= recentMs));
+    return { first: e.length ? e[0].n : this.n, buf: Buffer.concat(e.map((x) => x.buf)) };
+  }
+  /** The same for the stretch around a moment on its clock: what a join is looked for in, when it's known about where that is. */
+  bytesNear(clock) {
+    const e = this.ring.filter((x) => { const s = x.epoch === this.epoch ? apart(x.c, clock) : null; return s != null && s > -20 && s < 12; });
     return { first: e.length ? e[0].n : this.n, buf: Buffer.concat(e.map((x) => x.buf)) };
   }
   /** Entry number and offset of byte `pos` counted from entry `first`. */
@@ -358,9 +387,10 @@ class Session {
     this.opts = { backlog, delayMs, maxH, maxFps, vsr, vsrSkip, reencode };   // vsr: '' | 'ultra' | 'streaming' (RTX Video Super Resolution, lib/vsr.js)
     this.active = null; this.standby = null; this.pipe = null; this.lastPipe = null; this.switchNote = null;
     this.bad = new Map();            // channel id -> until when it's passed over here (SHUN_MS)
-    // the latest comparison per standby (what they say about each other is kept in lib/broadcasts.js): { vs, at, same, delta } (delta: how
-    // much later the standby receives the same moment, ms, used to join by the clock more precisely when the sound can't be matched)
+    // the latest comparison per standby (what they say about each other is kept in lib/broadcasts.js): { vs, at, same, aheadBy }
     this.lines = new Map(); this.differs = new Map(); this.lining = false;
+    this.clocks = new Map();         // "x|y" -> how far copy x's clock stands from copy y's at the same moment of the broadcast (s)
+    this.all = new Set();            // every connection of this tune, so none is ever left running unseen
     this.slowAt = 0; this.rotatedAt = 0; this.switchedAt = 0;
     this.handAt = 0; this.backAt = 0; this.standIn = null;   // when the viewer last moved by hand; the last way back from a stand-in, and from which
     // lip-sync between copies: av = standby id -> { vs, rel, at } (how much later its sound sits against its picture than the active's,
@@ -379,7 +409,7 @@ class Session {
   }
   /** A connection to one of the copies. What the one being watched sends goes on the tape too (lib/livetape.js). */
   source(id, role = 'active') {
-    const s = new Source(this.cfg, id, { backlog: this.opts.backlog, extra: this.extra, role });
+    const s = new Source(this.cfg, id, { backlog: this.opts.backlog, extra: this.extra, role }); this.all.add(s);
     s.onData = (src, e) => { if (src === this.active && this.tape && !this.closed) { this.tape.add(src, e); if (this.tape.failed) this.tape = null; } };
     return s;
   }
@@ -415,6 +445,42 @@ class Session {
   }
   shun(id, why) { if (SHUN_MS[why] && !(homenet.recent() && !['revert', 'placeholder'].includes(why))) this.bad.set(id, Math.max(this.bad.get(id) || 0, Date.now() + SHUN_MS[why])); }
   shunned(id) { return (this.bad.get(id) || 0) > Date.now(); }
+  /** A connection that is neither what plays nor what stands by is hung up. (Dec 28: the player asked to move just as its copy was being
+   *  reconnected, both were done, and the copy moved to went on downloading for five minutes with nobody watching. Its provider then
+   *  counted two connections, refused both by turns, and what did play stalled for as long.) */
+  sweep(now = Date.now()) {
+    for (const s of this.all) {
+      if (s.closed) this.all.delete(s);
+      else if (s === this.active || s === this.standby) s.strayAt = 0;
+      else if (!s.strayAt) s.strayAt = now;
+      else if (now - s.strayAt > 3000) { diag.log('live.stray', { key: s.key, state: s.state }); s.close(); this.all.delete(s); }
+    }
+  }
+  /** How far copy x's clock stands from copy y's at the same moment (s); null: never compared. */
+  clockGap(x, y) { if (x === y) return 0; const d = this.clocks.get(`${x}|${y}`), r = this.clocks.get(`${y}|${x}`); return d != null ? d : r != null ? -r : null; }
+  noteClocks(x, y, d) { if (x === y || !Number.isFinite(d)) return; this.clocks.delete(`${y}|${x}`); this.clocks.set(`${x}|${y}`, d); }
+  /** Where copy `s` shows what the player was sent last, on its own clock; null: not known. */
+  spotOn(s, prev = this.pipe || this.lastPipe) {
+    const d = s && prev && prev.lastC != null && !prev.run ? this.clockGap(s.id, prev.src.id) : null;
+    return d == null ? null : (((prev.lastC + Math.round(d * 90000)) % 2 ** 33) + 2 ** 33) % 2 ** 33;
+  }
+  /** How many seconds of the broadcast copy `s` holds beyond what the player was sent last (below 0: it isn't there yet); null: not known. */
+  reach(s) { const at = this.spotOn(s), r = at == null ? null : apart(s.clock, at); return r == null ? null : Math.round(r * 10) / 10; }
+  /** Worth moving to when the copy playing has stopped: it's receiving right now, or holds more than the player was sent anyway. */
+  useful(s) { return !!s && (s.fresh() || (s.healthy() && (this.reach(s) ?? 0) >= MORE_S)); }
+  /** Why moving to the standby wouldn't pay, with the copy playing slow but alive; '' when it would.
+   *  @param low  the player is about to run out */
+  staying(a, s, low = false) {
+    if (!s) return 'no standby';
+    if (!s.healthy()) return 'standby not receiving';
+    if (!this.canTake(s.id)) return this.sameAsActive(s.id) === false ? 'standby is a different broadcast' : 'standby not compared yet';
+    const more = this.reach(s), steady = s.fresh() && s.lag < 2;
+    if (more == null) return steady ? '' : !s.fresh() ? 'standby not receiving' : `standby behind too (${s.lag} s)`;
+    if (more >= MORE_S || (more >= 2 && (steady || (s.pace ? s.pace() : 0) >= 0.9))) return '';
+    // It's no further on: what was seen would come again. Only where the alternative is a picture that stops, and this one does keep up
+    if (low && steady && more > -30 && (a.state !== 'live' || a.quiet() > a.silentMs() || (a.pace() ?? 1) < 0.8)) return '';
+    return more < 2 ? `standby not ahead (${more} s)` : `standby behind too (${s.lag} s)`;
+  }
   /** Does channel `id` carry the same broadcast as what's playing? true / false / null (not known). */
   sameAsActive(id) { return this.active ? this.sameAs(id, this.active.id) : null; }
   sameAs(x, y) { return broadcasts.same(x, y); }
@@ -423,7 +489,7 @@ class Session {
     if (this.closed) return;
     this.closed = true; clearInterval(this.timer); for (const f of this.unwatch) f();
     if (this.pipe) this.pipe.kill();
-    for (const s of [this.active, this.standby]) if (s) s.close();
+    for (const s of new Set([this.active, this.standby, ...this.all])) if (s) s.close();
     if (this.tape) this.tape.close();
     sessions.delete(this.sid);
     const busy = new Set([...sessions.values()].flatMap((x) => [x.active, x.standby]).filter(Boolean).map((x) => x.p));
@@ -450,7 +516,7 @@ class Session {
   holdQuiet(a, now) {
     const left = this.playerBuffer(), seg = (a.lastSegDur || a.target || 6) * 1000, sb = this.standby;
     // (no other copy ready: a segmented channel goes on asking by itself, from where it broke off, and a new connection does no better)
-    const alone = a.via === 'hls' && !(sb && sb.fresh() && this.canTake(sb.id));
+    const alone = a.via === 'hls' && !(this.useful(sb) && this.canTake(sb.id));
     if (!(left != null && (alone ? left > 12 && a.quiet(now) < GIVE_UP_MS : left > 20 && a.quiet(now) < a.silentMs() + seg))) return false;
     if (!a.heldSince) { a.heldSince = now; diag.log('live.quiet.wait', { key: a.key, secs: Math.round((now - a.lastData) / 1000), buffered: Math.round(left) }); }
     return true;
@@ -535,7 +601,7 @@ class Session {
       if (src.placeholder && this.standby && this.standby.state === 'connecting') { const t0 = Date.now(); while (this.standby && this.standby.state === 'connecting' && Date.now() - t0 < 8000) await this.standby.wait(1000); }
       // (receiving now, not only lately: one going quiet with it would just stop too; reconnecting this one is the better bet then)
       // (only onto a copy known to carry this broadcast: else this one is reconnected, and the standby waits for DRY_MS)
-      if (this.standby && (this.standby.fresh() || (src.placeholder && this.standby.healthy())) && (src.placeholder || this.canTake(this.standby.id))) this.promote(src.placeholder ? 'placeholder' : 'ended');
+      if (this.standby && (this.useful(this.standby) || (src.placeholder && this.standby.healthy())) && (src.placeholder || this.canTake(this.standby.id))) this.promote(src.placeholder ? 'placeholder' : 'ended');
       // only a placeholder here, and nothing else ready: say so (the player moves on to the game's next feed)
       else {
         if (this.standby && this.standby.fresh()) this.hold(src, 'standby not known to carry this broadcast');
@@ -647,7 +713,7 @@ class Session {
   earlySwitch(a, now) {
     const sb = this.standby, buf = this.playerBuffer(), quiet = now - a.lastData;
     const after = a.via === 'hls' && a.target ? (a.target + 2) * 1000 : 4000;
-    if (!sb || !sb.fresh() || quiet < after || buf == null || buf >= 15 || now - this.switchedAt < 30000 || this.byHand(now) || !this.canTake(sb.id)) return false;
+    if (!this.useful(sb) || quiet < after || buf == null || buf >= 15 || now - this.switchedAt < 30000 || this.byHand(now) || !this.canTake(sb.id)) return false;
     diag.log('live.early', { key: a.key, quietS: Math.round(quiet / 1000), buffered: Math.round(buf), said: Math.round(this.buffered.s), saidS: Math.round((now - this.buffered.at) / 1000), standby: sb.key });
     blame(a.p, 'silent');
     return this.switchTo('silent');
@@ -690,13 +756,24 @@ class Session {
     this.error = null;
     for (;;) {
       const src = this.active;
-      src.patience = again || !(await this.nextCopies(src, tried, left())).length ? 3 : 1;   // (nothing else to go to: this one is asked patiently)
+      // Playing went to another copy while this one was being asked (the player ran low, or the viewer asked): that one stands, and it is
+      // the one to wait for. (Going on here put a third copy in its place, and left it running: see sweep())
+      const moved = async () => {
+        if (this.active === src || this.closed) return false;
+        const s = this.active; diag.log('live.connect.moved', { from: src.key, to: s.key, state: s.state });
+        if (s.state === 'connecting') await s.wait(live.FIRST_BYTE_MS());
+        return true;
+      };
+      const others = (await this.nextCopies(src, tried, left())).length;
+      if (await moved()) { if (this.active.state === 'live') return true; continue; }
+      src.patience = again || !others ? 3 : 1;   // (nothing else to go to: this one is asked patiently)
       if (again) src.patience = 2;
       if (await src.open()) {
         for (const e of tried.values()) if (e.kind === 'network' && providers.providerOf(e.id) !== src.p) blame(providers.providerOf(e.id), 'fail');
         return true;
       }
       if (this.closed) return false;
+      if (await moved()) { if (this.active.state === 'live') return true; continue; }
       // this computer has no internet: no copy can be had, and none is to blame. The same one is asked again as soon as it's back, for as
       // long as the player has a picture to show
       if (src.error && src.error.home) {
@@ -710,6 +787,7 @@ class Session {
       const errors = [...tried.values()], e = tried.get(src.id);
       let next = e.kind === 'closed' && ahead > 8 ? undefined : (await this.nextCopies(src, tried, left()))[0];
       if (this.closed) return false;
+      if (await moved()) { if (this.active.state === 'live') return true; continue; }
       if (next == null && !again && errors.length > 1 && errors.every((x) => x.kind === 'refused')) { again = true; tried.clear(); next = errors[0].id; }
       if (next == null) {
         if (this.played) this.hold(src, `no copy of it can be had (${e.kind})`);
@@ -719,7 +797,7 @@ class Session {
       }
       const sb = this.standby;
       diag.log('live.failover', { from: `live:${src.id}`, to: `live:${next}`, why: e.kind, standby: !!sb && sb.id === next, played: this.played, tier: this.tier(next), otherProvider: providers.providerOf(next) !== src.p });
-      if (sb && sb.id === next && sb.fresh()) { this.promote(e.kind); return true; }
+      if (sb && sb.id === next && this.useful(sb)) { this.promote(e.kind); return true; }
       if (sb && (sb.id === next || sb.p === providers.providerOf(next))) { sb.close(); this.standby = null; }   // (its connection is wanted)
       src.close(); this.shun(src.id, e.kind === 'placeholder' ? 'placeholder' : 'failed');
       this.active = this.source(next);
@@ -754,7 +832,7 @@ class Session {
     for (const [i, id] of [...new Set([this.want, this.primary, ...this.alts])].entries()) {
       const p = providers.providerOf(id);
       if ((from && id === from.id) || tried.has(id) || !configured.has(p) || p === this.avoid) continue;
-      const ready = !!this.standby && this.standby.id === id && this.standby.fresh(), tier = this.tier(id);
+      const ready = !!this.standby && this.standby.id === id && this.useful(this.standby), tier = this.tier(id);
       // (a "coming up" card seen a moment ago; not for a channel that was playing until a moment ago: that one was closed by mistake)
       if (!ready && chanquality.placeholderSince(id, 600000) && !livedLately(id)) continue;
       if (!ready && (await room(p)) < 1) continue;
@@ -783,17 +861,20 @@ class Session {
       return { n: src.epochStart, off: 0, overlap: 0, how: 'next' };
     }
     const t0 = Date.now();
-    let alignMs = 0, tries = 0;
+    let alignMs = 0, tries = 0, looked = false;   // (looked: around where it should be)
     // known to carry a different broadcast: searching would only cost seconds of the player's cushion (7.7 s once)
     const known = prev.src !== src ? this.sameAs(src.id, prev.src.id) : null;
+    // About where it is in the new copy, by the two clocks. The sound is looked for around there: a copy that was 40 s ahead had the place
+    // further back than the half minute looked at, and was joined by the clock, 15 s early or late
+    const spot = this.spotOn(src, prev), near = () => (spot != null && (apart(src.clock, spot) ?? -1) > 1 ? src.bytesNear(spot) : null);
     for (; tries < 6 && !this.closed && known !== false && Date.now() - t0 < budget; tries++) {
-      const { first, buf } = src.epochBytes(JOIN_MS);
+      const n0 = near(), at0 = n0 && n0.buf.length > 400_000 ? n0 : null, { first, buf } = at0 || src.epochBytes(JOIN_MS), end = src.ring.filter((x) => x.epoch === src.epoch && x.c != null && (!at0 || apart(x.c, spot) < 12)).pop(); looked = !!at0;
       const ta = Date.now();
       const j = buf.length > 400_000 ? await align.joinPoint(tail, buf, { room: this.passes(src) ? Math.min(20, (ahead || 0) - (Date.now() - t0) / 1000 - 3) : 0 }).catch(() => null) : null;
       alignMs += Date.now() - ta;
       if (j && j.aheadBy >= 0.5) {
         const at = src.locate(first, j.pos);
-        if (prev.src !== src) this.lineUp(src.id, prev.src.id, true);
+        if (prev.src !== src) { this.lineUp(src.id, prev.src.id, true); const c = end ? across(end.c, prev.lastC) : null; if (c != null) this.noteClocks(src.id, prev.src.id, c - j.aheadBy); }
         diag.log('live.join', { key: src.key, how: 'sound', overlap: j.overlap, score: j.score, aheadBy: j.aheadBy, ms: Date.now() - t0, alignMs, tries, tailMB: Math.round(tail.length / 1e5) / 10, mb: Math.round(buf.length / 1e5) / 10, sameSource: prev.src === src });
         return { ...at, overlap: j.overlap, how: 'sound' };
       }
@@ -801,8 +882,19 @@ class Session {
       // (only while it's receiving: one that has stopped never gets there)
       const left = budget - (Date.now() - t0);
       if (j && left > 500 && src.fresh()) { await src.wait(Math.min(5000, left, (0.6 - j.aheadBy) * 1000 + 500)); continue; }
-      if (!j && tries < 1 && src.state === 'live' && buf.length < 2_000_000 && left > 3000) { await src.wait(3000); continue; }   // too little yet
+      if (!j && !looked && tries < 1 && src.state === 'live' && buf.length < 2_000_000 && left > 3000) { await src.wait(3000); continue; }   // too little yet
       break;
+    }
+    // Not there. With nothing to say where to look: the half minute before the newest one, once. Where the clocks said it and were wrong
+    // (one began anew in the meantime): the newest half minute after all
+    if ((looked || spot == null) && known !== false && !this.closed && Date.now() - t0 < budget) {
+      const now = Date.now(), e = src.ring.filter((x) => x.epoch === src.epoch && now - x.t < (looked ? JOIN_MS : 2 * JOIN_MS) && (looked || now - x.t > JOIN_MS - 12000)), buf = Buffer.concat(e.map((x) => x.buf));
+      const j = buf.length > 400_000 && (looked || now - e[0].t > JOIN_MS) ? await align.joinPoint(tail, buf, { room: this.passes(src) ? Math.min(20, (ahead || 0) - (now - t0) / 1000 - 3) : 0 }).catch(() => null) : null;
+      if (j && j.aheadBy >= 0.5) {
+        if (prev.src !== src) { this.lineUp(src.id, prev.src.id, true); const c = across(e[e.length - 1].c, prev.lastC); if (c != null) this.noteClocks(src.id, prev.src.id, c - j.aheadBy); }
+        diag.log('live.join', { key: src.key, how: 'sound', again: looked ? 'newest' : 'older', overlap: j.overlap, score: j.score, aheadBy: j.aheadBy, ms: Date.now() - t0 });
+        return { ...src.locate(e[0].n, j.pos), overlap: j.overlap, how: 'sound' };
+      }
     }
     // No match: the same connection carries on from the byte after the last one sent; another source joins by the clock.
     if (prev.src === src && prev.epoch === src.epoch && prev.cursor.n >= src.base) {
@@ -810,25 +902,23 @@ class Session {
       diag.log('live.join', { key: src.key, how: 'continue', ms: Date.now() - t0, ...(back ? { overlap: back.overlap } : {}) });
       return back ? { ...back, how: 'continue' } : { ...prev.cursor, overlap: 0, how: 'continue' };
     }
-    // by the clock: what arrived when the last of the old one was sent, shifted by how much later this copy gets the same moment
-    // when the background check measured it (the same broadcast, lately)
-    const ln = this.lines.get(src.id), shift = ln && ln.same && ln.vs === prev.src.id && Date.now() - ln.at < 180000 && Number.isFinite(ln.delta) ? ln.delta : 0;
-    // (by when each piece was broadcast, not when it arrived: a reconnected copy's first 30 s arrive in one burst, and joining by
-    // arrival started at the burst's beginning, replaying 10-20 s the viewer had seen, again at every reconnect)
-    const lastMt = (prev.lastMt != null ? prev.lastMt : prev.lastSentAt || Date.now()) + shift;
-    const mine = (x) => x.epoch === src.epoch;
+    // By the clock: the streams' own, where the two copies have been compared; else by when each piece was broadcast, as the playlists say.
+    // (Not by when it arrived: a reconnected copy's first 30 s arrive in one burst, and joining by arrival started at the burst's
+    // beginning, replaying 10-20 s the viewer had seen, again at every reconnect)
+    const lastMt = prev.lastMt != null ? prev.lastMt : prev.lastSentAt || Date.now();
+    const mine = (x) => x.epoch === src.epoch, after = (x) => { const s = spot != null ? apart(x.c, spot) : null; return s != null ? s : (x.mt - lastMt) / 1000; };   // (s past where the old one ended)
     // the copy hasn't reached that moment yet (it runs further behind): wait for it while the player's cushion allows, rather than
     // start it earlier and repeat
     for (;;) {
       const newest = src.ring.filter(mine).slice(-1)[0];
       const left = budget - (Date.now() - t0);
-      if (!newest || newest.mt >= lastMt - 500 || left < 1000 || !src.fresh() || this.closed) break;
-      await src.wait(Math.min(left - 500, lastMt - newest.mt + 500, 5000));
+      if (!newest || after(newest) >= -0.5 || left < 1000 || !src.fresh() || this.closed) break;
+      await src.wait(Math.min(left - 500, -after(newest) * 1000 + 500, 5000));
     }
-    const e = src.ring.find((x) => mine(x) && x.mt >= lastMt - 500) || src.ring.filter(mine).slice(-1)[0];
+    const e = src.ring.find((x) => mine(x) && after(x) >= -0.5) || src.ring.filter(mine).slice(-1)[0];
     const back = e ? this.stepBack(src, e.end - e.buf.length, (ahead || 0) - (Date.now() - t0) / 1000) : null;
-    diag.log('live.join', { key: src.key, how: 'clock', ms: Date.now() - t0, ...(back ? { overlap: back.overlap } : {}), ...(known === false ? { known: 'different broadcast' } : {}), ...(shift ? { shiftMs: Math.round(shift) } : {}),
-      ...(e ? { gapS: Math.round((e.mt - lastMt) / 100) / 10 } : {}) });
+    diag.log('live.join', { key: src.key, how: 'clock', ms: Date.now() - t0, ...(back ? { overlap: back.overlap } : {}), ...(known === false ? { known: 'different broadcast' } : {}), ...(spot != null ? { compared: true } : {}),
+      ...(e ? { gapS: Math.round(after(e) * 10) / 10 } : {}) });
     return back ? { ...back, how: 'clock' } : { n: e ? e.n : src.n, off: 0, overlap: 0, how: 'clock' };
   }
 
@@ -836,8 +926,8 @@ class Session {
     if (this.closed || res.destroyed || this.response !== res) return res.destroy();
     const note = carried !== undefined ? carried : this.switchNote; this.switchNote = null;
     this.past = !!at.run;
-    this.pipe = new Pipe(this, res, src, at, note);
-    this.lastPipe = this.pipe;
+    const before = this.lastPipe, p = this.pipe = this.lastPipe = new Pipe(this, res, src, at, note);
+    p.unheard = () => { if (this.lastPipe === p) { this.lastPipe = before; if (note && !this.switchNote) this.switchNote = note; } };
   }
 
   /** Make the standby the active source. keepOld: the old one still works (a better picture, or the viewer's choice): it stays
@@ -919,6 +1009,7 @@ class Session {
     if (this.closed) return;
     const now = Date.now();
     if (this.detachedAt && now - this.detachedAt > 10000 && now > (this.keepUntil || 0)) { diag.log('live.session.end', { key: `live:${this.primary}`, why: 'player gone' }); return this.close(); }
+    this.sweep(now);
     const a = this.active;
     if (!a || !(this.pipe || this.past || now < (this.keepUntil || 0)) || this.busy) return;
     // Nothing comes in when it should: is it this computer's own internet? While it is, everything stays as it stands. The connections go
@@ -930,7 +1021,7 @@ class Session {
     try {
       // the viewer is in the past (or paused), so nobody asks for the channel when its connection ends: it's opened again here, for the tape
       const alone = this.past || (now < (this.keepUntil || 0) && (!this.pipe || this.pipe.finishing));
-      if (alone && ['ended', 'failed'].includes(a.state) && !(this.standby && this.standby.fresh() && this.canTake(this.standby.id))) {
+      if (alone && ['ended', 'failed'].includes(a.state) && !(this.useful(this.standby) && this.canTake(this.standby.id))) {
         if (now < (this.reopenAt || 0)) return;
         this.reopens = now - (this.reopenAt || 0) < 60000 ? (this.reopens || 0) + 1 : 0; this.reopenAt = now + Math.min(30000, 3000 * 2 ** this.reopens);
         diag.log('live.reopen', { key: a.key, was: a.state, tape: true });
@@ -943,7 +1034,7 @@ class Session {
       if (this.dryFrom && a.state === 'live' && now - a.lastData < 1500) this.dryFrom = 0;
       if (a.state === 'live' && a.quiet(now) > a.silentMs() && !this.holdQuiet(a, now)) {
         if (a.heldSince) { diag.log('live.quiet.gaveup', { key: a.key, quietS: Math.round((now - a.lastData) / 1000), heldS: Math.round((now - a.heldSince) / 1000), buffered: Math.round(this.playerBuffer() || 0) }); a.heldSince = 0; }
-        const sb = this.standby, fresh = !!(sb && sb.fresh());
+        const sb = this.standby, fresh = this.useful(sb);
         diag.log('live.source.silent', { key: a.key, secs: Math.round((now - a.lastData) / 1000), via: a.via, standby: sb ? (fresh ? 'receiving' : sb.healthy() ? 'quiet too' : sb.state) : null });
         blame(a.p, 'silent');
         if (!homenet.recent()) live.noteQuiet(a.key, a.via);
@@ -956,22 +1047,17 @@ class Session {
         const sb = this.standby;
         if (!(sb && this.canTake(sb.id) && this.switchTo(a.state))) { if (sb) this.hold(a, 'standby not known to carry this broadcast'); this.endPipe(); }
       } else if (a.slow() && !this.byHand(now) && (now - this.slowAt > 90000 || (this.slowSoon && now - this.slowLook > 5000))) {
-        // still sending, but slower than the broadcast plays: move to a standby that keeps up (the slow one stays as the standby).
-        // A standby known to carry a different broadcast only once it's getting serious (the jump in the game is worth it then).
-        // Only when it pays: the standby is receiving now and keeping up, isn't behind what the viewer has (when measured), and the
-        // player's cushion is getting short (or the lag serious). A switch is a join, and joins are where streams died: 18 slow
-        // switches started two of the four reconnect storms in the Dec 13 report, mostly at a lag of about 6 s with 20+ s buffered.
-        const s = this.standby, ln = s && this.lines.get(s.id), buf = this.playerBuffer();
-        const ahead = ln && ln.vs === a.id && now - ln.at < 180000 && Number.isFinite(ln.aheadBy) ? ln.aheadBy : null;
-        const why = !s ? 'no standby' : !s.fresh() ? 'standby not receiving' : s.lag >= 2 ? `standby behind too (${s.lag} s)`
-          : !this.canTake(s.id) ? (this.sameAsActive(s.id) === false ? 'standby is a different broadcast' : 'standby not compared yet')
-          : ahead != null && ahead < 1 ? `standby not ahead (${ahead} s)`
-          : buf != null && buf >= 15 && a.lag < 10 ? `player has ${Math.round(buf)} s buffered` : '';
+        // still sending, but slower than the broadcast plays: move to the standby (the slow one stays, as the standby), but only when it
+        // pays: that one holds more of the broadcast than the player has, or keeps up where this one doesn't (staying()), and the player's
+        // cushion is getting short. A switch is a join, and joins are where streams died: 18 slow switches started two of the four
+        // reconnect storms in one report, mostly at a lag of about 6 s with 20+ s buffered.
+        const s = this.standby, buf = this.playerBuffer(), more = s ? this.reach(s) : null;
+        const why = this.staying(a, s) || (buf != null && buf >= PLENTY_S ? `player has ${Math.round(buf)} s buffered` : '');
         const ok = !why, first = now - this.slowAt > 90000;
         // (not worth moving for yet: looked at again every 5 s, as the player's cushion drains. It was 90 s, and ran out in between)
         this.slowLook = now; this.slowSoon = !ok && !!s;
         if (first || ok) this.slowAt = now;
-        if (first || ok) diag.log('live.slow', { key: a.key, lag: a.lag, via: a.via, standby: s ? s.key : null, switching: ok, ...(why && s ? { why } : {}), ...(ahead != null ? { ahead } : {}) });
+        if (first || ok) diag.log('live.slow', { key: a.key, lag: a.lag, via: a.via, standby: s ? s.key : null, switching: ok, ...(why && s ? { why } : {}), ...(more != null ? { ahead: more } : {}), ...(buf != null ? { buffered: Math.round(buf) } : {}) });
         if (first) blame(a.p, 'slow');
         if (ok) this.switchTo('slow', true);
       }
@@ -984,6 +1070,8 @@ class Session {
       }
       // how long the standby has been receiving steadily (keeping up): a copy left in trouble is only gone back to once it has for a while
       if (this.standby) { const sb2 = this.standby; if (sb2.fresh() && sb2.lag < 2) sb2.goodSince = sb2.goodSince || now; else sb2.goodSince = 0; }
+      if (this.standby) this.standby.need = this.past ? null : this.spotOn(this.standby, this.pipe);
+      if (now - (this.toldAt || 0) > 60000) { this.toldAt = now; this.tell(a, this.standby).catch(() => {}); }
       // compare the standby with what the viewer gets, in the background (its own pace: it decodes sound)
       if (this.standby && !this.lining) this.checkLineup().catch(() => {});
       if (!this.standby && a.firstData && now - a.firstData > 4000 && a.settled && now - this.standbyAt > 8000) { this.standbyAt = now; this.startStandby().catch(() => {}); }
@@ -1006,6 +1094,15 @@ class Session {
         }
       }
     } finally { this.busy = false; }
+  }
+
+  /** For the report, once a minute: how each copy is doing, what the player has in hand, and how well the Wi-Fi comes in. (Both slow at
+   *  once points at this end, or at where both get it from; one alone, at that provider.) */
+  async tell(a, s) {
+    const of = (x) => ({ via: x.via, pace: x.pace ? x.pace() : null, lag: x.lag, quietS: Math.round((Date.now() - x.lastData) / 1000) });
+    const now = { key: a.key, provider: a.p + 1, ...of(a), ...(s ? { standby: s.key, standbyProvider: s.p + 1, standbyIs: s.state === 'live' ? of(s) : s.state, more: this.reach(s) } : {}), buffered: this.past ? null : Math.round(this.playerBuffer() ?? -1) };
+    const wifi = await homenet.signal().catch(() => null);
+    if (!this.closed) diag.log('live.copies', { ...now, ...(wifi != null ? { wifi } : {}) });
   }
 
   /** The copy playing keeps lacking stretches: over to the standby, if that one has clearly more of the broadcast. (Both often come from the
@@ -1116,7 +1213,7 @@ class Session {
     if (!tail || tail.length < 1_000_000) return;
     this.lining = true;
     try {
-      const t0 = Date.now(), r = await align.lineup(tail, s.epochBytes().buf).catch(() => null);
+      const t0 = Date.now(), between = across(s.clock, pipe.lastC), r = await align.lineup(tail, s.epochBytes().buf).catch(() => null);
       if (this.closed || this.standby !== s || this.active !== a) return;
       // a standby falling behind real time can drift out of reach of the comparison: not a sign of another broadcast
       if (r && !r.same && (s.lag >= 4 || a.lag >= 4)) { diag.log('live.lineup', { key: a.key, standby: s.key, same: null, why: s.lag >= 4 ? 'standby behind' : 'behind itself', lag: Math.max(s.lag, a.lag) }); return this.lines.set(s.id, { vs: a.id, at: Date.now(), same: null }); }
@@ -1124,10 +1221,8 @@ class Session {
       const prevLn = this.lines.get(s.id);
       if (r.same) {
         this.differs.delete(s.id);
-        // the standby receives the moment the viewer just got (sent at pipe.lastSentAt) about `aheadBy` s before its newest data
-        const delta = (s.lastData - r.aheadBy * 1000) - pipe.lastSentAt;
-        const d = prevLn && prevLn.same && prevLn.vs === a.id && Number.isFinite(prevLn.delta) ? prevLn.delta * 0.5 + delta * 0.5 : delta;
-        this.lines.set(s.id, { vs: a.id, at: Date.now(), same: true, delta: d, aheadBy: r.aheadBy });
+        if (between != null) this.noteClocks(s.id, a.id, between - r.aheadBy);
+        this.lines.set(s.id, { vs: a.id, at: Date.now(), same: true, aheadBy: r.aheadBy });
         this.lineUp(s.id, a.id, true);
         await this.measureSync(a, s, tail);
       } else {
@@ -1249,6 +1344,7 @@ class Pipe {
         'x-cushion': session.extra ? String(session.extra) : '',
         // RTX Video Super Resolution: what it does with this channel ("720>1080"), or "no" when it was asked for and the channel doesn't need it
         'x-vsr': up ? `${info.height}>${up.outH}` : vsrMode && session.vsrOff ? 'off' : vsrMode ? 'no' : '', 'x-source': vsr.formatKey(info) });
+      this.unheard = null;
       res.write(first); ff.stdout.pipe(res);
     });
     ff.on('close', () => {
@@ -1291,7 +1387,7 @@ class Pipe {
         }
         if (this.cursor.n < src.base) {   // fell more than the ring behind: on from the tape, else skip ahead
           this.run = session.tape && this.sentTo != null ? session.tape.runOf(src, this.epoch, this.sentTo) : null;
-          if (this.run) { entry.past = true; if (session.pipe === this) session.past = true; diag.log('live.tape', { key: src.key, behindS: Math.round((Date.now() - this.lastMt) / 1000) }); continue; }
+          if (this.run) { this.lastC = null; entry.past = true; if (session.pipe === this) session.past = true; diag.log('live.tape', { key: src.key, behindS: Math.round((Date.now() - this.lastMt) / 1000) }); continue; }
           this.cursor = { n: src.base, off: 0 };
         }
         const i = this.cursor.n - src.base;
@@ -1299,7 +1395,7 @@ class Pipe {
           const e = src.ring[i];
           if (e.epoch !== this.epoch) break;            // a new connection: its timestamps needn't carry on; end, the player rejoins
           const buf = this.cursor.off ? e.buf.subarray(this.cursor.off) : e.buf;
-          this.cursor = { n: e.n + 1, off: 0 }; this.lastMt = e.mt;
+          this.cursor = { n: e.n + 1, off: 0 }; this.lastMt = e.mt; if (e.c != null) this.lastC = e.c;
           health.countIn(entry, buf.length); this.remember(buf);
           if (this.sentTo == null) this.sentTo = e.end - buf.length;
           await write(buf);
@@ -1327,7 +1423,9 @@ class Pipe {
   /** End cleanly: ffmpeg gets the end of its input, sends what it has, and the response ends. One that is still finding out what's in the
    *  stream starts first, and ends after what there is (a connection that closed that early left the player without any answer). */
   finish() { this.finishing = true; if (this.ff) this.stopped = true; this.src.wake(); }
-  kill() { this.stopped = true; if (this.ff) { try { this.ff.kill('SIGKILL'); } catch { /* gone */ } } if (this.entry) health.untrack(this.entry); this.src.wake(); if (this.session.pipe === this) this.session.pipe = null; }
+  /** (One that ends before the player got anything of it: what the player has is still from the one before, so the next one is lined up with
+   *  that, and says what this one was to say: which provider it is on now, and why.) */
+  kill() { this.stopped = true; if (this.unheard) { this.unheard(); this.unheard = null; } if (this.ff) { try { this.ff.kill('SIGKILL'); } catch { /* gone */ } } if (this.entry) health.untrack(this.entry); this.src.wake(); if (this.session.pipe === this) this.session.pipe = null; }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------

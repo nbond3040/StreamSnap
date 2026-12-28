@@ -157,7 +157,9 @@ function LiveFeed(video, o) {
   // A segmented (HLS) channel delivers in whole segments, a new one every few seconds (10-12 s at one provider): the cushion must hold
   // at least two of them plus a little, or playback that caught up with the newest segment runs dry before the next is published.
   let CUSHION, BEHIND, MAX_LAG, HOLD_MAX_MS, REFILL_TO;
-  const REFILL_MAX_MS = 8000, START_WITH = 5, MOST = 60, BUILD_TO = 25;
+  // FAR: from here on it does jump up to live (more than a browser holds of a good channel). Up to there it goes on where it is, and catches
+  // up by playing 4% faster: jumping skipped a minute and a half of a game once, for having moved to a copy that was further on (Dec 28)
+  const REFILL_MAX_MS = 8000, START_WITH = 5, MOST = 60, BUILD_TO = 25, FAR = 240;
   function setCushion(c) {
     CUSHION = Math.max(3, Math.min(MOST, c));
     // (what was watched is kept for going back 15 s at once; the hours before are on the server's disk. The browser holds 150 MB of video,
@@ -283,7 +285,7 @@ function LiveFeed(video, o) {
     // (short of room while it plays: only what has been watched goes. Moving ahead to make some would skip what's in hand, and that's the
     // point of having it: it waits at the server instead, see append())
     const idle = video.paused && !holding;
-    const cut = pressure && !idle ? video.currentTime - keep : Math.max(video.currentTime - keep, end - (pressure ? CUSHION + 3 : MAX_LAG + keep));
+    const cut = pressure && !idle ? video.currentTime - keep : Math.max(video.currentTime - keep, end - (pressure ? CUSHION + 3 : (idle ? MAX_LAG : FAR) + keep));
     if (cut <= 1 || loadedNow().start(0) >= cut) return;
     if (cut >= video.currentTime) video.currentTime = Math.max(0, end - CUSHION);
     sb.remove(0, cut);
@@ -529,7 +531,7 @@ function LiveFeed(video, o) {
   video.addEventListener('play', onPlay);
   video.addEventListener('error', onDead);
 
-  // Stay near the live edge: after a burst (a provider sending its backlog after a hiccup) jump forward instead of drifting behind.
+  // Stay near the live edge: after a burst (a provider sending its backlog after a hiccup) play a little faster instead of drifting behind.
   timer = setInterval(() => {
     // Stuck with picture loaded ahead (a tiny gap or a timestamp hiccup where two connections were joined): step over it, as live
     // players do, instead of waiting forever or restarting the channel.
@@ -561,7 +563,7 @@ function LiveFeed(video, o) {
     // (A continuous stream comes in bursts of its own: judged on the raw figure, over a hundred changes in half an hour.)
     const level = Math.max(...lags.slice(-(Math.max(segSecs, 8) + 2)));
     const settled = Date.now() - rateAt > 15000;   // and never change it more often than every 15 s
-    if (lag > MAX_LAG) { dlog('live.catchup', { lag: Math.round(lag) }); video.currentTime = bufEnd() - CUSHION; lags = []; setRate(1); }
+    if (lag > FAR) { dlog('live.catchup', { lag: Math.round(lag) }); video.currentTime = bufEnd() - CUSHION; lags = []; setRate(1); }
     // Rebuild the cushion slowly after a reconnect cost some of it (a few % slower is not noticeable, pitch is kept), and drift
     // back toward the live edge the same way after a burst, rather than stalling or jumping.
     // (not while the first cushion is still coming in)

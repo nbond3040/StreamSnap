@@ -1022,9 +1022,13 @@ function createServer(port) {
       // the player asking on its own (stalls) gets the same rule as the server's own switches; the viewer's button always switches
       if (reason === 'stalls' && homenet.down) throw new HttpError(409, homenet.say(homenet.where));
       if (reason === 'stalls' && ss.byHand()) throw new HttpError(409, 'The viewer has just chosen this one.');
-      if (reason === 'stalls' && ss.standby && !ss.canTake(ss.standby.id)) throw new HttpError(409, 'The other stream isn’t known to carry the same broadcast yet.');
+      // (and only if it helps: it used to be enough that the other copy was connected. Dec 28: moved to one 20 s behind that was slow as well,
+      // and back half a minute later, with a stop in between)
+      const why = reason === 'stalls' && ss.active && ss.standby ? ss.staying(ss.active, ss.standby, true) : '';
+      if (why) { diag.log('live.switch.no', { key: ss.active.key, standby: ss.standby.key, why }); throw new HttpError(409, 'The other stream has nothing more to show yet.'); }
+      const more = reason === 'manual' ? ss.reach(ss.standby) : null;
       if (!ss.switchTo(reason, true)) throw new HttpError(409, ss.standby ? 'The other stream isn’t ready yet.' : 'There’s no other stream to switch to.');
-      return ss.status();
+      return { ...ss.status(), behind: more < -5 ? Math.round(-more) : 0 };
     },
     // Hide (or show again) categories the user doesn't want to see; with hundreds of them this is the main tidy-up.
     async 'POST /api/live/hide'(req) {

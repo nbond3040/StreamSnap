@@ -630,7 +630,7 @@ const Live = (() => {
     try {
       const st = await api('/live/switch', { sid, reason });
       switchedAt = Date.now();
-      if (reason === 'manual') toast(`Switching to ${st.provider}…`);
+      if (reason === 'manual') toast(`Switching to ${st.provider}…${st.behind ? ` It’s ${st.behind} seconds behind this one right now, so a bit will be shown again.` : ''}`);
       Diag.log('live.switch.asked', { reason, to: st.provider });
     } catch (e) { if (reason === 'manual') toast(e.message); }
   }
@@ -747,7 +747,7 @@ const Live = (() => {
     paintVsr();
     if (!window.MediaSource || typeof LiveFeed === 'undefined') return status('err', 'This window can’t play Live TV: it has no Media Source support.');
     const mine = current, alts = copiesOf(mine).map((c) => c.id).slice(0, 12);
-    srcInfo = { fps: 0, capped: false };
+    srcInfo = { fps: 0, capped: false, provider: on ? srcInfo.provider : undefined };
     sid = Math.random().toString(36).slice(2, 12) + Date.now().toString(36); sess = null;
     if (same && same.sid) ({ sid, sess, kept } = same);
     if (!chosen) chosen = mine.id;
@@ -764,7 +764,7 @@ const Live = (() => {
         if (current !== mine) return;
         past = 0; resumeAt = 0; if (!kept) setTimeout(pollSession, 1500);
         if (i.switched || i.channel !== (sess && sess.channel)) { sess = null; setTimeout(pollSession, 1500); }   // what stood by has changed
-        const was = conv && conv.provider;
+        const was = srcInfo.provider;   // (whose picture is on screen: `conv` follows the server, which has moved on already: "One is slow. Now on another copy from One", for a move to Two)
         srcInfo = i; showSource(i);
         // "off": the server stopped it for the rest of this tune, the graphics card having fallen far behind (the picture comes first)
         if (i.vsr === 'off' && vsrNow !== 'off') toast('RTX Video Super Resolution paused for this channel: the graphics card fell behind. Tune in again to retry it.');

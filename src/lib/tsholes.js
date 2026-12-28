@@ -115,6 +115,8 @@ class TsHoles {
     for (const y of this.pids.values()) if (y.last != null && !this.wait.jumps.has(y) && since(this.wait.from, y.last) / HZ < 2) return;
     this.settle(true);
   }
+  /** What that clock says: the last picture (or sound) that came in, on the stream's own clock (90,000 a second); null: nothing yet. */
+  get clock() { const x = this.lead(); return x ? x.last : null; }
   /** The stream whose clock counts: the picture, or the sound where there's none. */
   lead() { let a = null; for (const x of this.pids.values()) { if (x.v) return x; a = a || x; } return a; }
 

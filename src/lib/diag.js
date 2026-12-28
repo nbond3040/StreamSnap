@@ -234,6 +234,16 @@ function summarize(events, sinceMs) {
   if (lu.length || behind.length || deep.length) {
     findings.push(`Live TV backups: lined up with what was playing ${lu.filter((e) => e.same === true).length} time(s), a different broadcast ${lu.filter((e) => e.same === false).length} time(s), swapped for another copy ${counts('live.standby.rotate')} time(s); a provider fell behind real time ${behind.length} time(s)${behind.length ? ` (worst ${Math.max(...behind.map((e) => e.lag || 0))} s, switched ${behind.filter((e) => e.switching).length})` : ''}; ${deep.length} channel(s) started with a deeper cushion for stalling often.`);
   }
+  // both copies slow in the same minute points at this end (or at where both get it from); one alone, at that provider
+  const pairs = ev.filter((e) => e.type === 'live.copies' && e.pace != null && e.standbyIs && e.standbyIs.pace != null), late = (x) => x.pace < 0.85;
+  const both = pairs.filter((e) => late(e) && late(e.standbyIs)), lone = pairs.filter((e) => late(e) !== late(e.standbyIs));
+  if (both.length || lone.length) {
+    const by = {}; for (const e of lone) { const p = late(e) ? e.provider : e.standbyProvider; by[p] = (by[p] || 0) + 1; }
+    const w = (l) => { const v = l.map((e) => e.wifi).filter((x) => x != null).sort((a, b) => a - b); return v.length ? `, Wi-Fi around ${v[v.length >> 1]}%` : ''; };
+    findings.push(`Live TV, minute by minute with two copies coming in (${pairs.length}): both slower than real time in ${both.length}${w(both)}; one alone in ${lone.length}${lone.length ? ` (${Object.entries(by).map(([p, n]) => `provider ${p}: ${n}`).join(', ')})${w(lone)}` : ''}; both on time in ${pairs.length - both.length - lone.length}${w(pairs.filter((e) => !late(e) && !late(e.standbyIs)))}.`);
+  }
+  if (counts('live.stray')) findings.push(`Live TV: a connection nothing was using was found and closed ${counts('live.stray')} time(s).`);
+  if (counts('live.switch.no')) findings.push(`Live TV: the player ran low and the backup had nothing more to show ${counts('live.switch.no')} time(s) (stayed).`);
   // channel quality: how it was found out (watching, a game card's check, the idle sweep's playlist or sample), and whether the
   // providers' playlists say what they carry
   const cqs = ev.filter((e) => e.type === 'channel.quality'), masters = ev.filter((e) => e.type === 'hls.master');
