@@ -1,8 +1,9 @@
 'use strict';
 /* When to offer the next episode. Best first:
    1. the file's own chapters, when one of them is the ending (or a bare 90-second one near the end, an anime ending),
-   2. where the viewer went on by hand in earlier episodes of the same show,
-   3. a modest stretch before the end.
+   2. the ending song, recognized by its sound (tunes.js),
+   3. where the viewer went on by hand in earlier episodes of the same show,
+   4. a modest stretch before the end.
    Only ever an offer: nothing here moves on by itself. No player and no page in here, so it can be tested alone (test/nextup.test.js). */
 const NextUp = (() => {
   const ENDING = /^(the )?(ed|ending|outro|end ?credits?|closing|credits?)( ?(theme|song|credits?|titles?|roll|start))*[\s\d]*($|[:(~–-])|\b(end|closing) (credits?|titles?|theme)\b|^(cr[ée]ditos|g[ée]n[ée]rique de fin|abspann|titoli di coda)\b/i;
@@ -12,10 +13,10 @@ const NextUp = (() => {
   const usual = (d) => Math.min(d / 4, Math.max(20, Math.min(90, d * 0.04)));
 
   /**
-   * @param chapters [{ start, end, title }] in seconds, @param learned seconds before the end, or 0
+   * @param chapters [{ start, end, title }] in seconds, @param song { from, to } or null, @param learned seconds before the end, or 0
    * @returns [{ from, to, why }]: the stretches in which the next episode is offered; the last one runs to the end (to: Infinity)
    */
-  function plan({ chapters = [], duration: d, learned = 0 }) {
+  function plan({ chapters = [], duration: d, song = null, learned = 0 }) {
     if (!(d > 60)) return [];
     const list = (chapters || []).filter((c) => c.end > c.start), late = (c) => c.start >= d * 0.7 && c.start <= d - 5;
     const name = (c) => String(c.title || '').trim();
@@ -27,6 +28,10 @@ const NextUp = (() => {
       if (!more) return [{ from: list[i].start, to: Infinity, why: 'chapter' }];
       const last = Math.max(more.start + 1, d - 20);
       return [{ from: list[i].start, to: more.start, why: 'chapter' }, { from: last, to: Infinity, why: 'end' }];
+    }
+    if (song && song.from >= d * 0.6 && song.from < d - 5) {   // (after it: a preview at most, or the story goes on)
+      if (d - song.to <= 45) return [{ from: song.from, to: Infinity, why: 'song' }];
+      return [{ from: song.from, to: song.to, why: 'song' }, { from: d - 20, to: Infinity, why: 'end' }];
     }
     if (learned >= 5) return [{ from: d - Math.min(learned, most(d)), to: Infinity, why: 'learned' }];
     return [{ from: d - usual(d), to: Infinity, why: 'usual' }];

@@ -48,3 +48,11 @@ test('pressing the offer itself does not push it later, episode after episode', 
 test('what is kept in the window can be anything', () => {
   assert.equal(NextUp.learned(null), 0); assert.equal(NextUp.learned(['x', null, 3]), 0); assert.deepEqual(NextUp.learn('x', { left: 60, duration: 1440 }), [60]);
 });
+
+test('the ending song, recognized by its sound, says when; what the file says goes first, a habit after it', () => {
+  const d = 1420, song = { from: 1300, to: 1390 };
+  assert.deepEqual(NextUp.plan({ duration: d, song, learned: 60 }), [{ from: 1300, to: Infinity, why: 'song' }]);
+  assert.equal(NextUp.plan({ duration: d, song, chapters: [{ title: 'Ending', start: 1290, end: 1380 }] })[0].why, 'chapter');
+  assert.deepEqual(NextUp.plan({ duration: d, song: { from: 1200, to: 1290 } }), [{ from: 1200, to: 1290, why: 'song' }, { from: 1400, to: Infinity, why: 'end' }], 'the story goes on after it');
+  assert.equal(NextUp.plan({ duration: d, song: { from: 300, to: 390 }, learned: 60 })[0].why, 'learned', 'a song in the middle is no ending');
+});

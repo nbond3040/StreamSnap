@@ -67,8 +67,8 @@ function richEpg(id, limit) {
 }
 const posters = (n) => ({ poster: art('poster', n), background: art('bg', n), description: `Mock description for ${n}. A longer line of text so the banner has something to show across two or three lines, like a real synopsis would.`, imdbRating: '8.1', releaseInfo: '2024', genres: ['Drama'] });
 const movie = { id: 'tt0000001', imdb_id: 'tt0000001', type: 'movie', name: 'Mock Movie', cast: ['Jane Actor', 'Sam Support'], director: ['Dan Director'], writer: ['Wes Writer'], ...posters('movie'), genres: ['Action', 'Drama'], runtime: '30 s' };
-const videos = [];
-for (const [s, n] of [[1, 3], [2, 2]]) for (let e = 1; e <= n; e++) videos.push({ season: s, episode: e, name: `Episode ${s}.${e}`, released: new Date(Date.now() + ((s - 1) * 3 + e - 2) * 86400000).toISOString(),
+const videos = [], ownEpisodes = ['mkv', 'mp4'].some((x) => fs.existsSync(path.join(dir, `ep1.${x}`)));   // (with a file for each, all of them are out)
+for (const [s, n] of [[1, 3], [2, 2]]) for (let e = 1; e <= n; e++) videos.push({ season: s, episode: e, name: `Episode ${s}.${e}`, released: new Date(Date.now() + ((s - 1) * 3 + e - (ownEpisodes ? 20 : 2)) * 86400000).toISOString(),
   thumbnail: s === 1 && e === 3 ? '' : art('bg', `Episode ${s}.${e}`), overview: `What happens in episode ${e} of season ${s}: a few sentences like a real episode summary, long enough to wrap onto a second or third line in the card.` });
 const series = { id: 'tt0000002', imdb_id: 'tt0000002', type: 'series', name: 'Mock Series', cast: ['Jane Actor', 'Other Person'], director: [], ...posters('series'), genres: ['Comedy'], videos };
 
@@ -412,8 +412,11 @@ http.createServer((req, res) => {
   if (/\/stream\/movie\/tt0000003/.test(u.pathname)) return json({ streams: [stream('1080p', 'FRA1', 'a.webm', '\n🇫🇷'), stream('720p', 'FRA2', 'a.webm', '\n🇫🇷')] });
   { // episodes with special files: chapters (S1E3) and a black "credits" ending (S2E1)
     const sp = /\/stream\/series\/(tt0000002:\d:\d)/.exec(u.pathname);
-    const special = sp && { 'tt0000002:1:3': 'ch.webm', 'tt0000002:2:1': 'dark.webm' }[sp[1]];
+    const special = sp && !ownEpisodes && { 'tt0000002:1:3': 'ch.webm', 'tt0000002:2:1': 'dark.webm' }[sp[1]];
     if (special) return json({ streams: [stream('1080p', 'SPECIAL', special), stream('720p', 'SPECIAL720', special)] });
+    // a file for each episode, if the video folder has them: ep1.mkv, ep2.mp4...
+    const own = sp && ['mkv', 'mp4'].map((x) => `ep${sp[1].split(':')[2]}.${x}`).find((f) => fs.existsSync(path.join(dir, f)));
+    if (own) { const s = stream('1080p', 'EPISODE', own); return json({ streams: [{ ...s, title: s.title.replace('1 GB', `${Math.round(fs.statSync(path.join(dir, own)).size / 1048576)} MB`) }] }); }
   }
   if (/\/stream\//.test(u.pathname)) {
     return json({ streams: [stream('1080p', 'AC3', 'b.mkv'), stream('720p', 'OPUS', 'a.webm'), stream('480p', 'OPUS2', 'a.webm'), stream('1080p', 'FR', 'a.webm', '\n🇫🇷'), stream('1080p', 'UNFLAGGEDFR', 'c.webm'), stream('2160p', 'DUALTRACK', 'd.mkv')] });

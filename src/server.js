@@ -19,6 +19,7 @@ const cinemeta = require('./lib/cinemeta');
 const torrentio = require('./lib/torrentio');
 const subtitles = require('./lib/subtitles');
 const mkvsubs = require('./lib/mkvsubs');
+const tunes = require('./lib/tunes');
 const subpick = require('./lib/subpick');
 const tmdb = require('./lib/tmdb');
 const xtream = require('./lib/xtream');
@@ -317,6 +318,7 @@ const publicStream = (s) => ({ notes: s.notes || [], bit10: s.bit10, audio: s.au
   provider: s.provider, audioLangs: s.audioLangs, langs: [...detectLanguages(s).codes].map((c) => LANGS[c]?.name || c), cached: s.cached, hdr: s.hdr, source: s.source, codec: s.codec, languageMatch: s.languageMatch,
 });
 
+const showId = (q) => { const id = String(q.get('id') || ''); if (!id || id.length > 200) throw new HttpError(400, 'bad id'); return id; };
 async function readBody(req) {
   let size = 0; const chunks = [];
   for await (const c of req) { size += c.length; if (size > 1e6) throw new HttpError(413, 'body too large'); chunks.push(c); }
@@ -642,16 +644,16 @@ async function compatStream(req, res, ref, t, delay = 0, maxH = 1080, lang, tran
 }
 
 // (frag_discont: without it an MP4 always says that it starts at 0, wherever in the film that was)
-const hearArgs = (url, info, t) => ['-v', 'error', '-readrate', '6', '-ss', String(t), '-i', url, '-map', `0:a:${info.audioIndex || 0}`, '-vn', '-sn', '-c:a', 'libopus', '-b:a', '64k', '-ar', '48000', '-ac', '1',
+const hearArgs = (url, info, t, rate = 6) => ['-v', 'error', '-readrate', String(rate), '-ss', String(t), '-i', url, '-map', `0:a:${info.audioIndex || 0}`, '-vn', '-sn', '-c:a', 'libopus', '-b:a', '64k', '-ar', '48000', '-ac', '1',
   '-copyts', '-output_ts_offset', String(CLOCK_LEAD), '-avoid_negative_ts', 'disabled', '-f', 'mp4', '-frag_duration', '1000000', '-movflags', 'empty_moov+default_base_moof+frag_discont', 'pipe:1'];
 /** The sound alone from `t` seconds on, with the film's own times (see CLOCK_LEAD), small and at a few times the speed of playing: for lining
  *  captions up with the voices of a video that is played as it is (public/hearing.js). */
-async function soundStream(req, res, ref, t) {
+async function soundStream(req, res, ref, t, slow) {
   const url = localSrc(ref) ? (await resolveFinal(ref), localSrc(ref)) : await checkedUrl(ref);
   const info = await probe(ref); let closed = false, ff = null; const t0 = Date.now();
   res.on('close', () => { closed = true; if (ff) ff.kill('SIGKILL'); });
   if (closed) return;
-  ff = spawn('ffmpeg', hearArgs(url, info, t), { stdio: ['ignore', 'pipe', 'pipe'] });
+  ff = spawn('ffmpeg', hearArgs(url, info, t, slow ? 3 : 6), { stdio: ['ignore', 'pipe', 'pipe'] });
   let got = false, errText = '';
   ff.stderr.on('data', (d) => { errText = (errText + d).slice(-1000); });
   ff.stdout.once('data', (first) => { got = true; if (closed) return; diag.log('hear.firstbyte', { ref, at: Math.round(t), ms: Date.now() - t0 }); res.writeHead(200, { 'content-type': 'audio/mp4', 'cache-control': 'no-store' }); res.write(first); ff.stdout.pipe(res); });
@@ -1131,6 +1133,9 @@ function createServer(port) {
       return info;
     },
     // Where a converted stream starting at t really starts (the keyframe at or before it), so the player can show the right time.
+    // what is known of the sound of a show's opening (lib/tunes.js)
+    async 'GET /api/tunes'(req, q) { return tunes.get(showId(q)); },
+    async 'POST /api/tunes'(req, q) { return { ok: await tunes.set(showId(q), await readBody(req)) }; },
     async 'GET /api/keyframe'(req, q) {
       const ref = q.get('ref'), t = parseFloat(q.get('t'));
       if (!/^[0-9a-f]{20}$/.test(ref || '') || !Number.isFinite(t) || t < 0) throw new HttpError(400, 'bad request');
@@ -1510,7 +1515,7 @@ function createServer(port) {
           from: Number(sp.get('from')) > 0 ? Number(sp.get('from')) : null, carry: sp.get('carry') === '1', live: sp.get('live') === '1',
           past: Number(sp.get('past')) > 0 ? Number(sp.get('past')) : null, convert: sp.get('convert') === '1' });
       }
-      if ((m = /^\/api\/hear\/([0-9a-f]{20})$/.exec(url.pathname)) && req.method === 'GET') return await soundStream(req, res, m[1], Math.max(0, parseFloat(url.searchParams.get('t')) || 0));
+      if ((m = /^\/api\/hear\/([0-9a-f]{20})$/.exec(url.pathname)) && req.method === 'GET') return await soundStream(req, res, m[1], Math.max(0, parseFloat(url.searchParams.get('t')) || 0), url.searchParams.get('slow') === '1');
       if ((m = /^\/api\/compat\/([0-9a-f]{20})$/.exec(url.pathname)) && req.method === 'GET') return await compatStream(req, res, m[1], parseFloat(url.searchParams.get('t')) || 0, parseFloat(url.searchParams.get('a')) || 0, [1080, 720, 480].includes(Number(url.searchParams.get('q'))) ? Number(url.searchParams.get('q')) : 1080, /^[a-z]{2,3}$/.test(url.searchParams.get('al') || '') ? url.searchParams.get('al') : undefined, url.searchParams.get('tx') === '1', url.searchParams.get('c') === '1');
       if ((m = /^\/api\/insub\/([0-9a-f]{20})\/(\d{1,2})\/(\d{1,6})$/.exec(url.pathname)) && req.method === 'GET') {   // one picture caption, as in the file
         const b = mkvsubs.picture(m[1], Number(m[2]), Number(m[3])); if (!b) throw new HttpError(404, 'Not found');

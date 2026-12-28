@@ -33,7 +33,7 @@ function player({ autoplay = true, episodes = 4, length = 600 } = {}) {
     setTimeout: (f, ms) => add(f, ms), clearTimeout: (i) => timers.delete(i), setInterval: (f, ms) => add(f, ms, true), clearInterval: (i) => timers.delete(i),
     addEventListener: win.addEventListener.bind(win), APPINFO: { players: {} }, h: () => new El(), toast: (m) => said.push(m), setIcon() {}, fmtSize: String, bestPick: (c) => c.picks[0].resolution,
     Diag: { log: (type, f) => log.push({ type, ...f }) }, Hearing: () => ({ forget() {}, stream() {}, bytes() {}, fetchFrom() {} }), Captions: () => ({ open() {}, loaded() {}, place() {}, close() {}, redo() {}, any: () => false, isOn: () => false, state() {} }),
-    BufferInfo: quiet(), ResumeWatch: quiet, PlaybackWatch: quiet, MseFeed: { mimeFor() {}, supported: () => false }, Anime: { pref: () => '' }, Account: { may: async () => true }, NextUp: require('../public/nextup.js').NextUp,
+    BufferInfo: quiet(), ResumeWatch: quiet, PlaybackWatch: quiet, MseFeed: { mimeFor() {}, supported: () => false }, Anime: { pref: () => '' }, Account: { may: async () => true }, NextUp: require('../public/nextup.js').NextUp, SkipIntro: () => ({ begin() {}, hear() {}, tick() {}, end() {}, skip() {}, label: '', song: null }),
     api: async (url, body) => {
       if (body) { posts.push({ url, ...body }); return { ok: true }; }
       if (url === '/config') return { autoplayNext: autoplay };

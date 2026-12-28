@@ -15,6 +15,8 @@ const Player = (() => {
   };
   const ears = Hearing({ log: (type, f) => Diag.log(type, { key: stream ? `vod:${stream.ref}` : '', ...f }) });   // hearing.js: the sound, for lining captions up with it
   const caps = Captions({ video, cur: () => cur(), offset: () => offset, total: () => total(), stream: () => stream, ctx: () => ctx, info: () => info, token: () => token, ears: () => ears, soundAlone });   // captions.js
+  const skips = SkipIntro({ button: $('#pSkip'), cur: () => cur(), total: () => total(), seek: (t) => seekTo(t), ears, soundAlone: (from, most) => soundAlone(from, most, true), busy: () => caps.hearing(),   // skipintro.js
+    onEnding: () => { if (skips.song && !offered && !declined && !going && !over) plan = null; } });
   let rest = null, restTimer = null;   // rest: { at } while a long pause has let go of the stream (see goToRest)
   const cur = () => (rest ? rest.at : offset + (video.currentTime || 0));
   const total = () => duration || video.duration || 0;
@@ -49,7 +51,7 @@ const Player = (() => {
    */
   function leave(done = finishing()) {
     if (ctx && stream) markProgress(done);
-    nowPlaying(null); stopCount(); over = false; going = null; offered = null; declined = null; plan = null;
+    nowPlaying(null); stopCount(); over = false; going = null; offered = null; declined = null; plan = null; skips.end();
     token++; srcSeq++; stopFeed(); stream = null; duration = 0;
     clearTimeout(restTimer); rest = null; offset = 0;
     if (video.getAttribute('src')) { video.pause(); video.removeAttribute('src'); video.load(); }
@@ -66,17 +68,18 @@ const Player = (() => {
     caps.loaded(my);
     Diag.log('play', { key: `vod:${s.ref}`, title: String(ctx.title || '').slice(0, 80), episode: ctx.subtitleLine ? String(ctx.subtitleLine).slice(0, 60) : undefined, res: s.resolution, mode: info.mode === 'compat' || (audioDelay !== 0 && info.ffmpeg) ? 'compat' : 'direct', video: info.video || '', audio: info.audio || '', copy: !!info.copyVideo, sizeMB: s.size ? Math.round(s.size / 1e6) : null, mins: info.duration ? Math.round(info.duration / 60) : null, at: Math.round(at || 0), anime: ctx.anime ? ctx.anime.kind : undefined });
     duration = info.duration || 0; plan = null;
+    skips.begin({ ref: s.ref, show: ctx.series ? ctx.meta.id : '', vid: ctx.key, chapters: info.chapters });
     mode = info.mode === 'compat' || (audioDelay !== 0 && info.ffmpeg) ? 'compat' : 'direct';
     setSource(at, autoplay);
     updateQuality();
   }
 
   /** The sound of a video that doesn't pass through our hands on its way: asked for by itself, unless the file is a heavy one (it all has to be read for that). */
-  function soundAlone() {
-    if (feed || !stream || !info.ffmpeg) return;
+  function soundAlone(from = Math.max(0, cur() - 30), most = 420, whole = false) {   // -> false: not now, or not at all
+    if (feed || !stream || !info.ffmpeg || ears.reading) return false;
     const kbps = stream.size && total() ? (stream.size * 8) / total() / 1000 : 0;
-    if (!kbps || kbps > 15000) return;
-    ears.fetchFrom(stream.ref, Math.max(0, cur() - 30), 420);
+    if (!kbps || kbps > 15000) return false;
+    ears.stream(stream.ref); skips.hear(); ears.fetchFrom(stream.ref, from, most, whole);
   }
 
   let srcSeq = 0, pendingSeek = 0;
@@ -106,7 +109,7 @@ const Player = (() => {
         const s0 = stream;
         feed = MseFeed(video, {
           url: (from) => compatUrl(from) + '&c=1', start: at, duration: total(), mime,
-          onOpen: () => { if (stream === s0) ears.stream(s0.ref); }, onBytes: (u) => { if (stream === s0) ears.bytes(u); },
+          onOpen: () => { if (stream === s0) { ears.stream(s0.ref); skips.hear(); } }, onBytes: (u) => { if (stream === s0) ears.bytes(u); },
           onFatal: (e) => {                                   // the browser wouldn't take this stream this way: play it the plain way
             if (stream !== s0 || seq !== srcSeq) return;
             Diag.log('mse.fallback', { key: `vod:${s0.ref}`, error: String(e && e.message || e).slice(0, 120) });
@@ -261,7 +264,7 @@ const Player = (() => {
   const seenAll = () => { try { return JSON.parse(localStorage.getItem(SEEN)) || {}; } catch { return {}; } };
   function stretches() {
     const d = total();
-    if (!plan || plan.d !== d) plan = { d, list: ctx && ctx.series ? NextUp.plan({ chapters: info.chapters, duration: d, learned: NextUp.learned(seenAll()[ctx.meta.id]) }) : [] };
+    if (!plan || plan.d !== d) plan = { d, list: ctx && ctx.series ? NextUp.plan({ chapters: info.chapters, duration: d, song: skips.song, learned: NextUp.learned(seenAll()[ctx.meta.id]) }) : [] };
     return plan.list;
   }
   /** The credits are on, and nothing comes after them: leaving now is having watched it. */
@@ -290,7 +293,7 @@ const Player = (() => {
     if (!ctx || !stream || (going && how !== 'list')) return;   // (pressed twice; from the list, the last choice counts)
     const my = going = {}, from = ctx.key, at = cur(), d = total(), w = NextUp.at(stretches(), at), t0 = Date.now(), done = video.ended || !!w;
     stopCount(); paintNext(); status('spin', `Finding ${name}…`);
-    if (how !== 'auto' && how !== 'list' && ctx.series && !(w && w.why === 'chapter')) {
+    if (how !== 'auto' && how !== 'list' && ctx.series && !(w && (w.why === 'chapter' || w.why === 'song'))) {
       const all = seenAll(), id = ctx.meta.id, was = stretches()[0];
       const v = NextUp.learn(all[id], { left: d - at, duration: d, offered: w && was ? d - was.from : 0 });
       delete all[id]; if (v.length) all[id] = v;                // (the latest shows last: the oldest go when it gets long)
@@ -473,6 +476,7 @@ const Player = (() => {
     const b = video.buffered;
     seek.querySelector('.buf').style.width = b.length && total() ? ((offset + b.end(b.length - 1)) / total()) * 100 + '%' : '0';
     if (Date.now() - lastSave > 10000) markProgress();
+    skips.tick();
     // the next episode's streams a little before it's wanted, so it starts straight away
     if (ctx && ctx.next && stream && !going && total()) {
       const first = stretches()[0];
@@ -677,6 +681,7 @@ const Player = (() => {
     else if (k === 'a' && ctx.anime) switchAudio();
     else if (k === 'y') { toast('Re-syncing picture and sound…'); load(stream, cur(), !video.paused); }
     else if (k === 'n' && ctx.next && !e.repeat) playNext('key');
+    else if (k === 's' && !e.repeat && !e.ctrlKey && !e.metaKey) skips.skip('key');
     else if (k === 'e' && ctx.series) $('#pSide').hidden ? openSide() : closeSide();
     else if (k === 'escape') {   // what's open on top closes first, then the player
       const menu = ['#pCCMenu', '#pQMenu'].find((x) => !$(x).hidden);
@@ -689,7 +694,7 @@ const Player = (() => {
   const remote = {
     active: () => (!root.hidden || inPip) && !!ctx,
     status: () => ({ kind: 'vod', title: ctx.title, sub: ctx.subtitleLine || '', poster: (ctx.meta && ctx.meta.poster) || '', pos: Math.round(cur()), dur: Math.round(total()),
-      paused: video.paused, volume: Math.round(video.volume * 100) / 100, muted: video.muted, captions: caps.any(), captionsOn: caps.isOn(), fullscreen: !!document.fullscreenElement, next: ctx.next ? ctx.next.label : '' }),
+      paused: video.paused, volume: Math.round(video.volume * 100) / 100, muted: video.muted, captions: caps.any(), captionsOn: caps.isOn(), fullscreen: !!document.fullscreenElement, next: ctx.next ? ctx.next.label : '', skip: skips.label }),
     ctl(action, v) {
       if (action === 'toggle') toggle();
       else if (action === 'skip') seekTo(Math.max(0, cur() + (v || 0)));
@@ -699,6 +704,7 @@ const Player = (() => {
       else if (action === 'fullscreen') fullscreen();
       else if (action === 'captions') caps.cycle();
       else if (action === 'next') playNext('remote');
+      else if (action === 'skipintro') skips.skip('remote');
       else if (action === 'subdelay') caps.nudge(Number(v) || 0);
       else if (action === 'stop') close();
       wake();

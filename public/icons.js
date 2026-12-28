@@ -6,6 +6,7 @@ const ICONS = {
   back15: '<path d="M4.5 13a7.5 7.5 0 1 0 2.6-5.7"/><path d="M8.2 3.2L6.6 7.6l4.5 1"/><path d="M9.3 11.6l1.3-.8v5M15.3 10.8h-2.2l-.2 2.2c1.5-.6 2.7.1 2.7 1.3 0 1.4-1.6 2-2.8 1.2" stroke-width="1.4"/>',
   fwd15: '<path d="M19.5 13a7.5 7.5 0 1 1-2.6-5.7"/><path d="M15.8 3.2l1.6 4.4-4.5 1"/><path d="M9 11.6l1.3-.8v5M15 10.8h-2.2l-.2 2.2c1.5-.6 2.7.1 2.7 1.3 0 1.4-1.6 2-2.8 1.2" stroke-width="1.4"/>',
   restart: '<path d="M6 5v14"/><polygon points="19 5 9 12 19 19 19 5" fill="currentColor" stroke-linejoin="round"/>',
+  skip: '<polygon points="4 5 12 12 4 19 4 5" fill="currentColor"/><polygon points="12 5 20 12 12 19 12 5" fill="currentColor"/>',
   next: '<polygon points="5 5 15 12 5 19 5 5" fill="currentColor"/><path d="M18.5 5v14"/>',
   volume: '<polygon points="11 5 6 9 3 9 3 15 6 15 11 19 11 5" fill="currentColor"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/>',
   volumeLow: '<polygon points="11 5 6 9 3 9 3 15 6 15 11 19 11 5" fill="currentColor"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/>',

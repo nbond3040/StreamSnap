@@ -38,4 +38,5 @@ One section per version, newest first. The section of a version is what the apps
 - Phone: Live TV is fetched encrypted wherever the provider's server can
 - Phone: when a channel's video arrives too late to be played, Live TV goes on right away, and when the phone leaves Wi-Fi it goes on with the 720p copy
 - Phone: after a call, or another app's sound, the picture goes on by itself. It used to stand still and say Buffering
+- Computer: Skip intro is back (or press S), and works differently: the opening is recognized by its sound, so it’s found wherever it comes in an episode. The button is only there when it was recognized, from the second episode of a show you watch
 - Computer: the player has a Next episode button (or press N), and offers the next episode when the credits start. The next one is no longer marked watched, or skipped, while it is still loading

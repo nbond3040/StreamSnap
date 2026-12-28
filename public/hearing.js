@@ -1,5 +1,5 @@
 'use strict';
-/* The sound of the film that plays, for lining captions up with it (speech.js). It costs no download: a converted stream goes through our own hands
+/* The sound of the film that plays, for lining captions up with it (speech.js) and for finding a show's opening in it (tunes.js). It costs no download: a converted stream goes through our own hands
    on its way into the player (msefeed.js), and its sound is taken out of that, in a thread of its own (hearworker.js). A video that is played
    as it is doesn't pass here: its sound is asked for separately then, and only when a caption needs it.
 
@@ -76,12 +76,12 @@ function Mp4Sound({ config, packet }) {
 
 /** Its state for one video at a time. `log(type, fields)` for the report. */
 function Hearing({ log = () => {} } = {}) {
-  let ref = '', read = null, cfg = null, kept = [], size = 0, worker = null, started = false, broken = false, secs = 0, asked = 0, reading = null;
+  let ref = '', onTunes = null, read = null, cfg = null, kept = [], size = 0, worker = null, started = false, broken = false, secs = 0, asked = 0, reading = null;
   const answers = new Map(), KEEP = 12 * 1024 * 1024;       // (about ten minutes of sound, kept in case captions are turned on later)
   const fail = (e) => { if (broken) return; broken = true; log('hear.fail', { reason: String((e && e.message) || e).slice(0, 100) }); forget(); };
   function forget() {
     if (worker) worker.terminate(); worker = null; for (const done of answers.values()) done(null); answers.clear();
-    if (reading) reading.abort(); reading = null; kept = []; size = 0; secs = 0; started = false; read = null; cfg = null;
+    if (reading) reading.abort(); reading = null; onTunes = null; kept = []; size = 0; secs = 0; started = false; read = null; cfg = null;
   }
   function send(t, data) {
     if (started) { if (worker) worker.postMessage({ packet: data, t }, [data.buffer]); return; }
@@ -96,23 +96,27 @@ function Hearing({ log = () => {} } = {}) {
     if (started || broken) return !broken;
     if (typeof AudioDecoder === 'undefined' || typeof Worker === 'undefined') { fail('no decoder'); return false; }
     try { worker = new Worker('/hearworker.js'); } catch (e) { fail(e); return false; }
-    worker.onmessage = ({ data }) => { if (data.error) return fail(data.error); if (data.secs != null) secs = data.secs; if (data.id) { const done = answers.get(data.id); answers.delete(data.id); if (done) done(data.fit); } };
+    worker.onmessage = ({ data }) => { if (data.error) return fail(data.error); if (data.tunes) { if (onTunes) onTunes(data); return; } if (data.secs != null) secs = data.secs; if (data.id) { const done = answers.get(data.id); answers.delete(data.id); if (done) done(data.fit); } };
     worker.onerror = (e) => fail(e.message || 'worker');
     started = true; if (cfg) worker.postMessage({ config: cfg });
     for (const [t, d] of kept) worker.postMessage({ packet: d, t }, [d.buffer]); kept = []; size = 0;
     return true;
   }
   const lineUp = (cues, near, more) => (worker ? new Promise((done) => { answers.set(++asked, done); worker.postMessage({ id: asked, cues: cues.map((c) => ({ start: c.start, end: c.end, text: c.text })), near, more }); }) : Promise.resolve(null));
+  /** Listen for the opening and the ending song of this episode, `about` { vid, duration, now }; `said` gets { tunes, heard, keep } whenever there is news. */
+  function follow(about, said) { if (!start()) return false; onTunes = said; worker.postMessage({ show: about }); return true; }
+  /** What earlier episodes left behind. */
+  const recall = (state) => { if (worker) worker.postMessage({ show: { state } }); };
   /** The sound alone, of a video that is played as it is: `most` seconds of it from `from` on. */
-  async function fetchFrom(of, from, most) {
+  async function fetchFrom(of, from, most, whole) {       // (`whole`: wanted to its end, whoever else has enough of it; no hurry then, the video goes first)
     stream(of); if (!start() || reading) return;
-    const me = reading = new AbortController(), upTo = secs + most;
+    const me = reading = new AbortController(), upTo = secs + most; me.whole = !!whole;
     try {
-      const r = await fetch(`/api/hear/${of}?t=${Math.floor(from)}`, { signal: me.signal }); if (!r.ok || !r.body) throw new Error(`the sound answered ${r.status}`);
+      const r = await fetch(`/api/hear/${of}?t=${Math.floor(from)}${whole ? '&slow=1' : ''}`, { signal: me.signal }); if (!r.ok || !r.body) throw new Error(`the sound answered ${r.status}`);
       for (const it = r.body.getReader(); secs < upTo;) { const { value, done } = await it.read(); if (done || reading !== me) break; bytes(value); }
     } catch (e) { if (!me.signal.aborted) log('hear.fetch.fail', { reason: String(e.message).slice(0, 80) }); }
     me.abort(); if (reading === me) reading = null;
   }
-  return { stream, bytes, start, lineUp, fetchFrom, stop: () => { if (reading) reading.abort(); reading = null; }, forget: () => { forget(); ref = ''; }, get secs() { return secs; }, get broken() { return broken; }, get fed() { return !!read && !reading; } };
+  return { stream, bytes, start, lineUp, follow, recall, fetchFrom, stop: (all) => { if (reading && (all || !reading.whole)) { reading.abort(); reading = null; } }, get reading() { return !!reading; }, forget: () => { forget(); ref = ''; }, get secs() { return secs; }, get broken() { return broken; }, get fed() { return !!read && !reading; } };
 }
 if (typeof module !== 'undefined') module.exports = { Mp4Sound, Hearing };

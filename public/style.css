@@ -613,6 +613,10 @@ a.extra.on { background:var(--s3); color:var(--fg); } a.extra small { color:var(
 #pUpNext small { color:var(--fg2); font-size:15px; font-variant-numeric:tabular-nums; } #pUpNext b { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 #pUpNext .row { display:flex; gap:10px; margin-top:12px; } #pUpNext .btn { flex:1; min-height:42px; font-size:15px; }
 #pSide:not([hidden]) ~ #pUpNext { display:none; }
+/* the opening: skipped with one press. It shows by itself at first, then with the bar */
+#pSkip { position:absolute; right:24px; bottom:clamp(130px, 15vh, 170px); z-index:3; display:flex; align-items:center; gap:10px; min-height:52px; padding:0 24px 0 20px; border:1px solid rgba(255,255,255,.35); border-radius:14px; background:rgba(18,18,20,.82); color:#fff; font-size:17px; font-weight:600; cursor:pointer; transition:opacity .25s, background .15s; animation:slide .2s; }
+#pSkip[hidden] { display:none; } #pSkip:hover, #pSkip:focus-visible { background:#fff; color:#111; } #pSkip .ico { width:20px; height:20px; }
+#player.idle #pSkip.calm { opacity:0; pointer-events:none; } #pSide:not([hidden]) ~ #pSkip { display:none; }
 #pNext.busy .ico { animation:nextwait .7s ease-in-out infinite alternate; } @keyframes nextwait { to { opacity:.3; } }
 .card .rm.info { top:44px; bottom:auto; }
 

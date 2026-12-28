@@ -387,5 +387,5 @@ const Captions = (host) => {
   }
   function close() { clear(); on = null; chosen = false; }
 
-  return { open, loaded, place, cycle, nudge, close, redo: () => { chosen = false; }, any: () => all().length > 0, isOn: () => !!on, state: () => ({ on: on && on.name, kind: on && on.kind, lines: on && on.lines ? on.lines.length : 0, styled: !!(cast && styles), list: all().map((t) => t.name) }) };
+  return { hearing: () => !!(on && on.ear), open, loaded, place, cycle, nudge, close, redo: () => { chosen = false; }, any: () => all().length > 0, isOn: () => !!on, state: () => ({ on: on && on.name, kind: on && on.kind, lines: on && on.lines ? on.lines.length : 0, styled: !!(cast && styles), list: all().map((t) => t.name) }) };
 };
