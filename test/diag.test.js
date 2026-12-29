@@ -118,3 +118,17 @@ test('findings: the whole computer, when something else bogged it down', () => {
   const line = findings.find((f) => /whole computer/.test(f));
   assert.match(line, /97% busy, clock 800-3100 MHz, at least 412 MB of memory free; programs waiting for the processor up to 61% of the time, for memory 12%, for the disk 88%/);
 });
+
+test('the report: processor figures on one scale, and what the computer was doing while pictures were left out', () => {
+  const t = Date.now(), min = 60000, pc = (cpuPct, mhz) => ({ cpuPct, mhz, freeMB: 5000 });
+  const { findings } = diag.summarize([
+    { t: t - 20 * min, type: 'appcpu', window: 3, gpu: 0, app: 0, other: 0, ffmpeg: 16, cores: 16, total: 19, pc: pc(5, 2400) },                      // (as it was written before: shares of the whole)
+    { t: t - 10 * min, type: 'appcpu', window: 48, gpu: 0, app: 0, other: 0, ffmpeg: 16, cores: 16, total: 64, each: 'core', pc: pc(5, 2400) },
+    { t, type: 'appcpu', window: 80, gpu: 0, app: 0, other: 0, ffmpeg: 16, cores: 16, total: 96, each: 'core', pc: pc(18, 1500) },
+    { t: t + 5000, type: 'frames', dropped: 22, frames: 145 }, { t: t - 10 * min, type: 'frames', dropped: 3, frames: 145 },
+    { t: t + 6000, type: 'player.ease', from: 2160 }, { t, type: 'compat.mended', leftOut: false }, { t, type: 'decode.again' }], 0);
+  const say = (re) => findings.find((f) => re.test(f)) || '';
+  assert.match(say(/Processor use/), /window avg 59 \/ peak 80/);
+  assert.match(say(/left out \(5%/), /in 1 stretch\(es\).*15% at the worst.*about 1500 MHz then \(otherwise 2400\), and other programs used 12% of it \(otherwise 1%\)/);
+  assert.match(say(/at 1080p/), /1 time/); assert.match(say(/Damaged pictures/), /1 mended on the way, 0 left out/); assert.match(say(/couldn’t take a picture/), /opened again 1 time\(s\), converted 0/);
+});

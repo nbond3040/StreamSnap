@@ -13,17 +13,20 @@
      mime: string               e.g. 'video/mp4; codecs="avc1.640028,opus"'
      onOpen(), onBytes(u)       a stream begins, and its bytes as they come (hearing.js takes the sound out of them)
      onFatal(err)               the browser refused the stream: the caller falls back to plain playback
-   })                           -> { stop(), buffered(at) }   timeline inside the element: the film's */
+   })                           -> { stop(), hold(), go(), buffered(at) }   timeline inside the element: the film's */
 function MseFeed(video, o) {
   const CLOCK_LEAD = 10;
   const ahead = o.ahead || 120, behind = o.behind || 30;
-  // The browser also caps how much a video buffer may hold (~150 MB) and silently throws away data, even the part playing, past that.
-  // So "ahead" is limited by size too: what fits in ~100 MB at this stream's bitrate, less what's kept behind.
+  // The browser also caps how much a video buffer may hold (~150 MB). So "ahead" is limited by size too: ~100 MB of what is really loaded.
+  // (It was worked out from the average so far, and a stretch much heavier than the rest went over the browser's limit.)
   const BUDGET = o.budget || 100 * 1024 * 1024;
-  let appended = 0, appendedSecs = 0;
+  let appended = 0, appendedSecs = 0, marks = [];           // marks: [loaded up to here, bytes that brought it there], oldest first
   const bytesPerSec = () => (appendedSecs > 5 ? appended / appendedSecs : 0);
-  const aheadLimit = () => { const r = bytesPerSec(); return r ? Math.max(15, Math.min(ahead, BUDGET / r - behind)) : ahead; };
+  /** Bytes of what's loaded now. */
+  const held = () => { const b = sb.buffered; if (!b.length) return 0; const from = b.start(0); while (marks.length && marks[0][0] <= from) marks.shift(); return marks.reduce((n, m) => n + m[1], 0); };
+  const enough = () => { const s = bufEnd() - video.currentTime; return s > ahead || (s > 15 && held() > BUDGET); };
   const ms = new MediaSource();
+  let holding = null, letOn = null;                         // while nobody wants more of it (hold)
   let feedStarted = 0, sb = null, stopped = false, ac = null, objectUrl = URL.createObjectURL(ms), restarts = 0;
   const sleep = (ms2) => new Promise((r) => setTimeout(r, ms2));
   const dlog = (type, f) => { if (typeof Diag !== 'undefined') Diag.log(type, f); };
@@ -32,26 +35,32 @@ function MseFeed(video, o) {
   const waitIdle = () => (sb && sb.updating ? new Promise((r) => sb.addEventListener('updateend', r, { once: true })) : Promise.resolve());
 
   async function append(buf) {
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let tries = 0; ; tries++) {
       await waitIdle();
       if (stopped) return;
+      if (holding) throw new Error('held');
       const before = sb.buffered.length ? bufEnd() : null;
       try {
         sb.appendBuffer(buf); await waitIdle(); appended += buf.length;
         if (sb.buffered.length) { const first = sb.buffered.start(0); appendedSecs += Math.max(0, bufEnd() - (before == null ? first : before)); if (before == null) begin(first); }
+        marks.push([bufEnd(), buf.length]);
         return;
       }
       catch (e) {
         if (e.name !== 'QuotaExceededError') throw e;
-        await evict(5);                                   // memory full: let go of more of what's behind, then try again
-        await sleep(300);
+        // The browser's memory for this is full. What was watched makes room, and until it does the piece waits here: left out, as it was after
+        // three tries, it took the pictures around it along, and the browser gave up on the video for it a moment later.
+        if (!tries) dlog('mse.full', { mb: Math.round(held() / 1e6), ahead: Math.round(bufEnd() - video.currentTime), at: Math.round(video.currentTime) });
+        if (tries > 40 && !video.paused && video.readyState < 3) throw new Error('No room for the stream.');
+        await evict(tries ? 2 : 5);
+        await sleep(tries ? 500 : 50);
       }
     }
   }
   /** Some files' times begin later than 0, others have nothing at the very spot: begin where there is something, instead of waiting for what never comes. */
   function begin(first) {
     const gap = first - video.currentTime;
-    if (gap > 0.5 && gap < 30) { dlog('mse.begin', { at: Math.round(video.currentTime), first: Math.round(first * 100) / 100 }); video.currentTime = first + 0.01; }
+    if (gap > (video.currentTime > 1 ? 0.04 : 0.5) && gap < 30) { dlog('mse.begin', { at: Math.round(video.currentTime), first: Math.round(first * 100) / 100 }); video.currentTime = first + 0.01; }
   }
   async function evict(keep = behind) {
     const cut = video.currentTime - keep;
@@ -78,7 +87,7 @@ function MseFeed(video, o) {
       pending.push(value); size += value.length;
       if (size >= 512 * 1024) await flush();          // append in ~0.5 MB pieces
       // enough is ready: stop reading (the server and ffmpeg wait with us) until the viewer catches up
-      while (!stopped && bufEnd() - video.currentTime > aheadLimit()) { await flush(); await evict(); await sleep(500); }
+      while (!stopped && !holding && enough()) { await flush(); await evict(held() > BUDGET ? 10 : behind); await sleep(500); }
     }
     const reached = bufEnd();
     return !o.duration || reached >= o.duration - Math.min(Math.max(30, o.duration * 0.02), o.duration * 0.1);
@@ -91,6 +100,12 @@ function MseFeed(video, o) {
       try { done = await feedFrom(at); }
       catch (e) {
         if (stopped) return;
+        if (holding) {                                      // (let go of on purpose: on from the end of what's loaded, when it's wanted again)
+          await holding; if (stopped) return;
+          await waitIdle(); try { sb.abort(); } catch { /* nothing half-read */ }
+          if (sb.buffered.length) at = Math.max(0, bufEnd() - 1);
+          continue;
+        }
         if (!sb || !sb.buffered.length) { stopped = true; o.onFatal && o.onFatal(e); return; }   // nothing played yet: let the caller decide
         dlog('mse.error', { error: String(e.message || e).slice(0, 120) });
       }
@@ -119,7 +134,10 @@ function MseFeed(video, o) {
   if (o.start > 0) video.currentTime = o.start;             // (kept until something is loaded, then playing begins there)
 
   return {
-    stop() { stopped = true; if (ac) ac.abort(); try { URL.revokeObjectURL(objectUrl); } catch { /* fine */ } },
+    /** Let go of the connection and keep what's loaded: playing can go on at once. go(): the rest is fetched again, from the end of that. */
+    hold() { if (stopped || holding || ms.readyState !== 'open') return; holding = new Promise((r) => { letOn = r; }); if (ac) ac.abort(); },
+    go() { if (!holding) return; const on = letOn; holding = letOn = null; on(); },
+    stop() { stopped = true; if (letOn) letOn(); if (ac) ac.abort(); try { URL.revokeObjectURL(objectUrl); } catch { /* fine */ } },
     /** True when element time `t` is already loaded, so a seek there needs no new stream. */
     buffered(t) { const b = sb && sb.buffered; if (!b) return false; for (let i = 0; i < b.length; i++) if (t >= b.start(i) && t < b.end(i) - 0.5) return true; return false; },
   };
@@ -671,4 +689,4 @@ LiveFeed.mimeOf = (b) => {
   const codecs = [v, a].filter(Boolean);
   return codecs.length ? `${v ? 'video' : 'audio'}/mp4; codecs="${codecs.join(',')}"` : null;
 };
-if (typeof module !== 'undefined') module.exports = { LiveFeed };
+if (typeof module !== 'undefined') module.exports = { LiveFeed, MseFeed };

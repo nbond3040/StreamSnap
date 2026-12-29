@@ -16,7 +16,7 @@ const Player = (() => {
   const ears = Hearing({ log: (type, f) => Diag.log(type, { key: stream ? `vod:${stream.ref}` : '', ...f }) });   // hearing.js: the sound, for lining captions up with it
   const caps = Captions({ video, cur: () => cur(), offset: () => offset, total: () => total(), stream: () => stream, ctx: () => ctx, info: () => info, token: () => token, ears: () => ears, soundAlone });   // captions.js
   const skips = SkipIntro({ button: $('#pSkip'), cur: () => cur(), total: () => total(), seek: (t) => seekTo(t), ears, soundAlone: (from, most) => soundAlone(from, most, true), busy: () => caps.hearing(),   // skipintro.js
-    other: { ears: Hearing({ log: (type, f) => Diag.log(type, { other: true, ...f }) }), find: () => otherEpisode(), spare: () => { const b = video.buffered; return b.length ? offset + b.end(b.length - 1) - cur() : 0; } },
+    other: { ears: Hearing({ log: (type, f) => Diag.log(type, { other: true, ...f }) }), find: () => otherEpisode(), spare: () => { const b = video.buffered, to = b.length ? offset + b.end(b.length - 1) : 0; return total() && to > total() - 3 ? Infinity : Math.max(0, to - cur()); } },
     onEnding: () => { if (skips.song && !offered && !declined && !going && !over) plan = null; } });
   let rest = null, restTimer = null;   // rest: { at } while a long pause has let go of the stream (see goToRest)
   const cur = () => (rest ? rest.at : offset + (video.currentTime || 0));
@@ -86,6 +86,7 @@ const Player = (() => {
   let srcSeq = 0, pendingSeek = 0;
   let feed = null;                 // the MSE feeder of the current converted stream, if one is used
   const mseOff = new Set();        // streams the browser refused through MSE: played the plain way
+  const eased = new Set();         // 4K streams played at 1080p, because this computer couldn't keep up with them (onBehind)
   const forceTx = new Set();       // HEVC streams the graphics chip couldn't decode after all: re-encoded on the CPU instead
   function stopFeed() { if (feed) { feed.stop(); feed = null; } }
   /**
@@ -187,6 +188,7 @@ const Player = (() => {
   video.addEventListener('playing', playingAgain);
   video.addEventListener('waiting', () => { status('spin', 'Buffering…'); watchBuffering(); resume.start(); });
   video.addEventListener('canplay', () => status(null));
+  let choked = { ref: '', at: 0 };   // where a stream last had a picture the window couldn't take
   let retriedFresh = null;   // stream ref we've already retried with a freshly resolved link
   video.addEventListener('error', async () => {
     if (!stream || !video.getAttribute('src')) return;
@@ -195,10 +197,13 @@ const Player = (() => {
       forceTx.add(stream.ref); info.copyVideo = false; const t = cur(); stopFeed(); return setSource(t, true);
     }
     // A picture the window can't decode, in video that is passed on as it is (a recording of a channel with packets lost, a damaged file).
-    // Played again from there it would stop at the same picture: converted, it's a smear for a moment.
+    // Opened once more from there: that takes a second, and it's enough when the bytes were damaged on their way. If it stops again nearby, it's the
+    // file: converted, it's a smear for a moment.
     if (mode === 'compat' && info.copyVideo && video.error && video.error.code === 3 && !forceTx.has(stream.ref)) {
-      Diag.log('decode.fallback', { key: `vod:${stream.ref}`, at: Math.round(cur()), error: String(video.error.message || '').slice(0, 160) });
-      forceTx.add(stream.ref); info.copyVideo = false; const t = cur(); stopFeed(); return setSource(t, true);
+      const t = cur(), again = feed && !(choked.ref === stream.ref && Math.abs(t - choked.at) < 300); choked = { ref: stream.ref, at: t };
+      Diag.log(again ? 'decode.again' : 'decode.fallback', { key: `vod:${stream.ref}`, at: Math.round(t), error: String(video.error.message || '').slice(0, 160) });
+      if (again) { stopFeed(); return setSource(t, true); }
+      forceTx.add(stream.ref); info.copyVideo = false; stopFeed(); return setSource(t, true);
     }
     if (feed) {                                            // fed through MSE and the browser choked on it: play it the plain way
       Diag.log('mse.fallback', { key: `vod:${stream.ref}`, code: video.error ? video.error.code : null });
@@ -378,7 +383,7 @@ const Player = (() => {
     }
   }, 1500);
 
-  // ---------- playback health: restart once on its own, then suggest a lower quality ----------
+  // ---------- playback health: 4K gives way to 1080p, a stream that stalls is opened once more, then a lower quality is suggested ----------
   const warn = $('#pWarn');
   function showWarn(msg, ...actions) {
     warn.replaceChildren(h('span', {}, msg), ...actions, h('button', { class: 'btn ghost sm', onclick: () => (warn.hidden = true) }, 'Dismiss'));
@@ -386,8 +391,17 @@ const Player = (() => {
   }
   const watch = PlaybackWatch(video, { diag: () => ({ key: stream ? `vod:${stream.ref}` : '', kind: 'vod' }), onBehind: (reason, n) => {
     if (root.hidden || !ctx || !stream) return;
-    if (n === 1) { toast('Playback was falling behind, so the stream was restarted.'); const t = cur(), paused = video.paused; load(stream, t, !paused); return; }
     const lower = ctx.picks[ctx.picks.findIndex((x) => x === pick) + 1];
+    // Pictures left out: this computer can't draw them as fast as they come (4K, with the processor busy elsewhere or slowed down to save power).
+    // Opening the same stream again changes nothing about that. The graphics card can make 1080p of it, which is a quarter of the work here.
+    if (reason === 'dropped' && mode === 'compat' && info.copyVideo && info.height > 1080 && ((window.APPINFO || {}).encoder || {}).inUse) {
+      eased.add(stream.ref); forceTx.add(stream.ref); info.copyVideo = false;
+      Diag.log('player.ease', { key: `vod:${stream.ref}`, at: Math.round(cur()), from: info.height });
+      toast('This computer couldn’t keep up with 4K just now, so it plays at 1080p. Choose 4K under Quality to go back.');
+      setSource(cur(), true); updateQuality(); return;
+    }
+    if (n === 1 && reason !== 'dropped') { toast('Playback was falling behind, so the stream was restarted.'); const t = cur(), paused = video.paused; load(stream, t, !paused); return; }
+    if (n === 1 && !lower) return;
     showWarn(`Playback keeps ${reason === 'dropped' ? 'dropping frames' : 'stalling'} at ${resLabel(pick.resolution)}; your computer may be struggling with it.`,
       lower && h('button', { class: 'btn sm', onclick: () => { warn.hidden = true; switchQuality(lower.resolution); } }, `Switch to ${resLabel(lower.resolution)}`));
   }, onDrift: (ms, n) => {
@@ -407,12 +421,20 @@ const Player = (() => {
   function toggle() { if (rest) return wakeFromRest(); video.paused ? video.play().catch(() => {}) : video.pause(); }
 
   // ---------- a long pause lets go of the stream ----------
-  // A paused episode once grew the window to gigabytes and took the computer down with it. Paused for two minutes, the player now
-  // keeps its place and the picture on screen (a still of the frame) and lets go of the stream: the loaded video, the decoder, the
-  // connection. Play (from anywhere: the button, a key, the phone) opens it again at the same spot, in a second or two.
-  const REST_MS = (() => { try { return Number(localStorage.getItem('ss.restMs')) || 2 * 60000; } catch { return 2 * 60000; } })();   // (the setting: testing)
-  video.addEventListener('pause', () => { clearTimeout(restTimer); restTimer = setTimeout(goToRest, REST_MS); });
-  video.addEventListener('play', () => { clearTimeout(restTimer); if (rest) wakeFromRest(); });
+  // In two steps. After two minutes only the connection goes: what's loaded stays, up to two minutes of it, so play goes on at once and
+  // the rest comes in meanwhile. (It all went at first, and every play after a pause was a new start: 5 to 9 s, fifteen times in two days.)
+  // After half an hour, or when the window's memory grows (a paused episode once grew it to gigabytes and took the computer down: desktop/
+  // main.cjs keeps an eye on that), the player keeps its place and the picture on screen (a still of the frame) and lets go of the loaded
+  // video and the decoder too. Play (from anywhere: the button, a key, the phone) opens it again at the same spot.
+  const HOLD_MS = (() => { try { return Number(localStorage.getItem('ss.restMs')) || 2 * 60000; } catch { return 2 * 60000; } })(), REST_MS = HOLD_MS * 15;   // (the setting: testing)
+  video.addEventListener('pause', () => { clearTimeout(restTimer); restTimer = setTimeout(letGo, HOLD_MS); });
+  video.addEventListener('play', () => { clearTimeout(restTimer); if (rest) wakeFromRest(); else if (feed) feed.go(); });
+  function letGo() {
+    if (!feed || !video.buffered.length) return goToRest();
+    if (!video.paused || video.ended || root.hidden) return;
+    Diag.log('player.hold', { key: `vod:${stream.ref}`, at: Math.round(cur()), loaded: Math.round(video.buffered.end(video.buffered.length - 1) - video.currentTime) });
+    feed.hold(); restTimer = setTimeout(goToRest, REST_MS - HOLD_MS);
+  }
   function goToRest() {
     if (!stream || rest || !video.paused || video.ended || root.hidden || !video.getAttribute('src')) return;
     const at = cur();
@@ -544,13 +566,14 @@ const Player = (() => {
   function updateQuality() {
     const i = $('#pInfo');
     if (i && stream) i.textContent = `${mode === 'compat' ? 'Converted' : 'Direct play'}: ${info.video || '?'} / ${info.audio || '?'}${info.duration ? '' : ''}`;
-    $('#pQLabel').textContent = pick ? resLabel(pick.resolution) : 'Auto';
-    $('#pQMenu').querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.res === pick.resolution));
+    $('#pQLabel').textContent = !pick ? 'Auto' : stream && eased.has(stream.ref) ? '1080p' : resLabel(pick.resolution);
+    $('#pQMenu').querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.res === pick.resolution && !(stream && eased.has(stream.ref))));
   }
   function switchQuality(res) {
     $('#pQMenu').hidden = true;
     const p = ctx.picks.find((x) => x.resolution === res);
-    if (!p || p === pick) return;
+    if (!p || (p === pick && !eased.has(p.stream.ref))) return;
+    if (eased.delete(p.stream.ref)) forceTx.delete(p.stream.ref);   // (asked for by hand: as it is, then)
     const t = cur(), wasPaused = video.paused;
     pick = p; updateQuality();
     Diag.log('quality', { to: res, at: Math.round(t) });
@@ -720,5 +743,5 @@ const Player = (() => {
     },
   };
 
-  return { open, close, remote, captions: () => caps.state() };
+  return { open, close, remote, rest: goToRest, captions: () => caps.state() };
 })();

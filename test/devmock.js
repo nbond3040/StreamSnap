@@ -87,6 +87,20 @@ function sendLive(res) {
 }
 
 const LAT = Number(process.env.MOCK_LATENCY_MS || 0);
+// MOCK_MBPS: how fast films and episodes come (all requests together share it, as they share a home's connection). 0: as fast as the disk
+const MBPS = Number(process.env.MOCK_MBPS || 0); let lineFree = 0;
+function sendSlowly(from, res) {
+  if (!MBPS) return from.pipe(res);
+  res.on('close', () => from.destroy());
+  (async () => {
+    for await (const b of from) {
+      lineFree = Math.max(lineFree, Date.now()) + b.length * 8 / MBPS / 1000;
+      if (lineFree - Date.now() > 5) await new Promise((r) => setTimeout(r, lineFree - Date.now()));
+      if (!res.write(b)) await new Promise((r) => { res.once('drain', r); res.once('close', r); });
+    }
+    res.end();
+  })().catch(() => {});
+}
 const realCreate = http.createServer;
 http.createServer = (handler) => realCreate((req, res) => (LAT && /\/stream\/|\/resolve\/|\/video\//.test(req.url) ? setTimeout(() => handler(req, res), LAT) : handler(req, res)));
 http.createServer((req, res) => {
@@ -446,10 +460,10 @@ http.createServer((req, res) => {
     if (r) {
       const a = +r[1], b = r[2] ? +r[2] : size - 1;
       res.writeHead(206, { 'content-type': type, 'content-range': `bytes ${a}-${b}/${size}`, 'content-length': b - a + 1, 'accept-ranges': 'bytes' });
-      return fs.createReadStream(file, { start: a, end: b }).pipe(res);
+      return sendSlowly(fs.createReadStream(file, { start: a, end: b }), res);
     }
     res.writeHead(200, { 'content-type': type, 'content-length': size, 'accept-ranges': 'bytes' });
-    return fs.createReadStream(file).pipe(res);
+    return sendSlowly(fs.createReadStream(file), res);
   }
   res.writeHead(404); res.end();
 }).listen(port, '127.0.0.1', () => console.log('mock on', self));

@@ -20,6 +20,10 @@ One section per version, newest first. The section of a version is what the apps
 - Computer: a channel picked right after the app starts plays, instead of saying that ffmpeg is missing
 - Computer: Electron 45 on Linux and Windows
 - Computer: downloaded captions line themselves up with the voices when the video has no captions of its own to compare them with. It takes a few minutes of watching, and leaves them alone when it isn’t sure
+- Computer: movies and episodes start sooner, most of all files that bring their own fonts along, as anime does: a second or two instead of five to ten. So do skips to a part that isn't loaded yet
+- Computer: play goes on at once after a long pause. It used to load everything again
+- Computer: a damaged spot in a file no longer stops a movie or an episode, or turns 4K into 1080p for the rest of it
+- Computer: when the computer can't keep up with 4K, it plays at 1080p from the graphics card and says so, instead of starting the same thing again
 - Computer: captions stay with the picture after you resume or skip. In converted videos they ran a few seconds early, and skipping landed a few seconds short
 - Computer: captions inside a file show at once, wherever you jump in it. They used to take minutes, and Blu-ray ones didn't show at all
 - Computer: anime captions look as they were made, signs and songs included, and the full dialogue is picked instead of the signs only

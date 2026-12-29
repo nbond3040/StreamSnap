@@ -82,3 +82,70 @@ test('range header parsing', () => {
   assert.equal(source.parseRange('bytes=1-2,5-6'), null);
   assert.equal(source.parseRange(undefined), null);
 });
+
+// ---- fonts in front of the film (an MKV made by hand: header, tracks, fonts, then the film) ----
+const size = (n) => { const b = Buffer.alloc(8); b.writeUIntBE(n, 2, 6); b[0] = 0x01; return b; };
+const el = (id, ...body) => { const b = Buffer.concat(body.map((x) => (Buffer.isBuffer(x) ? x : Buffer.from(x)))); return Buffer.concat([Buffer.from(id, 'hex'), size(b.length), b]); };
+function withFonts(fontBytes, { film = 12e6, lead = 300 } = {}) {
+  const font = crypto.randomBytes(fontBytes), attachments = el('1941A469', el('61A7', el('466E', 'Hand.ttf'), el('4660', 'font/ttf'), el('465C', font)));
+  const track = el('1654AE6B', el('AE', el('D7', [1]), el('83', [0x11]), el('86', 'S_TEXT/ASS'), el('63A2', '[Script Info]\n')));
+  const front = Buffer.concat([el('EC', Buffer.alloc(lead)), track, attachments]), clusters = Buffer.concat([0, 1, 2, 3].map((n) => el('1F43B675', el('E7', [n]), el('EC', crypto.randomBytes(Math.round(film / 4))))));
+  const head = el('1A45DFA3', el('4282', 'matroska')), all = Buffer.concat([head, Buffer.from('18538067', 'hex'), size(front.length + clusters.length), front, clusters]);
+  return { all, font, at: all.indexOf(attachments), end: all.indexOf(attachments) + attachments.length };
+}
+/** A provider of `bytes`, in pieces of `piece`; `log`: what was asked for, and how much of it went out. */
+async function providerOf(bytes, piece = 65536) {
+  const log = [];
+  const srv = http.createServer(async (req, res) => {
+    const m = /bytes=(\d+)-(\d*)/.exec(req.headers.range), a = +m[1], b = m[2] ? Math.min(+m[2], bytes.length - 1) : bytes.length - 1, me = { a, b, sent: 0 }; log.push(me);
+    let gone = false; res.on('close', () => { gone = true; });
+    res.writeHead(206, { 'content-type': 'video/x-matroska', 'content-length': b - a + 1, 'content-range': `bytes ${a}-${b}/${bytes.length}` });
+    for (let i = a; i <= b && !gone; i += piece) { const x = bytes.subarray(i, Math.min(b + 1, i + piece)); me.sent += x.length; if (!res.write(x)) await new Promise((r) => { res.once('drain', r); res.once('close', r); }); else if (piece < 100) await new Promise((r) => setImmediate(r)); }
+    res.end();
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  return { srv, log, url: `http://127.0.0.1:${srv.address().port}/f` };
+}
+
+test('local source: fonts in front of the film are passed over, the film behind them is there at once, and they can be had on the side', async () => {
+  const f = withFonts(20e6), p = await providerOf(f.all), l = await local('f1', { getUrl: async () => p.url });
+  try {
+    const head = (await get(l.url, `bytes=0-${f.at + 11}`)).body;
+    assert.ok(head.subarray(0, f.at).equals(f.all.subarray(0, f.at)), 'the start of the file as it is');
+    const h = head.subarray(f.at); assert.equal(h[0], 0xEC, 'where the fonts begin it says: nothing here');
+    const n = Math.clz32(h[1]) - 23; let v = h[1] & (0xff >> n); for (let k = 1; k < n; k++) v = v * 256 + h[1 + k];
+    assert.equal(f.at + 1 + n + v, f.end, 'and that this goes on to the first picture');
+    assert.ok((await get(l.url, `bytes=${f.end - 1}-${f.end + 5e6}`)).body.subarray(1).equals(f.all.subarray(f.end, f.end + 5e6 + 1)), 'the film as it is');
+    assert.ok((await get(l.url, `bytes=${f.end - 3000}-${f.end - 1}`)).body.every((x) => !x), 'of the fonts there is nothing to see');
+    const inside = p.log.filter((x) => x.a > f.at && x.a < f.end).length, wasted = p.log[0].sent;
+    assert.equal(inside, 0); assert.ok(wasted < 6e6, `${wasted} bytes of the start were sent`);
+    const before = p.log.length; await get(l.url, 'bytes=0-1000'); await get(l.url, `bytes=${f.end - 1}-${f.end + 4e6}`); await get(l.url, `bytes=${f.all.length - 500}-`);
+    assert.equal(p.log.length, before, 'opened again, nothing of that is asked for twice');
+    // the fonts, as they are in the file
+    const got = []; let from = 0;
+    assert.equal(source.hasFonts('f1'), true);
+    assert.equal(await source.fonts('f1', (at) => { from = at; return (b) => got.push(Buffer.from(b)); }), true);
+    assert.equal(from, f.at); assert.ok(Buffer.concat(got).equals(f.all.subarray(f.at, f.end)));
+  } finally { source.drop('f1'); p.srv.close(); l.srv.close(); }
+});
+
+test('local source: the captions reader gets those fonts too, whichever way the file is read', async () => {
+  const mkvsubs = require('../src/lib/mkvsubs'), f = withFonts(3e6), p = await providerOf(f.all), l = await local('f2', { getUrl: async () => p.url, tap: (pos) => mkvsubs.tap('f2', pos) });
+  try {
+    await get(l.url, `bytes=0-${f.end + 1000}`);
+    assert.equal(mkvsubs.tracks('f2').length, 1); assert.equal(mkvsubs.font('f2', 0), null);
+    const done = mkvsubs.wantsFonts('f2'); assert.ok(done); assert.equal(mkvsubs.wantsFonts('f2'), null, 'one at a time'); assert.equal(mkvsubs.awaitsFonts('f2'), true);
+    done(await source.fonts('f2', (at) => mkvsubs.tapFonts('f2', at)));
+    assert.ok(mkvsubs.font('f2', 0).equals(f.font)); assert.equal(mkvsubs.awaitsFonts('f2'), false); assert.equal(mkvsubs.wantsFonts('f2'), null);
+  } finally { source.drop('f2'); mkvsubs.forget('f2'); p.srv.close(); l.srv.close(); }
+});
+
+test('local source: nobody sees the fonts’ header half changed, and small attachments stay', async () => {
+  const f = withFonts(700e3, { film: 200e3, lead: 40 }), p = await providerOf(f.all, 7), l = await local('f3', { getUrl: async () => p.url });
+  const g = withFonts(100e3, { film: 400e3 }), q = await providerOf(g.all), k = await local('f4', { getUrl: async () => q.url });
+  try {
+    const r = (await get(l.url, `bytes=0-${f.at + 11}`)).body;           // (asked for while it comes in, seven bytes at a time)
+    assert.equal(r[f.at], 0xEC); assert.ok(r.subarray(0, f.at).equals(f.all.subarray(0, f.at)));
+    assert.ok((await get(k.url)).body.equals(g.all), 'read as a whole it is the file itself'); assert.equal(source.hasFonts('f4'), false);
+  } finally { source.drop('f3'); source.drop('f4'); p.srv.closeAllConnections(); p.srv.close(); l.srv.close(); q.srv.close(); k.srv.close(); }
+});

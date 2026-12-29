@@ -165,7 +165,9 @@ test('the first episode: when another one is listened to, and when not', async (
   assert.equal((await run({ state: { tunes: [], heads: [{ vid: 'e0', print: print(3000) }], tails: [] } })).looked, 0, 'an earlier episode was heard');
   assert.equal((await run({ state: { tunes: [], heads: [{ vid: 'e0', print: print(1100) }], tails: [] } })).looked, 1, 'one that was gone on with in the middle is no use');
   assert.equal((await run({ chapters: [{ title: 'Opening', start: 60, end: 150 }] })).looked, 0, 'the file says where it is');
-  assert.equal((await run({ from: 461 })).looked, 0, 'gone on with past its opening'); assert.equal((await run({ spare: 4 })).looked, 0, 'the video comes first');
+  assert.equal((await run({ from: 461 })).looked, 0, 'gone on with past its opening'); assert.equal((await run({ spare: 30 })).looked, 0, 'the video comes first');
+  assert.equal((await run({ play: async ({ s, at }) => { s.begin({ ref: 'r2', show: 'tt1', vid: 'e1', chapters: [] }); s.hear(); await settle(); at(1); await settle(); } })).looked, 1, 'opened again (another quality, a restart): once is enough');
+  assert.equal((await run({ spare: Infinity, play: async ({ at }) => { at(1400); } })).log.some((e) => /needs the connection/.test(e.why || '')), false, 'loaded to its end, it needs nothing');
   r = await run({ found: null }); assert.ok(r.log.some((e) => e.type === 'tunes.other' && e.why === 'no other episode'));
   const clock = Date.now; try { r = await run({ play: async ({ at, hand }) => { const n = Date.now(); hand(3); at(5); Date.now = () => n + 4000; at(6); } }); } finally { Date.now = clock; }
   assert.ok(r.log.some((e) => e.type === 'tunes.other' && /needs the connection/.test(e.why)));

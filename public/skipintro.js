@@ -5,7 +5,8 @@
    Nothing is ever skipped by itself. The first episode of a show has none before it to be compared with: then the beginning of the next one is
    listened to as well (`other`), so the button is there from the first one on. The same listening tells where the ending song is, for the next-episode card (nextup.js). */
 function SkipIntro({ button, cur, total, seek, ears, soundAlone = () => {}, busy = () => false, onEnding = () => {}, other = null }) {
-  const KEEP = 3, OPEN_FOR = 10000, SPARE = 10;             // (no button for the last 3 s; after 10 s it comes and goes with the bar. SPARE: seconds of video in hand before anything else is fetched)
+  const KEEP = 3, OPEN_FOR = 10000, SPARE = 40;             // (no button for the last 3 s; after 10 s it comes and goes with the bar. SPARE: seconds of video in hand before anything else is fetched)
+  const tried = new Set();                                  // episodes that another one was listened to for: once is enough
   let of = null, shown = null, calm = null, memory = { id: '', state: null, get: null, read: false };
   const key = () => (of ? `vod:${of.ref}` : ''), sec = (n) => Math.round(n * 10) / 10;
 
@@ -70,8 +71,8 @@ function SkipIntro({ button, cur, total, seek, ears, soundAlone = () => {}, busy
       if (of.moved == null) of.moved = t; else if (t > of.moved + 5) of.asked = soundAlone(0, Math.round(Tunes.spans(of.duration).intro[1])) !== false;
       else if (t < of.moved) of.moved = t;
     }
-    if (other && of.show && of.following && !of.compared && memory.read && t < 300 && other.spare() >= SPARE) { of.compared = true; if (alone()) compare(of); }
-    if (of.beside) { if (other.spare() >= SPARE / 2) of.low = 0; else if (!of.low) of.low = Date.now(); else if (Date.now() - of.low > 3000) leaveOther('the video needs the connection'); }
+    if (other && of.show && of.following && !of.compared && memory.read && t < 300 && other.spare() >= SPARE) { of.compared = true; if (!tried.has(of.vid) && alone()) { tried.add(of.vid); compare(of); } }
+    if (of.beside) { if (other.spare() >= SPARE / 4) of.low = 0; else if (!of.low) of.low = Date.now(); else if (Date.now() - of.low > 3000) leaveOther('the video needs the connection'); }
     if ((w && w.what) !== (shown && shown.what)) {
       clearTimeout(calm); button.classList.remove('calm'); button.hidden = !w;
       if (w) { button.lastChild.textContent = w.what === 'recap' ? 'Skip recap' : 'Skip intro'; calm = setTimeout(() => button.classList.add('calm'), OPEN_FOR); }

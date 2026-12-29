@@ -167,7 +167,8 @@ function summarize(events, sinceMs) {
     findings.push(`Downloaded captions were compared with the voices ${heard.length} time(s): ${moved.length} moved${moved.length ? ` (by ${moved.slice(-6).map((e) => `${e.by > 0 ? '+' : ''}${e.by}`).join(', ')} s)` : ''}, ${sure.length - moved.length} right as they were, ${heard.length - sure.length} not clear enough to say.`);
   }
   // who was using the processor: the window, its graphics process, the server, the converters (each as % of one core)
-  const cpu = ev.filter((e) => e.type === 'appcpu');
+  // (before Dec 29 all but the converters' was a share of the whole processor)
+  const cpu = ev.filter((e) => e.type === 'appcpu').map((e) => { if (e.each === 'core') return e; const k = e.cores || 1, o = { ...e }; for (const n of ['window', 'gpu', 'app', 'other']) o[n] = (e[n] || 0) * k; o.total = o.window + o.gpu + o.app + o.other + (e.ffmpeg || 0); return o; });
   if (cpu.length) {
     const peak = (k) => Math.max(...cpu.map((e) => e[k] || 0)), avg = (k) => Math.round(cpu.reduce((n, e) => n + (e[k] || 0), 0) / cpu.length);
     findings.push(`Processor use by StreamSnap (% of one core; ${cpu[cpu.length - 1].cores || '?'} cores): window avg ${avg('window')} / peak ${peak('window')}, graphics avg ${avg('gpu')} / peak ${peak('gpu')}, app avg ${avg('app')} / peak ${peak('app')}, converters avg ${avg('ffmpeg')} / peak ${peak('ffmpeg')}.`);
@@ -178,6 +179,18 @@ function summarize(events, sinceMs) {
     const nums = (k) => pcs.map((p) => p[k]).filter(Number.isFinite), hi = (k) => (nums(k).length ? Math.max(...nums(k)) : null), lo = (k) => (nums(k).length ? Math.min(...nums(k)) : null);
     findings.push(`The whole computer meanwhile: processor up to ${hi('cpuPct') ?? '?'}% busy${lo('mhz') ? `, clock ${lo('mhz')}-${hi('mhz')} MHz` : ''}, at least ${lo('freeMB') ?? '?'} MB of memory free${hi('waitCpu') != null ? `; programs waiting for the processor up to ${hi('waitCpu')}% of the time, for memory ${hi('waitMem') ?? 0}%, for the disk ${hi('waitDisk') ?? 0}%` : ''}.`);
   }
+  // pictures left out, and what the processor was doing right then: slowed down to save power, or busy with other programs?
+  const left = ev.filter((e) => e.type === 'frames' && e.frames && e.dropped / e.frames >= 0.05);
+  if (left.length) {
+    const near = new Set(), mid = (l) => { const s = l.filter(Number.isFinite).sort((a, b) => a - b); return s.length ? s[s.length >> 1] : null; };
+    for (const e of left) for (const c of cpu) if (Math.abs(c.t - e.t) < 30000) near.add(c);
+    const then = [...near], rest = cpu.filter((c) => !near.has(c) && c.window >= 20), mhz = (l) => mid(l.map((c) => c.pc && c.pc.mhz)), others = (l) => mid(l.map((c) => (c.pc && Number.isFinite(c.pc.cpuPct) ? Math.max(0, c.pc.cpuPct - c.total / (c.cores || 1)) : NaN)));
+    findings.push(`Pictures were left out (5% or more) in ${left.length} stretch(es) of a few seconds, ${Math.round(100 * Math.max(...left.map((e) => e.dropped / e.frames)))}% at the worst.${mhz(then) ? ` The processor ran at about ${mhz(then)} MHz then${mhz(rest) ? ` (otherwise ${mhz(rest)})` : ''}${others(then) != null ? `, and other programs used ${Math.round(others(then))}% of it${others(rest) != null ? ` (otherwise ${Math.round(others(rest))}%)` : ''}` : ''}.` : ''}`);
+  }
+  if (counts('player.ease')) findings.push(`4K was played at 1080p ${counts('player.ease')} time(s) because this computer couldn’t keep up.`);
+  const mended = ev.filter((e) => e.type === 'compat.mended');
+  if (mended.length) findings.push(`Damaged pictures in the files: ${mended.filter((e) => !e.leftOut).length} mended on the way, ${mended.filter((e) => e.leftOut).length} left out.`);
+  if (counts('decode.again') || counts('decode.fallback')) findings.push(`The window couldn’t take a picture of a film ${counts('decode.again') + counts('decode.fallback')} time(s): the stream was opened again ${counts('decode.again')} time(s), converted ${counts('decode.fallback')} time(s).`);
   // crash dumps read at start (desktop/main.cjs): which process, the signal, and where (symbolized with Electron's debug symbols)
   const crumbs = ev.filter((e) => e.type === 'app.crumbs');
   for (const c of crumbs.slice(-2)) {

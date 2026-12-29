@@ -417,6 +417,8 @@ function watchMemory(diag, reload) {
       return { heapMB: Math.round(performance.memory.usedJSHeapSize / 1048576), nodes: document.getElementsByTagName('*').length, view: location.hash.split('/')[1] || 'home',
         video: v ? (v.id || 'video') : '', paused: v ? v.paused : null, bufferedS: v && v.buffered.length ? Math.round(v.buffered.end(v.buffered.length - 1) - v.buffered.start(0)) : 0,
         cues: v ? [...v.textTracks].reduce((n, t) => n + (t.cues ? t.cues.length : 0), 0) : 0, tracks: v ? v.textTracks.length : 0 }; })()`, true).catch(() => null), new Promise((r) => setTimeout(() => r(null), 3000))]);
+    // (paused, with the loaded video kept for going on at once: that goes first)
+    if (w > WARN && page && page.paused) win.webContents.executeJavaScript('typeof Player !== "undefined" && Player.rest && Player.rest(); 1', true).catch(() => {});
     const f = { windowMB: Math.round(w), gpuMB: Math.round(by.gpu), appMB: Math.round(by.app), otherMB: Math.round(by.other), peakMB: Math.round(peak), ...(page || { page: 'no answer' }) };
     diag.log(w > WARN ? 'app.mem.high' : 'app.mem', f);
     if (w > LIMIT) { diag.log('app.mem.reload', { windowMB: Math.round(w), limitMB: Math.round(LIMIT) }); peak = 0; reload('memory'); }

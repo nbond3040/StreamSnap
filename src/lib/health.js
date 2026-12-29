@@ -149,19 +149,19 @@ function appCpu() {
   const list = require('./host').appMetrics();
   if (!list) return null;
   try {
-    const by = { window: 0, gpu: 0, app: 0, other: 0 };
+    const by = { window: 0, gpu: 0, app: 0, other: 0 }, cores = os.cpus().length || 1;
     // (the server's own utility process counts as the app, with Chromium's main process)
     const kind = (p) => ({ Tab: 'window', GPU: 'gpu', Browser: 'app' })[p.type] || (p.type === 'Utility' && /streamsnap/i.test(p.serviceName || p.name || '') ? 'app' : 'other');
-    for (const p of list) by[kind(p)] += (p.cpu && (p.cpu.percentCPUUsage ?? p.cpu.percentUsage)) || 0;
+    for (const p of list) by[kind(p)] += ((p.cpu && (p.cpu.percentCPUUsage ?? p.cpu.percentUsage)) || 0) * cores;   // (Electron gives it as a share of the whole processor)
     const ff = [...streams.values()].reduce((n, e) => n + (e.cpuPct || 0), 0);
-    return { window: Math.round(by.window), gpu: Math.round(by.gpu), app: Math.round(by.app), other: Math.round(by.other), ffmpeg: Math.round(ff), cores: os.cpus().length };
+    return { window: Math.round(by.window), gpu: Math.round(by.gpu), app: Math.round(by.app), other: Math.round(by.other), ffmpeg: Math.round(ff), cores, each: 'core' };
   } catch { return null; }
 }
 function sample() {
   cpuload.tick();
   const load = Math.round(cpuload.load() * 10) / 10;
   const a = appCpu();
-  if (a) { const total = a.window + a.gpu + a.app + a.other + a.ffmpeg; if ((streams.size && ++ticks % 3 === 0) || total >= 200) diag.log('appcpu', { ...a, total, load, pc: cpuload.pc() }); }
+  if (a) { const total = a.window + a.gpu + a.app + a.other + a.ffmpeg; if ((streams.size && ++ticks % 3 === 0) || total >= 400) diag.log('appcpu', { ...a, total, load, pc: cpuload.pc() }); }
   for (const e of streams.values()) {
     const k = inKbps(e);
     diag.log('health', { key: e.key, kind: e.kind, mode: e.mode, inKbps: k == null ? null : Math.round(k), needKbps: e.needKbps ? Math.round(e.needKbps) : null, speed: e.speed, speedNow: e.speedNow == null ? undefined : e.speedNow, blocked: e.blockSamples.length ? Math.round(blockedFrac(e) * 100) / 100 : undefined, cpuPct: e.cpuPct == null ? null : Math.round(e.cpuPct), load, verdict: verdict(e) });

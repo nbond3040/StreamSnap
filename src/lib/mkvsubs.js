@@ -55,7 +55,7 @@ const unpack = (p, b) => (!p || !(p.scope & 1) ? b : p.algo === 0 ? zlib.inflate
 
 /** What is known of one release. */
 class Doc {
-  constructor() { this.scale = 1e6; this.duration = 0; this.tracks = null; this.fonts = []; this.fontRoom = FONT_ROOM; this.index = null; this.start = 0; this.parts = []; this.indexAt = null; this.other = false; this.held = 0; this.inUse = -1; }
+  constructor() { this.scale = 1e6; this.duration = 0; this.tracks = null; this.fonts = []; this.fontRoom = FONT_ROOM; this.index = null; this.start = 0; this.parts = []; this.indexAt = null; this.other = false; this.held = 0; this.inUse = -1; this.fontRead = 0; }
   setTracks(b) {
     if (this.tracks) return;
     const all = []; let n = 0;
@@ -247,5 +247,15 @@ function starts(ref, n) {
 const indexAt = (ref) => { const d = doc(ref); return d && !d.index && d.tracks && d.indexAt ? d.indexAt : null; };
 const hasIndex = (ref) => { const d = doc(ref); return !!(d && d.index); };
 const forget = (ref) => docs.delete(ref);
+/** Fonts the player's requests pass over (source.js): wanted by somebody, and not read yet? Asked once: whoever is told so reads them. `done(ok)` says how that went. */
+function wantsFonts(ref) {
+  const d = doc(ref); if (!d || d.fontRead > 2 || d.reading || !d.fontRoom) return null;
+  d.reading = true;
+  return (ok) => { d.reading = false; d.fontRead = ok ? 9 : d.fontRead + 1; };
+}
+/** Still to come, or being read. */
+const awaitsFonts = (ref) => { const d = doc(ref); return !!(d && d.fontRoom && d.fontRead <= 2); };
+/** A reader that starts at the fonts, which stand at byte `pos`. */
+const tapFonts = (ref, pos) => { doc(ref, true).parts.push(pos); return tap(ref, pos); };
 
-module.exports = { tap, isMkv, tracks, read, picture, font, starts, indexAt, hasIndex, forget, Reader, Doc };
+module.exports = { tap, isMkv, tracks, read, picture, font, starts, indexAt, hasIndex, forget, wantsFonts, awaitsFonts, tapFonts, Reader, Doc };

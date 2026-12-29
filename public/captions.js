@@ -120,8 +120,10 @@ const Captions = (host) => {
         if (r.head != null) t.head = r.head;
         if (r.kind) t.kind = r.kind;
         after = r.next;
+        const more = !!r.fonts && r.fonts.length > (t.fonts || []).length; t.fontsWait = !!r.fontsWait;
         if (r.fonts) t.fonts = r.fonts;
         if (r.list.length) { t.lines.push(...r.list); take(t, r.list); }
+        else if (more && cast && styles) { fonts(t); if (video.paused) refresh(); }   // (they come beside the video, some seconds after the first lines)
         const now = host.cur();
         if (!told && t.lines.some((x) => x.start > now - 60)) { told = true; Diag.log('subs.lines', { key: key(), kind: t.kind, ms: Math.round(performance.now() - t0), lines: t.lines.length }); }
         if (r.error && !warned) { warned = true; toast(r.error); Diag.log('subs.lines.fail', { key: key(), reason: String(r.error).slice(0, 100) }); }
@@ -210,7 +212,7 @@ const Captions = (host) => {
   // (scripts the drawing font has no letters for, when the file brings none along: the browser knows more fonts)
   const FOREIGN_LETTERS = /[\u0590-\u06ff\u0900-\u0dff\u0e00-\u0e7f\u1100-\u11ff\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]/;
   function styled(t, list) {
-    if (noStyled || (!cast && !(t.fonts || []).length && t.lines.slice(0, 60).filter((x) => FOREIGN_LETTERS.test(x.text)).length > 15)) return write(t, list);
+    if (noStyled || (!cast && !(t.fonts || []).length && !t.fontsWait && t.lines.slice(0, 60).filter((x) => FOREIGN_LETTERS.test(x.text)).length > 15)) return write(t, list);
     if (cast === null) return start(t);
     if (!styles) { waiting.push(...list); return; }
     fonts(t); for (const x of list) add(x);

@@ -524,7 +524,7 @@ async function rawProbe(ref) {
   if (avail.ffprobe || avail.ffmpeg) {
     const stream = streamsByRef.get(ref), remembered = probecache.get(stream);
     if (remembered) return { ...info, ...remembered, ffmpeg: info.ffmpeg };          // seen this exact release before: no network at all
-    const url = await resolveFinal(ref);
+    const real = await resolveFinal(ref), url = localSrc(ref) ? `${localSrc(ref)}?look=1` : real;   // (through this server: what is read for this is there for playing, then)
     const tp = Date.now();
     const found = avail.ffprobe ? await ffprobeInfo(url) : await ffmpegInfo(url);
     diag.log('probe', { ref, ms: Date.now() - tp, ok: !!found, file: (stream && stream.filename || '').slice(0, 120) });
@@ -547,11 +547,19 @@ const copiesVideo = (info, forceTranscode = false) => !forceTranscode && ((info.
  * keyframe it starts on. Without it the stream counts from 0, and the client asks /api/keyframe and passes that keyframe's time as `t`:
  * ffmpeg looks for a keyframe from 3/23 s before the time it is given (it allows for B-frames that way), so given the keyframe's exact
  * time it starts on the one BEFORE that. Captions ran a whole keyframe early after every jump. Hence the little extra.
+ * (With the film's own times only as much as makes up for that: asked for a scene's first picture, as after an opening, it begins with that one, not ten seconds before.)
  * (negative_cts_offsets: without it copied video with B-frames is written two pictures late, behind the sound and the captions.)
  */
 const CLOCK_LEAD = 10;   // (msefeed.js takes the same off again)
+// Where a release was put together from pieces (typically at the ending song), a picture can have an empty part in it, or bytes that belong to none.
+// Every player passes over that, except a browser that is fed the stream piece by piece: it gives up on the whole video ("Failed to prepare
+// video sample for decode"), with a minute of good picture still in hand. Taken apart and put together again on the way, it is a clean
+// picture; the odd one that can't be read at all is left out.
+const MEND = { h264: 'h264_mp4toannexb', hevc: 'hevc_mp4toannexb' };
+// (Pieces of half a second: by keyframes alone they were as long as the keyframes are apart, ten seconds in many releases, and nothing
+// could be shown before the first of them was there as a whole: 10 to 14 MB.)
 function compatArgs(url, info, { t = 0, delay = 0, maxH = 1080, transcode = false, encoder = 'cpu', hwDecode = false, clock = false } = {}) {
-  const copyVideo = copiesVideo(info, transcode), from = String(copyVideo && !clock && t > 0 ? t + 0.2 : t);
+  const copyVideo = copiesVideo(info, transcode), from = String(copyVideo && t > 0 ? Math.round((t + (clock ? 0.16 : 0.2)) * 100) / 100 : t);
   const copyAudio = info.audio === 'opus'; // Opus-in-MP4 decodes in every Chromium build, AAC needs proprietary codecs
   delay = Math.max(-10, Math.min(10, delay));
   const seekFlags = copyVideo ? ['-noaccurate_seek'] : [];
@@ -569,12 +577,12 @@ function compatArgs(url, info, { t = 0, delay = 0, maxH = 1080, transcode = fals
   // NVENC takes 8-bit 4:2:0 here: 10-bit HDR sources are converted on the way (the same as x264's yuv420p)
   const gpuVf = ['-vf', [...scale, 'format=yuv420p'].join(',')];
   return { copyVideo, encoder: copyVideo ? 'copy' : gpu ? 'nvenc' : 'x264', args: ['-v', 'error', '-nostats', '-progress', 'pipe:2', '-fflags', '+genpts', ...inputs, '-map', '0:v:0', '-map', `${aIn}:a:${info.audioIndex || 0}?`, '-sn',
-    ...(copyVideo ? ['-c:v', 'copy', ...(info.video === 'hevc' ? ['-tag:v', 'hvc1'] : [])]
+    ...(copyVideo ? ['-c:v', 'copy', ...(MEND[info.video] ? ['-bsf:v', MEND[info.video]] : []), ...(info.video === 'hevc' ? ['-tag:v', 'hvc1'] : [])]
       : gpu ? [...gpuVf, ...gpuenc.nvencArgs(maxH)]
         : ['-c:v', 'libx264', '-preset', big ? 'ultrafast' : 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p', ...vf]),
     ...(copyAudio ? ['-c:a', 'copy'] : ['-c:a', 'libopus', '-b:a', '160k', '-ar', '48000', '-ac', '2', '-strict', '-2', '-af', 'aresample=async=1']),
     ...(clock ? ['-copyts', '-output_ts_offset', String(CLOCK_LEAD), '-avoid_negative_ts', 'disabled'] : ['-avoid_negative_ts', 'make_zero']),
-    '-f', 'mp4', '-movflags', `frag_keyframe+empty_moov+default_base_moof+negative_cts_offsets${clock ? '+frag_discont' : ''}`, 'pipe:1'] };
+    '-f', 'mp4', ...(clock ? ['-frag_duration', '500000'] : []), '-movflags', `frag_keyframe+empty_moov+default_base_moof+negative_cts_offsets${clock ? '+frag_discont' : ''}`, 'pipe:1'] };
 }
 
 /** Start time of the keyframe a copy-mode stream beginning at `t` would actually start on (null when it can't be found). */
@@ -611,8 +619,12 @@ async function compatStream(req, res, ref, t, delay = 0, maxH = 1080, lang, tran
     const t0 = Date.now();
     ff = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
     const me = ff;
-    let got = false, errText = '';
-    me.stderr.on('data', (d) => { if (!got) errText = (errText + d).slice(-4000); });
+    let got = false, errText = '', odd = 0;
+    me.stderr.on('data', (d) => {
+      if (!got) errText = (errText + d).slice(-4000);
+      const bad = /Error applying bitstream[^\n]*|Invalid NAL unit[^\n]*/.exec(d);   // a picture that was mended, or left out
+      if (bad && ++odd <= 3) diag.log('compat.mended', { ref, leftOut: /Error applying/.test(d), what: bad[0].slice(0, 80) });
+    });
     compatRunning.add(me); me.on('close', () => compatRunning.delete(me));
     entry = health.track(`vod:${ref}`, { kind: 'vod', mode: copyVideo ? 'copy' : used === 'nvenc' ? 'gpu' : 'transcode', label });
     health.watchFfmpeg(entry, me);
@@ -773,10 +785,19 @@ async function readIndex(ref) {
   } catch { return false; }
   return mkvsubs.hasIndex(ref);
 }
+/** Fonts that stand in front of the film are passed over when it's opened (lib/source.js). Styled captions that are on want them: read once, beside the video, a moment after it began. */
+function readFonts(ref) {
+  const done = mkvsubs.wantsFonts(ref); if (!done) return;
+  setTimeout(() => source.fonts(ref, (at) => mkvsubs.tapFonts(ref, at)).then(done, () => done(false)), 1500).unref();
+}
 /** Track `n` from its `after`th line on; `wait`: the file hasn't said yet what it holds. */
 function captionsOf(ref, n, after, t) {
   const mkv = mkvsubs.isMkv(ref);
-  if (mkv) return mkvsubs.read(ref, n, after) || { kind: '', next: 0, list: [] };
+  if (mkv) {
+    const r = mkvsubs.read(ref, n, after) || { kind: '', next: 0, list: [] };
+    if (r.kind === 'ass' && source.hasFonts(ref)) { readFonts(ref); r.fontsWait = mkvsubs.awaitsFonts(ref) || undefined; }
+    return r;
+  }
   if (mkv === null) return { kind: '', next: 0, list: [], wait: true };
   const job = otherRead(ref, n, t);
   return { kind: 'text', next: job.list.length, list: job.list.slice(after), error: job.error && !job.list.length ? job.error : undefined };
@@ -1496,7 +1517,8 @@ function createServer(port) {
       // for ffmpeg / ffprobe on this computer only (they read the file from here, see lib/source.js)
       if ((m = /^\/api\/src\/([0-9a-f]{20})$/.exec(url.pathname)) && req.method === 'GET') {
         if (!streamsByRef.has(m[1])) throw new HttpError(404, 'Not found');
-        if (await source.serve(req, res, m[1], srcOpts(m[1]))) return;
+        const o = srcOpts(m[1]); if (url.searchParams.has('look')) o.tap = null;   // (somebody only looks at what's inside it: that's no reason to take captions from it)
+        if (await source.serve(req, res, m[1], o)) return;
         return await proxyStream(req, res, m[1], { track: false });   // the provider doesn't do ranges: pass it through
       }
       if ((m = /^\/api\/file\/([0-9a-f]{16})$/.exec(url.pathname)) && req.method === 'GET') return offline.serveFile(req, res, m[1]);

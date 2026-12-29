@@ -127,3 +127,35 @@ test('live conversion on the graphics card keeps deinterlacing and scaling', () 
   assert.equal(a[a.indexOf('-vf') + 1], "yadif=0:-1:1,scale=-2:'min(720,ih)',format=yuv420p");
   assert.ok(ffmpegArgs('http://x/1.ts', { video: 'h264', audio: 'aac', height: 1080 }, 0, 1080, 'nvenc').includes('copy'));
 });
+
+test('a picture with an empty part, as where a release was put together from pieces, is mended on the way; short pieces, so that playing starts soon', { skip: !haveFfmpeg && 'ffmpeg not installed' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-mend-')), src = path.join(dir, 'src.mkv'), odd = path.join(dir, 'odd.mkv'), out = path.join(dir, 'out.mp4');
+  assert.equal(spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=160x90:r=24:d=12', '-f', 'lavfi', '-i', 'sine=d=12', '-c:v', 'libx264', '-g', '240', '-pix_fmt', 'yuv420p', '-c:a', 'ac3', src]).status, 0);
+  // four zero bytes in front of one picture: a part of length nothing (the sizes around it are put right)
+  const d = fs.readFileSync(src), vint = (i, keep) => { const n = Math.clz32(d[i]) - 23; let v = keep ? d[i] : d[i] & (0xff >> n); for (let k = 1; k < n; k++) v = v * 256 + d[i + k]; return [v, n]; };
+  const put = (p, m, v) => { for (let q = m - 1; q >= 0; q--) { d[p + q] = v % 256; v = Math.floor(v / 256); } d[p] |= 0x80 >> (m - 1); };
+  let i = d.indexOf(Buffer.from('1F43B675', 'hex')), cl = null; const pics = [];
+  while (i < d.length - 12) { const [id, n] = vint(i, true), [size, m] = vint(i + n, false), at = i + n + m; if (id === 0x1F43B675) { cl = [i + n, m, size]; i = at; continue; } if (id === 0xA3 && d[at] === 0x81 && size > 200 && size < 16000) pics.push({ cl, sz: i + n, m, size, at: at + 4 }); i = at + size; }
+  const k = pics[pics.length >> 1]; put(k.cl[0], k.cl[1], k.cl[2] + 4); put(k.sz, k.m, k.size + 4);
+  fs.writeFileSync(odd, Buffer.concat([d.subarray(0, k.at), Buffer.alloc(4), d.subarray(k.at)]));
+  const { args } = compatArgs(odd, { video: 'h264', eightBit: true, audio: 'ac3', audioIndex: 0, height: 90 }, { t: 0, clock: true }); args[args.length - 1] = out;
+  assert.equal(spawnSync('ffmpeg', ['-y', ...args]).status, 0);
+  const b = fs.readFileSync(out), count = (n) => { let c = 0; for (let p = b.indexOf(n); p >= 0; p = b.indexOf(n, p + 4)) c++; return c; };
+  assert.ok(count('moof') >= 20, `${count('moof')} pieces for 12 s`);
+  // every picture in it is made of whole parts, end to end: what the browser insists on
+  const pk = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pos,size', '-of', 'csv=p=0', out]).stdout.toString().trim().split('\n').map((l) => l.split(',').map(Number));
+  assert.ok(pk.length >= 287, `${pk.length} pictures`);
+  for (const [size, pos] of pk) { let p = pos; while (p + 4 <= pos + size) { const n = b.readUInt32BE(p); assert.ok(n > 0, 'no empty part'); p += 4 + n; } assert.equal(p, pos + size); }
+});
+
+test('with the film’s own times, asked for a scene’s first picture it begins with that one', { skip: !haveFfmpeg && 'ffmpeg not installed' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-exact-')), src = path.join(dir, 'src.mkv'), out = path.join(dir, 'out.mp4');
+  for (const bf of ['3', '0']) for (const [t, k] of [[10, 10], [9.8, 0], [20, 20], [14, 10]]) {
+    if (t === 10) assert.equal(spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=160x90:r=24:d=30', '-f', 'lavfi', '-i', 'sine=d=30', '-c:v', 'libx264', '-g', '240', '-bf', bf, '-pix_fmt', 'yuv420p', '-c:a', 'ac3', src]).status, 0);
+    const { args } = compatArgs(src, { video: 'h264', eightBit: true, audio: 'ac3', audioIndex: 0, height: 90 }, { t, clock: true }); args[args.length - 1] = out;
+    assert.equal(spawnSync('ffmpeg', ['-y', ...args]).status, 0);
+    const says = +spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time', '-read_intervals', '%+#1', '-of', 'csv=p=0', out]).stdout.toString().split(/[\n,]/)[0];
+    // (ffprobe adds two pictures' time where there are B-frames)
+    assert.ok(Math.abs(says - 10 - k) < 0.1, `asked for ${t}: begins at ${says - 10}`);
+  }
+});

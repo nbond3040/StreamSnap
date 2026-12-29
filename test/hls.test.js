@@ -26,7 +26,7 @@ function provider({ flaky = () => false, window = 6, tick = 150, total = 40, mas
     if (u.pathname === '/master.m3u8') { res.writeHead(200); return res.end('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=900000\n/low/index.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=6000000\n/tok/index.m3u8\n'); }
     if (u.pathname === '/tok/index.m3u8') {
       seen.playlists++;
-      const now = Math.min(total - 1, Math.floor((Date.now() - t0) / tick) + window - 1), first = Math.max(0, now - window + 1);
+      const now = Math.min(total - 1, Math.floor((Date.now() - t0) / tick) + window - 1), first = Math.max(0, now - window + 1); seen.edge ??= now;   // (the newest one when it was first asked: on a busy computer that takes a while)
       const segs = []; for (let n = first; n <= now; n++) segs.push(`#EXTINF:${extinf},\nseg/${n}.ts`);
       res.writeHead(200); return res.end(`#EXTM3U\n#EXT-X-TARGETDURATION:${target}\n#EXT-X-MEDIA-SEQUENCE:${first}\n${segs.join('\n')}\n${now === total - 1 ? '#EXT-X-ENDLIST\n' : ''}`);
     }
@@ -55,7 +55,7 @@ test('HLS: every segment once, in order, through a token redirect, following the
     const got = order(await drain(r));
     assert.deepEqual(got, Array.from({ length: got.length }, (_, i) => got[0] + i), 'no segment skipped or repeated');
     assert.equal(got[got.length - 1], 59, 'followed the window to the end');
-    assert.ok(got[0] >= 17 && got[0] <= 18, `started near the live edge (segment ${got[0]} of the first window 0-19)`);
+    assert.ok(got[0] >= p.seen.edge - 2 && got[0] <= p.seen.edge - 1, `started near the live edge (segment ${got[0]}, the newest was ${p.seen.edge})`);
   } finally { p.srv.close(); }
 });
 
