@@ -149,3 +149,15 @@ test('local source: nobody sees the fonts’ header half changed, and small atta
     assert.ok((await get(k.url)).body.equals(g.all), 'read as a whole it is the file itself'); assert.equal(source.hasFonts('f4'), false);
   } finally { source.drop('f3'); source.drop('f4'); p.srv.closeAllConnections(); p.srv.close(); l.srv.close(); q.srv.close(); k.srv.close(); }
 });
+
+test('waiting for a slow reader leaves nothing behind on the connection', async () => {
+  const p = await provider(); let res, most = 0;
+  const srv = http.createServer((req, r) => { res = r; source.serve(req, r, 'slow', { getUrl: async () => p.url }); }).listen(0, '127.0.0.1');
+  await new Promise((r) => srv.once('listening', r));
+  try {
+    const r = await new Promise((ok, no) => http.get({ port: srv.address().port, host: '127.0.0.1', headers: { range: 'bytes=0-7999999' } }, ok).on('error', no));
+    let n = 0; for await (const b of r) { n += b.length; most = Math.max(most, res.listenerCount('close')); if (n % 5 === 0) await new Promise((x) => setTimeout(x, 1)); }
+    assert.equal(n, 8e6);
+    assert.ok(most <= 5, `${most} listeners`);
+  } finally { srv.closeAllConnections(); srv.close(); p.srv.closeAllConnections(); p.srv.close(); }
+});

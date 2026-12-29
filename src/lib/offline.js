@@ -210,7 +210,7 @@ async function recordOne(rec, liveUrl) {
           for await (const chunk of Readable.fromWeb(r.body)) {
             if (ac.signal.aborted) break;   // (stopped, or the disk failed: what was already on its way isn't waited on)
             quiet(); pause = 2000; bytes += chunk.length;
-            if (!out.write(chunk)) await new Promise((ok) => { out.once('drain', ok); ac.signal.addEventListener('abort', ok, { once: true }); });
+            if (!out.write(chunk)) await new Promise((ok) => { const on = () => { out.off('drain', on); ac.signal.removeEventListener('abort', on); ok(); }; out.on('drain', on); ac.signal.addEventListener('abort', on); });
           }
         } catch (e) { throw conn.signal.aborted ? conn.signal.reason : e; }
         finally { clearTimeout(idle); conn.abort(); }

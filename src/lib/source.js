@@ -189,7 +189,7 @@ async function serve(req, res, key, opts) {
   let closed = false;
   res.on('close', () => { closed = true; ac.abort(); });
   const look = opts.tap ? opts.tap(s) : null;   // (whoever wants to see the bytes that go by: the captions are among them)
-  const send = async (buf) => { if (closed) throw new Error('closed'); if (look) look(buf); if (!res.write(buf)) await new Promise((r) => { res.once('drain', r); res.once('close', r); }); };
+  const send = async (buf) => { if (closed) throw new Error('closed'); if (look) look(buf); if (!res.write(buf)) await new Promise((r) => { const on = () => { res.off('drain', on); res.off('close', on); r(); }; res.on('drain', on); res.on('close', on); }); };
   let pos = s, kept = false;
   try {
     while (pos <= end) {
@@ -200,7 +200,7 @@ async function serve(req, res, key, opts) {
       if (e.skip && pos >= e.skip.from && pos < e.skip.to) { const b = NOTHING.subarray(0, Math.min(NOTHING.length, Math.min(end + 1, e.skip.to) - pos)); await send(b); pos += b.length; continue; }
       // the rest, from the provider: the one request a re-open costs. ffmpeg opens the file, looks at its start and goes elsewhere: whoever has
       // got all there is in memory is given a moment to leave before the provider is asked for what comes after it
-      if (kept) { kept = false; await new Promise((r) => { const t = setTimeout(r, GONE_MS); res.once('close', () => { clearTimeout(t); r(); }); }); if (closed) throw new Error('closed'); }
+      if (kept) { kept = false; await new Promise((r) => { const on = () => { clearTimeout(t); res.off('close', on); r(); }, t = setTimeout(on, GONE_MS); res.on('close', on); }); if (closed) throw new Error('closed'); }
       const next = Math.min(end + 1, ...parts.map((x) => x.start).filter((x) => x > pos), e.skip && e.skip.from > pos ? e.skip.from : Infinity), to = next - 1;
       const t0 = Date.now();
       const r = await upstream(e, `bytes=${pos}-${to === e.size - 1 ? '' : to}`, ac.signal);
