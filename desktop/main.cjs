@@ -24,6 +24,8 @@ if (process.platform === 'win32') app.setAppUserModelId(APP_ID);
 if (process.platform === 'linux') app.setDesktopName('streamsnap.desktop');
 if (process.platform === 'linux') app.commandLine.appendSwitch('class', 'streamsnap'); // lets the desktop match the window to the menu entry and icon
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+// How much loaded video the window may hold: 150 MB by itself, about a minute and a half of a Blu-ray copy. More where there is memory for it (public/msefeed.js, BUDGET).
+if (require('node:os').totalmem() > 7 * 1024 ** 3) app.commandLine.appendSwitch('mse-video-buffer-size-limit-mb', '320');
 // How the window is drawn on Linux (lib/gpusetup.js): who decodes video in the window, which graphics chip, whether pages and
 // the compositor use the graphics chip. Decided before Chromium starts.
 const startCfg = (() => { try { return require('../src/lib/config').loadConfig(); } catch { return {}; } })();

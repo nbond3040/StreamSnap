@@ -25,6 +25,8 @@ One section per version, newest first. The section of a version is what the apps
 - Computer: the next episode starts at its beginning, always. Pressed right after a skip to the credits it could stand still, and count as watched when you left
 - Computer: only a place you really watched is kept, and media keys and the desktop's media controls can go to any part of a movie or episode
 - Computer: an episode whose video ends sooner than its file says ends there, and the next one follows
+- Computer: movies and episodes no longer hold a picture for a third of a second now and then
+- Computer: Skip intro, and other skips of up to two minutes, go on at once in high-quality copies too. More of the video is loaded ahead, on computers with 8 GB of memory or more
 - Computer: a damaged spot in a file no longer stops a movie or an episode, or turns 4K into 1080p for the rest of it
 - Computer: when the computer can't keep up with 4K, it plays at 1080p from the graphics card and says so, instead of starting the same thing again
 - Computer: captions stay with the picture after you resume or skip. In converted videos they ran a few seconds early, and skipping landed a few seconds short

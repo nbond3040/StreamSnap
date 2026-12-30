@@ -6,7 +6,7 @@
 const os = require('os');
 const fs = require('fs');
 
-let prev = null, value = 0, busyNow = null, mhz = null;
+let prev = null, value = 0, busyNow = null, mhz = null, power = {}, asked = 0;
 
 const totals = (cpus) => cpus.reduce((a, c) => { const t = c.times; a.idle += t.idle; a.all += t.user + t.nice + t.sys + t.idle + t.irq; return a; }, { idle: 0, all: 0 });
 
@@ -20,7 +20,22 @@ function tick(cpus = os.cpus()) {
   }
   mhz = cpus.length ? Math.round(cpus.reduce((n, c) => n + (c.speed || 0), 0) / cpus.length) : null;
   prev = t;
+  if (Date.now() - asked > 10000) { asked = Date.now(); howPowered().then((p) => { power = p; }, () => {}); }
   return value;
+}
+
+/** Why a laptop's processor may run slowly (Linux): on battery and how full, the power mode, the most it is allowed, and how warm it is. */
+async function howPowered(sys = '/sys') {
+  if (process.platform !== 'linux' && sys === '/sys') return {};
+  const read = (f) => fs.promises.readFile(`${sys}/${f}`, 'utf8').then((s) => s.trim(), () => ''), list = (d) => fs.promises.readdir(`${sys}/${d}`).catch(() => []), out = {};
+  for (const n of await list('class/power_supply')) {
+    const at = `class/power_supply/${n}`, type = await read(`${at}/type`);
+    if (type === 'Battery' && (await read(`${at}/scope`)) !== 'Device') { const pct = Number(await read(`${at}/capacity`)), how = await read(`${at}/status`); if (pct) out.battery = pct; if (how) out.onBattery = how === 'Discharging'; }   // (Device: a mouse's)
+  }
+  out.mode = (await read('firmware/acpi/platform_profile')) || undefined; out.prefers = (await read('devices/system/cpu/cpufreq/policy0/energy_performance_preference')) || undefined;
+  const most = Number(await read('devices/system/cpu/cpufreq/policy0/scaling_max_freq')); if (most) out.maxMhz = Math.round(most / 1000);
+  for (const n of await list('class/hwmon')) if (/^(k10temp|coretemp|zenpower)$/.test(await read(`class/hwmon/${n}/name`))) { const c = Number(await read(`class/hwmon/${n}/temp1_input`)); if (c) out.tempC = Math.round(c / 1000); }
+  return out;
 }
 
 /** The load: the system's own where it has one, else the readings'. */
@@ -40,7 +55,7 @@ function pc() {
   const free = /^MemAvailable:\s+(\d+) kB/m.exec(process.platform === 'linux' ? read('/proc/meminfo') : '');
   const wait = (k) => { const m = /^some avg10=([\d.]+)/m.exec(process.platform === 'linux' ? read(`/proc/pressure/${k}`) : ''); return m ? Math.round(Number(m[1])) : undefined; };
   return { cpuPct: busyNow == null ? undefined : Math.round(busyNow * 100), mhz: mhz || undefined, freeMB: Math.round(free ? Number(free[1]) / 1024 : os.freemem() / 1048576),
-    waitCpu: wait('cpu'), waitMem: wait('memory'), waitDisk: wait('io') };
+    waitCpu: wait('cpu'), waitMem: wait('memory'), waitDisk: wait('io'), ...power };
 }
 
-module.exports = { tick, load, pc, _reset() { prev = null; value = 0; busyNow = null; mhz = null; } };
+module.exports = { tick, load, pc, howPowered, _reset() { prev = null; value = 0; busyNow = null; mhz = null; power = {}; } };

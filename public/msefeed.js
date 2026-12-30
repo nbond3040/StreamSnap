@@ -18,20 +18,28 @@
 function MseFeed(video, o) {
   const CLOCK_LEAD = 10;
   const ahead = o.ahead || 120, behind = o.behind || 30;
-  // The browser also caps how much a video buffer may hold (~150 MB). So "ahead" is limited by size too: ~100 MB of what is really loaded.
-  // (It was worked out from the average so far, and a stretch much heavier than the rest went over the browser's limit.)
-  const BUDGET = o.budget || 100 * 1024 * 1024;
+  // The browser also caps how much a video buffer may hold: 150 MB, or 320 in the app's own window on a computer with 8 GB or more
+  // (desktop/main.cjs). So "ahead" is limited by size too, by what is really loaded. 240 MB are two minutes of a good Blu-ray copy: an opening of
+  // 90 seconds is loaded to its end when Skip intro is pressed. With 100 MB it hardly ever was, and every skip opened the stream anew.
+  // (`room`: this browser was full with less than that once.)
+  const BUDGET = () => o.budget || Math.min(MseFeed.room, (typeof navigator !== 'undefined' && navigator.deviceMemory >= 8 ? 240 : 100) * 1024 * 1024);
   let appended = 0, appendedSecs = 0, marks = [];           // marks: [loaded up to here, bytes that brought it there], oldest first
   const bytesPerSec = () => (appendedSecs > 5 ? appended / appendedSecs : 0);
   /** Bytes of what's loaded now. */
   const held = () => { const b = sb.buffered; if (!b.length) return 0; const from = b.start(0); while (marks.length && marks[0][0] <= from) marks.shift(); return marks.reduce((n, m) => n + m[1], 0); };
-  const enough = () => { const s = bufEnd() - video.currentTime; return s > ahead || (s > 15 && held() > BUDGET); };
+  const enough = () => { const s = bufEnd() - video.currentTime; return s > ahead || (s > 15 && held() > BUDGET()); };
   const ms = new MediaSource();
   let holding = null, letOn = null;                         // while nobody wants more of it (hold)
   let feedStarted = 0, sb = null, stopped = false, ac = null, objectUrl = URL.createObjectURL(ms), restarts = 0;
   const sleep = (ms2) => new Promise((r) => setTimeout(r, ms2));
+  let rouse = null;                                         // (enough is loaded, so it rests: a jump may change that)
+  const nap = (ms2) => new Promise((r) => { const t = setTimeout(r, ms2); rouse = () => { clearTimeout(t); r(); }; });
+  const jumped = () => { if (rouse) rouse(); };
+  if (video.addEventListener) video.addEventListener('seeking', jumped);
   const dlog = (type, f) => { if (typeof Diag !== 'undefined') Diag.log(type, f); };
 
+  let keys = [];                                            // when the whole pictures loaded so far are shown (MseFeed.pictures), in order
+  const key = (t) => { t -= CLOCK_LEAD; let i = keys.length; while (i && keys[i - 1] > t + 0.001) i--; if (!i || Math.abs(keys[i - 1] - t) > 0.001) keys.splice(i, 0, t); };
   const bufEnd = () => { const b = sb && sb.buffered; return b && b.length ? b.end(b.length - 1) : 0; };
   const waitIdle = () => (sb && sb.updating ? new Promise((r) => sb.addEventListener('updateend', r, { once: true })) : Promise.resolve());
 
@@ -51,7 +59,7 @@ function MseFeed(video, o) {
         if (e.name !== 'QuotaExceededError') throw e;
         // The browser's memory for this is full. What was watched makes room, and until it does the piece waits here: left out, as it was after
         // three tries, it took the pictures around it along, and the browser gave up on the video for it a moment later.
-        if (!tries) dlog('mse.full', { mb: Math.round(held() / 1e6), ahead: Math.round(bufEnd() - video.currentTime), at: Math.round(video.currentTime) });
+        if (!tries) { MseFeed.room = Math.min(MseFeed.room, held() * 0.8); dlog('mse.full', { mb: Math.round(held() / 1e6), ahead: Math.round(bufEnd() - video.currentTime), at: Math.round(video.currentTime) }); }
         if (tries > 40 && !video.paused && video.readyState < 3) throw new Error('No room for the stream.');
         await evict(tries ? 2 : 5);
         await sleep(tries ? 500 : 50);
@@ -63,11 +71,19 @@ function MseFeed(video, o) {
     const gap = first - video.currentTime;
     if (gap > (video.currentTime > 1 ? 0.04 : 0.5) && gap < 30) { dlog('mse.begin', { at: Math.round(video.currentTime), first: Math.round(first * 100) / 100 }); video.currentTime = first + 0.01; }
   }
+  /**
+   * Let go of what was watched, up to `keep` seconds ago. A browser doesn't stop at the time it is given: pictures that build on one it removes
+   * are of no use, so it removes on to the next whole picture. Those are 10.4 s apart in many releases, so "all but the last 10 s" took the
+   * next 0.4 s along with it, now and then: a picture stood still for that long, and the ones after it were never shown. So it is given the time of
+   * a whole picture that has gone by. And one that is loaded stays, for what is still to come builds on it.
+   */
   async function evict(keep = behind) {
-    const cut = video.currentTime - keep;
-    if (!sb || cut <= 1 || !sb.buffered.length || sb.buffered.start(0) >= cut) return;
+    if (!sb || !sb.buffered.length) return;
+    const blind = !keys.length, cut = Math.min(video.currentTime - (blind && keep >= 10 ? 30 : keep), bufEnd() - 1);
+    const to = blind ? cut : keys.filter((k) => k <= cut).pop();
+    if (!(to > 1) || sb.buffered.start(0) >= to - 0.05) return;
     await waitIdle();
-    try { sb.remove(0, cut); await waitIdle(); } catch { /* nothing to remove */ }
+    try { sb.remove(0, blind ? to : to - 0.02); await waitIdle(); keys = keys.filter((k) => k >= to); } catch { /* nothing to remove */ }
   }
 
   /** Read one HTTP stream into the buffer; true when it reached the real end of the title. */
@@ -78,17 +94,18 @@ function MseFeed(video, o) {
     const reader = res.body.getReader();
     if (o.onOpen) o.onOpen();
     feedStarted = Date.now();
-    let pending = [], size = 0;
+    let pending = [], size = 0, look = MseFeed.pictures(key);
     const flush = async () => { if (!size) return; const b = new Uint8Array(size); let p = 0; for (const c of pending) { b.set(c, p); p += c.length; } pending = []; size = 0; await append(b); };
     for (;;) {
       const { value, done } = await reader.read();
       if (stopped) { reader.cancel().catch(() => {}); return true; }
       if (done) { await flush(); dlog('mse.streamEnd', { from: Math.round(at), loadedTo: Math.round(bufEnd()), mbPerMin: Math.round(bytesPerSec() * 60 / 1e6) }); break; }
       if (o.onBytes) o.onBytes(value);
+      if (look) try { look(value); } catch { look = null; }
       pending.push(value); size += value.length;
       if (size >= 512 * 1024) await flush();          // append in ~0.5 MB pieces
       // enough is ready: stop reading (the server and ffmpeg wait with us) until the viewer catches up
-      while (!stopped && !holding && enough()) { await flush(); await evict(held() > BUDGET ? 10 : behind); await sleep(500); }
+      while (!stopped && !holding && enough()) { await flush(); await evict(held() > BUDGET() ? 10 : behind); await nap(500); }
     }
     const reached = bufEnd();
     return !o.duration || reached >= o.duration - Math.min(Math.max(30, o.duration * 0.02), o.duration * 0.1);
@@ -149,11 +166,57 @@ function MseFeed(video, o) {
     /** Let go of the connection and keep what's loaded: playing can go on at once. go(): the rest is fetched again, from the end of that. */
     hold() { if (stopped || holding || ms.readyState !== 'open') return; holding = new Promise((r) => { letOn = r; }); if (ac) ac.abort(); },
     go() { if (!holding) return; const on = letOn; holding = letOn = null; on(); },
-    stop() { stopped = true; if (letOn) letOn(); if (ac) ac.abort(); try { URL.revokeObjectURL(objectUrl); } catch { /* fine */ } },
-    /** True when element time `t` is already loaded, so a seek there needs no new stream. */
-    buffered(t) { const b = sb && sb.buffered; if (!b) return false; for (let i = 0; i < b.length; i++) if (t >= b.start(i) && t < b.end(i) - 0.5) return true; return false; },
+    stop() { stopped = true; if (letOn) letOn(); if (ac) ac.abort(); jumped(); if (video.removeEventListener) video.removeEventListener('seeking', jumped); try { URL.revokeObjectURL(objectUrl); } catch { /* fine */ } },
+    /** True when element time `t` is already loaded, so a seek there needs no new stream. Or as good as loaded: up to `soon` seconds on from the
+     *  end of what is, while more of it comes in. That is there before a new stream would be. */
+    buffered(t, soon = 0) { const b = sb && sb.buffered; if (!b) return false; if (soon && b.length && !stopped && !holding && ms.readyState === 'open' && t >= b.start(b.length - 1) && t < bufEnd() + soon) return true; for (let i = 0; i < b.length; i++) if (t >= b.start(i) && t < b.end(i) - 0.5) return true; return false; },
   };
 }
+
+MseFeed.room = Infinity;                                    // bytes this browser is known to have room for
+/**
+ * When the whole pictures (the ones that build on no other) of a fragmented MP4 are shown: found(seconds), as the pieces come, wherever they are cut.
+ */
+MseFeed.pictures = (found) => {
+  let head = [], box = null, left = 0, skip = 0, track = null;
+  const u32 = (b, i) => (b[i] << 24 | b[i + 1] << 16 | b[i + 2] << 8 | b[i + 3]) >>> 0, name = (b, i) => String.fromCharCode(b[i], b[i + 1], b[i + 2], b[i + 3]);
+  const inside = (b, at) => { const out = []; for (let i = at.from; i + 8 <= at.to;) { const n = u32(b, i); if (n < 8 || i + n > at.to) break; out.push({ type: name(b, i + 4), from: i + 8, to: i + n }); i += n; } return out; };
+  const find = (b, at, ...path) => path.reduce((f, p) => f && inside(b, f).find((x) => x.type === p), at);
+  function moov(b, all) {
+    for (const t of inside(b, all)) {
+      const h = t.type === 'trak' && find(b, t, 'mdia', 'hdlr'); if (!h || name(b, h.from + 8) !== 'vide') continue;
+      const tk = find(b, t, 'tkhd'), md = find(b, t, 'mdia', 'mdhd'), id = u32(b, tk.from + (b[tk.from] ? 20 : 12)); track = { id, rate: u32(b, md.from + (b[md.from] ? 20 : 12)), dur: 0, flags: 0 };
+      for (const x of inside(b, find(b, all, 'mvex') || { from: 0, to: 0 })) if (x.type === 'trex' && u32(b, x.from + 4) === id) { track.dur = u32(b, x.from + 12); track.flags = u32(b, x.from + 20); }
+      return;
+    }
+  }
+  function moof(b, all) {
+    for (const t of inside(b, all)) {
+      const h = track && t.type === 'traf' && find(b, t, 'tfhd'), td = h && find(b, t, 'tfdt'); if (!td || u32(b, h.from + 4) !== track.id) continue;
+      const hf = u32(b, h.from) & 0xffffff; let i = h.from + 8, { dur, flags } = track; if (hf & 1) i += 8; if (hf & 2) i += 4; if (hf & 8) { dur = u32(b, i); i += 4; } if (hf & 16) i += 4; if (hf & 32) flags = u32(b, i);
+      let time = b[td.from] ? u32(b, td.from + 4) * 4294967296 + u32(b, td.from + 8) : u32(b, td.from + 4);
+      for (const r of inside(b, t)) {
+        if (r.type !== 'trun') continue;
+        const f = u32(b, r.from) & 0xffffff, n = u32(b, r.from + 4); let k = r.from + 8, first = null; if (f & 1) k += 4; if (f & 4) { first = u32(b, k); k += 4; }
+        for (let j = 0; j < n; j++) {
+          let d = dur, how = first !== null && !j ? first : flags, later = 0; if (f & 0x100) { d = u32(b, k); k += 4; } if (f & 0x200) k += 4; if (f & 0x400) { how = u32(b, k); k += 4; } if (f & 0x800) { later = u32(b, k) | 0; k += 4; }
+          if (!(how & 0x10000)) found((time + later) / track.rate);
+          time += d;
+        }
+      }
+    }
+  }
+  return (u) => {
+    for (let i = 0; i < u.length;) {
+      if (skip) { const n = Math.min(skip, u.length - i); skip -= n; i += n; continue; }
+      if (left) { const n = Math.min(left, u.length - i); box.data.set(u.subarray(i, i + n), box.data.length - left); left -= n; i += n; if (!left) (box.type === 'moov' ? moov : moof)(box.data, { from: 0, to: box.data.length }); continue; }
+      head.push(u[i++]); if (head.length < 8) continue;
+      let n = u32(head, 0); if (n === 1) { if (head.length < 16) continue; n = u32(head, 8) * 4294967296 + u32(head, 12); }
+      const type = name(head, 4), rest = n - head.length; head = []; if (!(rest >= 0)) throw new Error('not an MP4');
+      if ((type === 'moov' || type === 'moof') && rest < 2 ** 26) { box = { type, data: new Uint8Array(rest) }; left = rest; } else skip = rest;
+    }
+  };
+};
 
 /** The MSE type for a converted stream, from what the server reported about the file. */
 MseFeed.mimeFor = (info) => {

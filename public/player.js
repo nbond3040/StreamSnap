@@ -470,9 +470,10 @@ const Player = (() => {
     if (Math.abs(t - lastSeek.t) < 0.5 && Date.now() - lastSeek.at < 400) return;   // one click can arrive twice: don't open two streams
     lastSeek = { t, at: Date.now() }; place = aim = t;
     if (rest) { rest.at = t; paintSeek(t); return; }   // let go of the stream: the new spot is where play will open it
-    Diag.log('seek', { key: stream ? `vod:${stream.ref}` : '', from: Math.round(cur()), to: Math.round(t), mode });
+    const here = mode === 'compat' && !!feed && feed.buffered(t - offset, 6);
+    Diag.log('seek', { key: stream ? `vod:${stream.ref}` : '', from: Math.round(cur()), to: Math.round(t), mode, loaded: mode === 'compat' ? here : undefined });
     const over = video.ended;   // (back from the end: it plays again, as it does everywhere else)
-    if (mode === 'compat' && feed && feed.buffered(t - offset)) video.currentTime = t - offset;   // already loaded: instant
+    if (here) video.currentTime = t - offset;   // already loaded, or about to be: instant
     else if (mode === 'compat') return setSource(t, true);   // otherwise a converted stream is re-opened there
     else video.currentTime = t;
     if (over) video.play().catch(() => {});

@@ -192,6 +192,14 @@ function summarize(events, sinceMs) {
     const then = [...near], rest = cpu.filter((c) => !near.has(c) && c.window >= 20), mhz = (l) => mid(l.map((c) => c.pc && c.pc.mhz)), others = (l) => mid(l.map((c) => (c.pc && Number.isFinite(c.pc.cpuPct) ? Math.max(0, c.pc.cpuPct - c.total / (c.cores || 1)) : NaN)));
     findings.push(`Pictures were left out (5% or more) in ${left.length} stretch(es) of a few seconds, ${Math.round(100 * Math.max(...left.map((e) => e.dropped / e.frames)))}% at the worst.${mhz(then) ? ` The processor ran at about ${mhz(then)} MHz then${mhz(rest) ? ` (otherwise ${mhz(rest)})` : ''}${others(then) != null ? `, and other programs used ${Math.round(others(then))}% of it${others(rest) != null ? ` (otherwise ${Math.round(others(rest))}%)` : ''}` : ''}.` : ''}`);
   }
+  // a processor held at a fraction of its speed: playing goes on badly then, whatever the connection does
+  const crawl = cpu.filter((e) => e.window + (e.ffmpeg || 0) >= 20 && e.pc && e.pc.mhz && e.pc.mhz < 900);
+  if (crawl.length) {
+    const last = crawl[crawl.length - 1].pc, times = crawl.filter((e, i) => !i || e.t - crawl[i - 1].t > 120000).map((e) => new Date(e.t).toISOString().slice(5, 16).replace('T', ' '));
+    findings.push(`The computer held its processor at under 900 MHz while something was playing: from ${times.slice(-4).join(', ')} UTC.${last.onBattery != null ? ` The last time it was ${last.onBattery ? 'on battery' : 'plugged in'}${last.battery ? ` (${last.battery}%)` : ''}${last.mode ? `, power mode ${last.mode}` : ''}${last.maxMhz ? `, allowed up to ${last.maxMhz} MHz` : ''}${last.tempC ? `, ${last.tempC} °C` : ''}.` : ''}`);
+  }
+  const jumps = ev.filter((e) => e.type === 'seek' && typeof e.loaded === 'boolean');
+  if (jumps.length) findings.push(`Skips in films: ${jumps.filter((e) => e.loaded).length} to a part that was loaded, ${jumps.filter((e) => !e.loaded).length} where the stream had to be opened there.`);
   if (counts('player.ease')) findings.push(`4K was played at 1080p ${counts('player.ease')} time(s) because this computer couldn’t keep up.`);
   const mended = ev.filter((e) => e.type === 'compat.mended');
   if (mended.length) findings.push(`Damaged pictures in the files: ${mended.filter((e) => !e.leftOut).length} mended on the way, ${mended.filter((e) => e.leftOut).length} left out.`);
