@@ -64,3 +64,19 @@ test('film feed: let go of in a long pause, it keeps what is loaded and goes on 
     f.hold(); f.stop();                                                   // (stopped while let go of: it ends)
   } finally { f.stop(); x.over(); }
 });
+
+test('film feed: where to begin is always said, also when it is the beginning', () => {
+  const x = setup(); x.video.currentTime = 1443;                          // (asked of the last video, which never got to load: browsers keep that for the next)
+  const f = x.start({ start: 0 }); try { assert.equal(x.video.currentTime, 0); } finally { f.stop(); x.over(); }
+});
+
+test('film feed: a video that ends sooner than its file says ends there, also after a jump behind its end', async () => {
+  for (const [start, asked] of [[500, 2], [575, 2]]) {                    // (575: nothing comes from there; from a minute earlier it does, up to the same end)
+    const x = setup({ pieces: 280 }), short = [], f = x.start({ start, duration: 600, onShort: (at) => short.push(at), onFatal: () => short.push('fatal') });
+    try {
+      await until(() => x.ms.readyState === 'ended'); assert.deepEqual(short, [560]); assert.equal(x.requests.length, asked, x.requests.join());
+    } finally { f.stop(); x.over(); }
+  }
+  const x = setup({ pieces: 100 }), f = x.start({ start: 100, duration: 600 });   // far from the end it is no end, however often
+  try { await until(() => x.requests.length >= 3); assert.equal(x.ms.readyState, 'open'); assert.ok(!x.log.some((e) => e[0] === 'mse.short')); } finally { f.stop(); x.over(); }
+});

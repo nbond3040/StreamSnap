@@ -13,6 +13,7 @@
      mime: string               e.g. 'video/mp4; codecs="avc1.640028,opus"'
      onOpen(), onBytes(u)       a stream begins, and its bytes as they come (hearing.js takes the sound out of them)
      onFatal(err)               the browser refused the stream: the caller falls back to plain playback
+     onShort(at)                the video ends here, sooner than `duration` says
    })                           -> { stop(), hold(), go(), buffered(at) }   timeline inside the element: the film's */
 function MseFeed(video, o) {
   const CLOCK_LEAD = 10;
@@ -94,10 +95,10 @@ function MseFeed(video, o) {
   }
 
   async function run() {
-    let at = o.start;
+    let at = o.start, was = null;                           // was: where the answer before this one came to its end ('none': nothing in it)
     for (;;) {
-      let done = false;
-      try { done = await feedFrom(at); }
+      let done = false, whole = false;
+      try { done = await feedFrom(at); whole = true; }
       catch (e) {
         if (stopped) return;
         if (holding) {                                      // (let go of on purpose: on from the end of what's loaded, when it's wanted again)
@@ -110,11 +111,19 @@ function MseFeed(video, o) {
         dlog('mse.error', { error: String(e.message || e).slice(0, 120) });
       }
       if (stopped) return;
+      // Some files say they are longer than their video is (captions or an attachment that go on). Asked for the rest, it ends at the same spot
+      // again: that is the end. It was taken for a dropped connection, and an episode stood still there, or began again, instead of ending.
+      if (whole && !done) {
+        await waitIdle(); const end = sb.buffered.length ? bufEnd() : 'none';
+        if (end !== 'none' && (was === 'none' || Math.abs(end - was) < 0.5) && end >= o.duration * 0.9) { done = true; dlog('mse.short', { at: Math.round(end), said: Math.round(o.duration) }); if (o.onShort) o.onShort(end); }
+        was = end;
+      }
       if (done) { await waitIdle(); try { if (ms.readyState === 'open') ms.endOfStream(); } catch { /* already ended */ } return; }
       // The connection ended early (the provider dropped it, a link expired, the converter stopped): carry on from the end of the buffer.
       // The new stream starts at a keyframe a little before that point; its frames replace the same ones already there.
       if (++restarts > 8) { stopped = true; o.onFatal && o.onFatal(new Error('The stream keeps stopping.')); return; }
-      at = Math.max(0, bufEnd() - 1);
+      // Nothing in it (asked for a place behind the end, perhaps): from a minute earlier.
+      at = Math.max(0, sb.buffered.length ? bufEnd() - 1 : at - 60);
       dlog('mse.resume', { from: Math.round(at), attempt: restarts });
       await waitIdle();
       try { sb.abort(); } catch { /* nothing half-read */ }   // the cut-off stream left a half-read piece: drop it before starting the next one
@@ -123,6 +132,7 @@ function MseFeed(video, o) {
   }
 
   ms.addEventListener('sourceopen', () => {
+    if (stopped) return;
     try {
       sb = ms.addSourceBuffer(o.mime);
       sb.mode = 'segments'; sb.timestampOffset = -CLOCK_LEAD;
@@ -131,7 +141,9 @@ function MseFeed(video, o) {
     run();
   }, { once: true });
   video.src = objectUrl;
-  if (o.start > 0) video.currentTime = o.start;             // (kept until something is loaded, then playing begins there)
+  // Kept until something is loaded, then playing begins there. Also when it's 0: the browser still has the place asked of the last video if that
+  // one never got to load. Next episode pressed right after a skip to the credits, and the new one waited for ever where the credits had been.
+  video.currentTime = o.start || 0;
 
   return {
     /** Let go of the connection and keep what's loaded: playing can go on at once. go(): the rest is fetched again, from the end of that. */

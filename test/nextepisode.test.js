@@ -16,10 +16,10 @@ function player({ autoplay = true, episodes = 4, length = 600 } = {}) {
   }
   class Video extends El {
     constructor() { super(); Object.assign(this, { currentTime: 0, paused: true, ended: false, readyState: 4, volume: 1, buffered: { length: 0 }, duration: NaN }); }
-    set src(v) { this.attrs.src = v; this.currentTime = 0; this.ended = false; }
+    set src(v) { this.attrs.src = v; if (this.readyState) this.currentTime = 0; this.ended = false; }   // (a place asked of one that never loaded is kept for the next, as browsers do)
     play() { if (this.paused) { this.paused = false; this.dispatchEvent(new Event('play')); } this.dispatchEvent(new Event('playing')); return Promise.resolve(); }
     pause() { if (!this.paused) { this.paused = true; this.dispatchEvent(new Event('pause')); } }
-    load() { this.currentTime = 0; this.paused = true; this.ended = false; }
+    load() { if (this.readyState) this.currentTime = 0; this.paused = true; this.ended = false; }
     at(t) { if (!this.getAttribute('src')) return false; this.currentTime = t; this.dispatchEvent(new Event('timeupdate')); return true; }
     end() { if (!this.getAttribute('src')) return; this.at(length); this.ended = true; this.paused = true; this.dispatchEvent(new Event('ended')); }
   }
@@ -38,7 +38,7 @@ function player({ autoplay = true, episodes = 4, length = 600 } = {}) {
       if (body) { posts.push({ url, ...body }); return { ok: true }; }
       if (url === '/config') return { autoplayNext: autoplay };
       if (url.startsWith('/resume')) return { pos: 0 };
-      if (url.startsWith('/probe')) return gate('probe', { mode: 'direct', duration: length, ffmpeg: true, chapters: g.chapters });
+      if (url.startsWith('/probe')) return gate('probe', { mode: g.mode || 'direct', duration: length, ffmpeg: true, chapters: g.chapters });
       return {};
     },
   };
@@ -113,4 +113,26 @@ test('pressed twice it moves one episode; closed meanwhile it opens nothing; a f
 test('the last episode has no button, no card and no countdown', async () => {
   const p = player({ episodes: 2 }); await p.start(1); assert.equal(p.$('#pNext').hidden, true); p.video.at(595); assert.equal(p.$('#pUpNext').hidden, true); p.video.end(); await p.key('n'); await p.pass(20000);
   assert.deepEqual(p.plays(), ['E2']); assert.equal(p.$('#pUpNext').hidden, true);
+});
+test('Next pressed while a skip to the credits is still loading: the new episode begins at its beginning', async () => {
+  const p = player(); await p.start(); p.video.at(300);
+  p.video.readyState = 0; p.video.currentTime = 590; await p.key('n');          // (asked for, and the next one came before it had loaded)
+  assert.equal(p.playing(), '/api/stream/ref2'); assert.equal(p.video.currentTime, 0);
+  p.player.close(); assert.ok(!p.watched().includes('2'), 'it was marked watched without a second of it seen');
+});
+test("the old episode's place, sent by the desktop's media controls, doesn't move the new one; any other place does", async () => {
+  const p = player(), moved = (t) => { p.video.currentTime = t; p.video.dispatchEvent(new Event('seeking')); }, told = () => p.log.filter((e) => e.type === 'seek.outside').map((e) => [e.from, e.to, e.taken]);
+  await p.start(); p.video.end(); await p.settle(); await p.pass(9000); assert.deepEqual(p.plays(), ['E1', 'E2']); p.video.at(5);
+  moved(586); assert.equal(p.video.currentTime, 5, 'back to where it was'); assert.deepEqual(told(), [[5, 586, false]]);
+  moved(200); assert.equal(p.video.currentTime, 200); p.video.at(201); assert.deepEqual(told()[1], [5, 200, true]);
+  await p.pass(30000); moved(586); assert.equal(p.video.currentTime, 586, 'later on it is meant');
+  p.player.close(); assert.equal(p.watched(), '1', 'only a place the picture really was at is saved'); assert.equal(p.places().at(-1), '2@201');
+});
+test('sent from outside to where nothing is loaded, the stream is opened there', async () => {
+  const p = player(), opened = []; p.g.MseFeed = Object.assign((video, o) => { opened.push(o.start); video.src = 'blob:'; video.currentTime = o.start || 0; return { stop() {}, hold() {}, go() {}, buffered: (t) => t < 100 }; }, { mimeFor: () => 'x', supported: () => true });
+  p.g.mode = 'compat'; await p.start(); p.video.buffered = { length: 1, start: () => 0, end: () => 100 }; p.video.at(5);
+  const moved = (t) => { p.video.currentTime = t; p.video.dispatchEvent(new Event('seeking')); };
+  moved(60); await p.pass(1000); assert.deepEqual(opened, [0], 'loaded: nothing to do');
+  p.video.at(60); for (const t of [300, 350, 400]) moved(t);
+  await p.pass(1000); assert.deepEqual(opened, [0, 400], 'once, for the last place of a drag');
 });

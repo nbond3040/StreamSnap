@@ -134,6 +134,11 @@ function summarize(events, sinceMs) {
   // only a first strike restarts the stream; later ones show the "keeps dropping frames / stalling" warning instead
   const restarts = ev.filter((e) => e.type === 'restart' && (e.strike || 1) === 1).length, warned = counts('restart') - restarts;
   if (restarts) findings.push(`Playback was restarted automatically ${restarts} time(s) because it fell behind.`);
+  const blank = stalls.filter((s) => s.kind === 'vod' && s.atStart && s.closed && s.ms >= 8000).length;
+  if (blank) findings.push(`${blank} time(s) a film or episode showed no picture for 8 s or more before it was closed or opened again.`);
+  if (counts('mse.short')) findings.push(`${counts('mse.short')} time(s) a video ended sooner than its file says: taken as the end.`);
+  const outside = ev.filter((e) => e.type === 'seek.outside'), old = outside.filter((e) => !e.taken).length;
+  if (outside.length) findings.push(`Something outside the player (media keys, the desktop's media controls) moved the video ${outside.length} time(s)${old ? `, ${old} of them to the place of the episode before: not followed` : ''}.`);
   if (warned > 0) findings.push(`The "keeps dropping frames / stalling" warning was shown ${warned} time(s).`);
   if (counts('live.reconnect')) findings.push(`The live provider dropped the connection ${counts('live.reconnect')} time(s) (reconnected).`);
   if (counts('gpu.fallback')) findings.push(`A conversion failed on the graphics card and was redone on the processor ${counts('gpu.fallback')} time(s).`);

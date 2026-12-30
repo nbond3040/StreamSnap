@@ -20,13 +20,17 @@ const Player = (() => {
     onEnding: () => { if (skips.song && !offered && !declined && !going && !over) plan = null; } });
   let rest = null, restTimer = null;   // rest: { at } while a long pause has let go of the stream (see goToRest)
   const cur = () => (rest ? rest.at : offset + (video.currentTime || 0));
+  // Where the picture last was, or was sent from here: that is what gets saved. The video's own position can be another one: the desktop's media
+  // controls, a keyboard's keys and headphones move it by themselves, also to where nothing is loaded.
+  let place = 0, aim = 0;
+  let left = null;             // the one before: { at: its place, until }: for how long its place isn't taken for one in this
   const total = () => duration || video.duration || 0;
   const resLabel = (r) => (r === '2160p' ? '4K' : r);
 
   // ---------- opening / loading ----------
   async function open(c, resolution, startAt, done) {   // (done: the one playing counts as watched)
     const my = ++opened;
-    leave(done); ctx = c; ahead = null; earlyEnds = 0; failovers = 0; failedRefs.clear(); $('#pWarn').hidden = true; watch.reset(true);
+    leave(done); ctx = c; ahead = null; earlyEnds = 0; lastEnd = -9; failovers = 0; failedRefs.clear(); $('#pWarn').hidden = true; watch.reset(true);
     maxH = 1080;
     pick = ctx.picks.find((p) => p.resolution === resolution) || ctx.picks[0];
     $('#pTitle').textContent = ctx.title;
@@ -51,7 +55,7 @@ const Player = (() => {
    * new episode marked as watched, before it had begun, and the one after it started.
    */
   function leave(done = finishing()) {
-    if (ctx && stream) markProgress(done);
+    if (ctx && stream) { markProgress(done); left = { at: place, until: 0 }; }
     nowPlaying(null); stopCount(); over = false; going = null; offered = null; declined = null; plan = null; skips.end();
     token++; srcSeq++; stopFeed(); stream = null; duration = 0;
     clearTimeout(restTimer); rest = null; offset = 0;
@@ -72,6 +76,7 @@ const Player = (() => {
     skips.begin({ ref: s.ref, show: ctx.series ? ctx.meta.id : '', vid: ctx.key, chapters: info.chapters });
     mode = info.mode === 'compat' || (audioDelay !== 0 && info.ffmpeg) ? 'compat' : 'direct';
     setSource(at, autoplay);
+    if (left && !left.until) left.until = Date.now() + 20000;
     updateQuality();
   }
 
@@ -98,7 +103,7 @@ const Player = (() => {
    */
   async function setSource(at, play) {
     at = Math.max(0, at || 0);
-    rest = null;
+    rest = null; place = aim = at;
     const seq = ++srcSeq;
     pendingSeek = 0; video.defaultPlaybackRate = 1;
     status('spin', mode === 'compat' ? 'Preparing stream (compatibility mode)…' : 'Buffering…');
@@ -112,6 +117,7 @@ const Player = (() => {
         feed = MseFeed(video, {
           url: (from) => compatUrl(from) + '&c=1', start: at, duration: total(), mime,
           onOpen: () => { if (stream === s0) { ears.stream(s0.ref); skips.hear(); } }, onBytes: (u) => { if (stream === s0) ears.bytes(u); },
+          onShort: (end) => { if (stream === s0) { duration = end; plan = null; } },
           onFatal: (e) => {                                   // the browser wouldn't take this stream this way: play it the plain way
             if (stream !== s0 || seq !== srcSeq) return;
             Diag.log('mse.fallback', { key: `vod:${s0.ref}`, error: String(e && e.message || e).slice(0, 120) });
@@ -138,15 +144,17 @@ const Player = (() => {
       const rate = kbps ? Math.min(8, Math.floor(30000 / kbps)) : 4;
       if (play && at - start > 0.7 && at - start < 12 && rate >= 2) { pendingSeek = at - start; video.defaultPlaybackRate = rate; watchLeadIn(); }
       Diag.log('seek.open', { key: `vod:${stream.ref}`, at: Math.round(at), start: Math.round(start * 10) / 10, leadIn: Math.round((at - start) * 10) / 10, rate: pendingSeek ? rate : 1, kbps: Math.round(kbps) || null });
-      video.src = compatUrl(start);
+      playFrom0(compatUrl(start));
     } else {
       stopFeed();
-      offset = 0; video.src = `/api/stream/${stream.ref}`;
+      offset = 0; playFrom0(`/api/stream/${stream.ref}`);
       video.addEventListener('loadedmetadata', () => { if (at && seq === srcSeq) video.currentTime = at; }, { once: true });   // (one that was given up before it loaded has no say in the next)
     }
     caps.place();
     if (play) video.play().catch(() => {});
   }
+  /** (The browser keeps a place asked of a video that never got to load, and begins the next one there: so 0 is said too, here and in msefeed.js.) */
+  function playFrom0(url) { video.src = url; video.currentTime = 0; }
   function finishLeadIn() {
     if (!pendingSeek) return;
     if (video.currentTime >= pendingSeek - 0.05 || video.ended) { pendingSeek = 0; video.defaultPlaybackRate = 1; video.playbackRate = 1; }
@@ -243,14 +251,15 @@ const Player = (() => {
   // The browser says "ended" whenever the data stops, and a converted stream's data also stops when the connection to the provider
   // drops partway through. Only a stop near the real end of the episode counts as finishing it (watched, Up next); anything earlier
   // is an interruption: carry on from the same spot.
-  let earlyEnds = 0, failovers = 0;
+  let earlyEnds = 0, lastEnd = -9, failovers = 0;
   const failedRefs = new Set();
   video.addEventListener('ended', () => {
     if (!ctx || !stream) return;
     const d = duration || 0, t = cur();
     const nearEnd = d > 0 && t >= d - Math.min(Math.max(45, d * 0.03), d * 0.1);   // the last 45 s or so (less for a short video)
     Diag.log('ended', { key: `vod:${stream.ref}`, pos: Math.round(t), dur: Math.round(d), nearEnd, mode });
-    if (nearEnd) { markProgress(true); atEnd(); return; }
+    const same = Math.abs(t - lastEnd) < 1 && t > d * 0.9; lastEnd = t;   // (twice at the same spot: that's where the video ends, whatever the file says)
+    if (nearEnd || same) { markProgress(true); atEnd(); return; }
     if (!d) { markProgress(); return; }                                   // length unknown: can't tell, so neither mark it watched nor move on
     markProgress();
     if (++earlyEnds > 3) return status('err', 'The stream keeps stopping before the end of this episode.', h('div', { class: 'row', style: 'justify-content:center;margin-top:12px' },
@@ -274,7 +283,7 @@ const Player = (() => {
     return plan.list;
   }
   /** The credits are on, and nothing comes after them: leaving now is having watched it. */
-  const finishing = () => { const w = ctx && stream && NextUp.at(stretches(), cur()); return !!w && w.to === Infinity; };
+  const finishing = () => { const w = ctx && stream && NextUp.at(stretches(), rest ? rest.at : place); return !!w && w.to === Infinity; };
 
   /** The next episode's streams. One that couldn't be found is looked up again: at once when it's asked for, now and then until then. */
   function nextUp(asked) {
@@ -459,7 +468,7 @@ const Player = (() => {
   function seekTo(t) {
     t = Math.min(Math.max(0, t), Math.max(0, total() - 1));
     if (Math.abs(t - lastSeek.t) < 0.5 && Date.now() - lastSeek.at < 400) return;   // one click can arrive twice: don't open two streams
-    lastSeek = { t, at: Date.now() };
+    lastSeek = { t, at: Date.now() }; place = aim = t;
     if (rest) { rest.at = t; paintSeek(t); return; }   // let go of the stream: the new spot is where play will open it
     Diag.log('seek', { key: stream ? `vod:${stream.ref}` : '', from: Math.round(cur()), to: Math.round(t), mode });
     const over = video.ended;   // (back from the end: it plays again, as it does everywhere else)
@@ -468,6 +477,21 @@ const Player = (() => {
     else video.currentTime = t;
     if (over) video.play().catch(() => {});
   }
+  // Moved by something else than this player (see `place`). Where that is loaded the browser does it all. Elsewhere the stream has to be opened
+  // there, or it loads for ever while the picture stands still. And a new episode is not sent to where the one before it was: controls that
+  // still showed that one did it, and the episode stood still near its end, and counted as watched when it was closed.
+  let outside = null;
+  video.addEventListener('seeking', () => {
+    const t = cur(), b = video.buffered;
+    if (!stream || rest || (mode === 'compat' && !feed) || Math.abs(t - aim) < 1 || Math.abs(t - place) < 2) return;
+    if (feed && b.length && t >= b.start(0) && t < b.end(b.length - 1) + 5) return;
+    const stale = !!left && Date.now() < left.until && Math.abs(t - left.at) < 60, s = stream;
+    Diag.log('seek.outside', { key: `vod:${s.ref}`, from: Math.round(place), to: Math.round(t), taken: !stale });
+    clearTimeout(outside);
+    if (stale) { aim = place; video.currentTime = place - offset; }
+    else if (feed) outside = setTimeout(() => { if (stream === s && feed && Math.abs(cur() - t) < 1) seekTo(t); }, 250);   // (one drag of a slider sends many)
+    else aim = t;
+  });
   video.addEventListener('click', toggle);
   video.addEventListener('dblclick', fullscreen);
   $('#pPlay').onclick = toggle;
@@ -503,6 +527,7 @@ const Player = (() => {
 
   video.addEventListener('timeupdate', () => {
     const t = cur();
+    if (stream && !rest && video.readyState >= 2 && !video.seeking) place = t;
     if (!dragging) paintSeek(t);
     const b = video.buffered;
     seek.querySelector('.buf').style.width = b.length && total() ? ((offset + b.end(b.length - 1)) / total()) * 100 + '%' : '0';
@@ -520,7 +545,7 @@ const Player = (() => {
   function markProgress(ended) {
     lastSave = Date.now();
     const d = total(); if (!ctx || !stream || !d) return;
-    const pos = ended ? d : cur();
+    const pos = ended ? d : rest ? rest.at : place;
     if (ended && ctx.series) { const e = ctx.series.episodes.find((x) => x.vid === ctx.vid); if (e) e.watched = true; }   // (its tick in the list)
     // Remember which stream this was so Continue watching can reopen the same one.
     const meta = { ...ctx.meta, stream: { filename: stream.filename, resolution: pick.resolution } };
