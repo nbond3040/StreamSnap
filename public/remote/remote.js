@@ -202,8 +202,8 @@ async function openTitle(m, resume) {
     card.replaceChildren(head, h('button', { class: 'big', onclick: () => play(item) }, icon('play'), resume || m.pos ? 'Resume on the PC' : 'Play on the PC'));
     return;
   }
-  // episode ids as the app builds them (app.js buildEpisodes): tt…:season:episode, or kitsu:…:episode for anime
-  const vidOf = (v) => (/^kitsu:/.test(id) ? `${id}:${v.episode}` : `${id}:${v.season}:${v.episode}`);
+  // episode ids as the app builds them (app.js buildEpisodes): tt…:season:episode; an anime's episodes come with theirs
+  const vidOf = (v) => (/^kitsu:/.test(id) ? v.id : `${id}:${v.season}:${v.episode}`);
   const eps = (meta.videos || []).filter((v) => v.season != null && v.episode != null).map((v) => ({ ...v, vid: vidOf(v) })).sort((a, b) => a.season - b.season || a.episode - b.episode);
   const seasons = [...new Set(eps.map((v) => v.season))];
   const cur = m.videoId ? eps.find((v) => v.vid === m.videoId) : null;

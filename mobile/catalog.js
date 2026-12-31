@@ -10,6 +10,8 @@ const tmdb = require('../src/lib/tmdb-core');
 const cinema = 'https://v3-cinemeta.strem.io';
 
 const { forKind, classify } = require('../src/lib/anime');
+const AnimeShow = require('../public/animeshow');
+const { connect, isFilm, isSide, listAt, nextAt } = require('../src/lib/animeshows');
 const { ORDER } = require('../src/lib/leagues');
 const kitsu = 'https://anime-kitsu.strem.fun';
 const qualities = ['2160p', '1440p', '1080p', '720p', '576p', '480p', '360p'];
@@ -75,7 +77,7 @@ async function json(url, signal, headers) {
   let res;
   try { res = await fetch(url, { signal, headers }); }
   catch { throw Error('Connection failed. Check your network and server address.'); }
-  if (!res.ok) throw Error('Provider returned HTTP ' + res.status);
+  if (!res.ok) throw Object.assign(Error('Provider returned HTTP ' + res.status), { status: res.status });
   try { return await res.json(); }
   catch { throw Error('The provider returned an unreadable response.'); }
 }
@@ -88,6 +90,28 @@ async function xtream(cfg, action, signal, params = {}) {
   return body;
 }
 
+// ---- anime: the catalog has a title per season; everything here goes by the show (src/lib/animeshows.js, as on the desktop) ----
+const patient = async url => {   // (shared by whoever asks, so no page leaving cancels it)
+  const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 12000);
+  try { return (await json(url, stop.signal)).meta || null; } finally { clearTimeout(timer); }
+};
+const entries = new Map();   // one season, film or OVA as the catalog sends it: kept ten minutes
+function entry(id) {
+  const hit = entries.get(id); if (hit && Date.now() - hit.at < 600000) return hit.value;
+  const value = patient(kitsu + '/meta/anime/' + id + '.json');
+  value.catch(() => { if (entries.get(id)?.value === value) entries.delete(id); });
+  entries.delete(id); entries.set(id, { at: Date.now(), value });
+  while (entries.size > 60) entries.delete(entries.keys().next().value);
+  return value;
+}
+const shows = connect({ entry, whole: tt => patient(kitsu + '/meta/series/' + tt + '.json').catch(e => { if (e.status === 404) return null; throw e; }) });
+/** What's known of the show a season belongs to, or null. */
+const showOf = id => (/^kitsu:/.test(id || '') && shows.known(id)) || null;
+/** Find out which shows these titles belong to, for four seconds at most. */
+const learn = ids => shows.ensure(ids.filter(id => /^kitsu:\d+$/.test(id || '')), 4000);
+/** Films, OVAs and specials that belong to an anime, and the shows before and after it. */
+const related = async id => (await shows.related(id)).map(m => ({ id: m.id, type: m.type, anime: true, name: m.name, subtitle: m.year, logo: m.poster }));
+
 async function browse(cfg, page, signal) {
   if (page.kind === 'live') {
     if (!cfg.base) throw Error('Add a Live TV provider in Settings.');
@@ -96,20 +120,20 @@ async function browse(cfg, page, signal) {
   }
   if (page.kind === 'details' || page.kind === 'episodes') {
     const { id, anime, type = 'series' } = page;
-    const path = anime ? kitsu + '/meta/anime/' + id : cinema + '/meta/' + type + '/' + encodeURIComponent(id);
-    const { meta } = await json(path + '.json', signal);
+    // (an anime: the whole show, whichever of its seasons was asked for; a film or an OVA is a title of its own)
+    const show = anime ? await shows.load(id).catch(() => null) : null;
+    const meta = show || (anime ? await entry(id) : (await json(cinema + '/meta/' + type + '/' + encodeURIComponent(id) + '.json', signal)).meta);
     if (!meta) throw Error('Title details unavailable.');
-    const episodes = (meta.videos || []).map((v, i) => {
-      const episode = Number(v.episode || v.number || (anime && i + 1));
-      const season = anime ? 1 : Number(v.season);
-      return { id: v.id || (anime && id + ':' + episode), season, episode,
+    const episodes = (show ? show.videos : anime ? AnimeShow.episodesOf(meta, id) : meta.videos || []).map(v => {
+      const episode = Number(v.episode || v.number);
+      return { id: v.id, season: Number(v.season), episode,
         name: v.title || v.name || 'Episode ' + episode, released: v.released,
         upcoming: Date.parse(v.released) > Date.now() };
     }).filter(v => v.id && v.episode > 0 && v.season > 0)
       .sort((a, b) => a.season - b.season || a.episode - b.episode);
     if (page.kind === 'episodes') return episodes;
-    const film = type === 'movie' || (anime && (meta.subtype === 'movie' || episodes.length <= 1));
-    return { ...title({ ...meta, id }, film ? 'movie' : 'series', anime), episodes: film ? [] : episodes,
+    const film = !show && (type === 'movie' || (anime && (isFilm(meta) || (episodes.length <= 1 && (isSide(meta) || !meta.animeType)))));
+    return { ...title({ ...meta, id: show ? show.id : id }, film ? 'movie' : 'series', anime), episodes: film ? [] : episodes,
       description: meta.description, genres: meta.genres || [], runtime: meta.runtime, rating: meta.imdbRating,
       background: https(meta.background), cast: (meta.cast || []).slice(0, 12), director: meta.director || [],
       year: meta.year || meta.releaseInfo,
@@ -139,14 +163,24 @@ async function browse(cfg, page, signal) {
       warn: warning(s),
     })));
   }
-  const anime = page.kind === 'anime';
-  const list = anime ? kitsu + '/catalog/anime/kitsu-anime-' + (page.query || page.genre ? 'list' : page.sort || 'trending')
+  const anime = page.kind === 'anime', skip = Number(page.skip) || 0, sort = page.sort || 'trending', named = !!(page.query || page.genre);
+  const at = anime && !named ? listAt(sort, skip) : { kind: 'list', skip };
+  const list = anime ? kitsu + '/catalog/anime/kitsu-anime-' + at.kind
     : cinema + '/catalog/' + page.kind + '/top';
   const parts = page.query ? ['search=' + encodeURIComponent(page.query)] :
-    [page.genre && 'genre=' + encodeURIComponent(page.genre), page.skip && 'skip=' + Number(page.skip)].filter(Boolean);
-  const { metas } = await json(list + (parts.length ? '/' + parts.join('&') : '') + '.json', signal);
-  return (metas || []).map(m => title(m, anime ? (m.subtype === 'movie' ? 'movie' : 'series') : page.kind, anime))
-    .filter(m => anime ? /^kitsu:\d+$/.test(m.id) : /^tt\d+$/.test(m.id));
+    [page.genre && 'genre=' + encodeURIComponent(page.genre), at.skip && 'skip=' + at.skip].filter(Boolean);
+  const metas = (await json(list + (parts.length ? '/' + parts.join('&') : '') + '.json', signal)).metas || [];
+  let out;
+  if (anime) {
+    const raw = metas.map(m => ({ ...m, id: m.id || 'kitsu:' + m.kitsu_id, type: isFilm(m) ? 'movie' : 'series', imdb: /^tt\d+$/.test(m.imdb_id || '') ? m.imdb_id : '', kind: m.animeType || m.subtype || '' }))
+      .filter(m => /^kitsu:\d+$/.test(m.id));
+    await shows.ensure(raw, 2000);   // (the first time a show turns up; after that it's known)
+    const each = AnimeShow.fold(raw, shows.known);
+    out = (page.query ? AnimeShow.ranked(each, shows.known) : each).map(m => title(m, m.type, true));
+  } else out = metas.map(m => title(m, page.kind)).filter(m => /^tt\d+$/.test(m.id));
+  // where the next page starts: after what the catalog sent, however few titles that makes here
+  out.next = page.query ? null : anime && !named ? nextAt(sort, skip, metas.length) : metas.length ? skip + metas.length : null;
+  return out;
 }
 
 // What may not work on this device, from the ranking's notes (src/lib/select.js, Android profile)
@@ -161,7 +195,7 @@ function warning(s) {
 const https = v => typeof v === 'string' && /^https:\/\/[^\s]+$/i.test(v) ? v : '';
 function title(m, type, anime) {
   return { id: m.id || (anime && 'kitsu:' + m.kitsu_id), type, anime: !!anime,
-    name: String(m.name || m.title || m.id), subtitle: String(m.releaseInfo || m.year || ''), logo: m.poster || '',
+    name: String(m.name || m.title || m.id), subtitle: [m.releaseInfo || m.year, m.seasons > 1 && m.seasons + ' seasons'].filter(Boolean).join(', '), logo: m.poster || '', ...(m.imdb ? { imdb: m.imdb } : {}),
     background: https(m.background), description: typeof m.description === 'string' ? m.description : '' };
 }
 
@@ -309,4 +343,4 @@ async function collection(cfg, id) {
   return c && { name: c.name, parts: c.parts.map(p => poster(p)) };
 }
 
-module.exports = { diagnoseLive, connections, providerName, PROVIDER_UA, canStream, isHttp, browse, liveSource, settings, guide, providerList, qualities, person, cast, collection };
+module.exports = { diagnoseLive, connections, providerName, PROVIDER_UA, canStream, isHttp, browse, liveSource, settings, guide, providerList, qualities, person, cast, collection, showOf, learn, related };

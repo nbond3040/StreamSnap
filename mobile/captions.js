@@ -34,7 +34,7 @@ function filmCaptions({ subtitles, storage, log, changed, wait = ms => new Promi
   const keep = (k, v) => { storage.setItem(k, v).catch(() => {}); };
   const say = () => { if (!gone) changed(); };
   const wanted = () => (foreign ? saved.foreign !== 'off' : saved.on === 'on');
-  const show = () => session?.title?.id || '';
+  const show = () => /^kitsu:\d+/.exec(session?.episode?.id || '')?.[0] || session?.title?.id || '';   // (an anime: per season, each has its own releases)
   const toRead = () => { const mine = downloads.filter(d => d.mine !== false); return mine.find(d => !d.scrap) || mine[0]; };   // (not one in another language; a scrap only when there is nothing else)
   const all = () => [...inFile.filter(t => t.own).sort((a, b) => b.best - a.best || a.part - b.part), ...downloads, ...inFile.filter(t => !t.own)];
 

@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FlatList, Image, ScrollView, Text, useWindowDimensions, View } from 'react-native';
-import { browse, canStream, cast, collection, person } from './catalog';
-import { bestSource, compact, mediaId, progress, tag } from './model';
+import { browse, canStream, cast, collection, person, related, showOf } from './catalog';
+import { bestSource, compact, mediaId, once, progress, shown, tag } from './model';
 import { onMobile } from './net';
 import { home as plan } from './home-model';
+import { useShows } from './Home';
 import { Art, Button, C, Choices, F, Header, Icon, Notice, Progress, Search, Section, Segments, Tap, elapsed, s, useBack, useRequest } from './ui';
 
 const { words, sentence } = plan;
@@ -31,17 +32,19 @@ function Posters({ items, open, history, footer, empty, header }) {
 function Catalog({ page, open, history }) {
   const [skip, set] = useState(0);
   const [items, list] = useState([]);
-  const [end, finish] = useState(false);
+  const [end, finish] = useState(false), few = useRef(0);
   const { busy, error, data, retry } = useRequest(signal => browse({}, { ...page, skip }, signal), [skip]);
   useEffect(() => {
     if (!data) return;
     const unique = new Map([...items, ...data].map(v => [v.id, v]));
-    finish(unique.size === items.length || !!page.query);
+    // (an anime's later seasons can fill a page without a new title in it: that isn't the end)
+    finish(page.kind === 'anime' ? !data.next : unique.size === items.length || !!page.query);
     list([...unique.values()]);
+    if (page.kind === 'anime' && data.next && unique.size - items.length < 6 && ++few.current < 4) set(data.next); else few.current = 0;
   }, [data]);
   return <Posters items={items} open={open} history={history}
     footer={busy || error ? <Notice busy={busy} text={error} retry={error && retry} /> :
-      !end && items.length ? <Button text="Load more" style={{ margin: 12 }} onPress={() => set(skip + data.length)} /> : null}
+      !end && items.length ? <Button text="Load more" style={{ margin: 12 }} onPress={() => set(data.next || skip + data.length)} /> : null}
     empty={end && <Notice title="No results" text="Try a different search or genre." />} />;
 }
 
@@ -68,9 +71,13 @@ export function Discover({ open, data, kind, select, gear }) {
 }
 
 export function Library({ data, open, sources, offline, downloads, gear }) {
-  const watching = data.history.filter(v => !v.done);
+  const known = useShows(data);   // (an anime's seasons are kept one by one, and shown as their show)
+  const { watching, history, saved } = useMemo(() => {
+    const all = data.history.map(r => shown(r, showOf));
+    return { history: all, watching: all.filter(v => !v.done), saved: once(data.saved.map(t => shown(t, showOf))) };
+  }, [data.history, data.saved, known]);
   const [section, choose] = useState(watching.length ? 'continue' : 'saved');
-  const items = section === 'continue' ? watching : data[section];
+  const items = { continue: watching, saved, history }[section] || data[section];
   return <View style={s.flex}>
     <Header title="Library">{gear}</Header>
     <View style={{ paddingHorizontal: 12, paddingBottom: 10 }}>
@@ -149,14 +156,16 @@ export function Details({ cfg, item, close, sources, edit, data, open }) {
     browse({}, { ...item, kind: 'details' }, signal), [item]);
   const photos = useRequest(() => cast(cfg, item.id), [item.id, cfg.tmdbKey], !!cfg.tmdbKey);
   const franchise = useRequest(() => collection(cfg, item.id), [item.id, cfg.tmdbKey], !!cfg.tmdbKey && item.type === 'movie');
+  const extra = useRequest(() => related(item.id), [item.id], !!item.anime);
   const [who, showPerson] = useState(null);
   const records = useMemo(() => new Map(data.history.map(r => [r.key, r])), [data.history]);
-  const resume = data.history.find(r => r.id === item.id && !r.done);
-  const saved = data.saved.some(v => v.id === item.id);
+  // the most recent record decides, as on Home: left partway, it's resumed; finished, the next one follows (an anime: in whichever season)
+  const idOf = id => showOf(id)?.id || id, mine = v => idOf(v.id) === idOf(item.id);
+  const last = data.history.find(mine), resume = last && !last.done ? last : null, saved = data.saved.some(mine);
   const film = title?.type === 'movie';
-  const unplayed = title?.episodes.filter(e => !e.upcoming && !records.get(e.id)?.done).length;
-  const episode = title?.episodes.find(e => e.id === resume?.key) ||
-    title?.episodes.find(e => !e.upcoming && !records.get(e.id)?.done) || title?.episodes[0];
+  const open1 = e => !e.upcoming && !records.get(e.id)?.done, unplayed = title?.episodes.filter(open1).length;
+  const at = title && last ? title.episodes.findIndex(e => e.id === last.key) : -1;
+  const episode = title && (resume && title.episodes[at] || (at >= 0 && title.episodes.slice(at + 1).find(open1)) || title.episodes.find(open1) || title.episodes[0]);
   const sets = useMemo(() => groups(title?.episodes || [], item.anime), [title]);
   const [chosen, select] = useState(null);
   const current = sets.find(g => g[0] === chosen) || sets.find(g => episode && g[2](episode)) || sets[0];
@@ -166,7 +175,7 @@ export function Details({ cfg, item, close, sources, edit, data, open }) {
       : progress(d.history, title, ep, 0, 0, true) }));
   }
   function toggle() {
-    edit(d => ({ ...d, saved: saved ? d.saved.filter(v => v.id !== item.id) : [compact(title || item), ...d.saved] }));
+    edit(d => ({ ...d, saved: saved ? d.saved.filter(v => !mine(v)) : [compact(title || item), ...d.saved] }));
   }
   const backdrop = title?.background || item.background;
   return <View style={s.page}>
@@ -178,7 +187,7 @@ export function Details({ cfg, item, close, sources, edit, data, open }) {
         <View style={s.row}>
           <Art poster uri={item.logo || title?.logo} style={{ width: '33%', maxWidth: 160 }} />
           <View style={[s.flex, { gap: 7 }]}>
-            <Text accessibilityRole="header" style={s.big}>{item.name}</Text>
+            <Text accessibilityRole="header" style={s.big}>{(item.anime && title?.name) || item.name}</Text>
             <Text style={s.text}>{[item.anime ? 'Anime' : item.type === 'movie' ? 'Movie' : 'Series', title?.subtitle || item.subtitle, title?.runtime, title?.rating && title.rating + ' on IMDb'].filter(Boolean).join(', ')}</Text>
             <Button small icon={saved ? 'checkmark' : 'add'} text={saved ? 'In my list' : 'My list'} selected={saved} style={{ alignSelf: 'flex-start' }} onPress={toggle} />
           </View>
@@ -206,6 +215,14 @@ export function Details({ cfg, item, close, sources, edit, data, open }) {
               {franchise.data.parts.map(p => <Tap key={p.id} style={{ width: 96 }} onPress={() => p.id !== item.id && open(p)}>
                 <Art poster uri={p.logo} style={{ width: '100%', opacity: p.id === item.id ? 0.5 : 1 }} />
                 <Text style={s.small} numberOfLines={2}>{p.name} {p.subtitle && '(' + p.subtitle + ')'}</Text>
+              </Tap>)}
+            </ScrollView>
+          </Section>}
+          {!!extra.data?.length && <Section title="Related">
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 10 }}>
+              {extra.data.map(p => <Tap key={p.id} style={{ width: 96 }} onPress={() => open(p)}>
+                <Art poster uri={p.logo} style={{ width: '100%' }} />
+                <Text style={s.small} numberOfLines={3}>{p.name} {p.subtitle && '(' + p.subtitle + ')'}</Text>
               </Tap>)}
             </ScrollView>
           </Section>}

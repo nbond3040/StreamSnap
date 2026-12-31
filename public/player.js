@@ -294,13 +294,13 @@ const Player = (() => {
     }
     return ahead.promise;
   }
-  /** Another episode to compare this one's opening with: the next, or the one before it where there is none. The smallest copies will do,
-   *  as the music is the same. -> { vid, refs } | null */
+  /** Another episode to compare this one's opening with: the next, or the one before it where there is none in this season (the next season
+   *  has an opening of its own). The smallest copies will do, as the music is the same. -> { vid, refs } | null */
   async function otherEpisode() {
-    const c = ctx, i = c.series ? c.series.episodes.findIndex((e) => e.vid === c.vid) : -1, before = i > 0 ? c.series.episodes[i - 1] : null;
-    const n = c.next ? await nextUp() : before ? await c.series.load(before) : null; if (ctx !== c || !n) return null;
-    const kbps = (s) => s.size * 8 / total() / 1000, all = n.picks.flatMap((p) => [p.stream, ...(p.alternatives || [])]).filter((s) => s.size > 0 && s.cached !== false && kbps(s) > 100 && kbps(s) < 15000);
-    return all.length ? { vid: n.key, refs: all.sort((x, y) => x.size - y.size).slice(0, 3).map((s) => s.ref) } : null;
+    const c = ctx, i = c.series ? c.series.episodes.findIndex((e) => e.vid === c.vid) : -1, all = c.series ? c.series.episodes : [], alike = (e) => !!(e && e.season === all[i].season && AnimeShow.entryOf(e.vid) === AnimeShow.entryOf(c.vid)), before = i > 0 && alike(all[i - 1]) ? all[i - 1] : null;
+    const n = c.next && (alike(all[i + 1]) || !before) ? await nextUp() : before ? await c.series.load(before) : null; if (ctx !== c || !n) return null;
+    const kbps = (s) => s.size * 8 / total() / 1000, copies = n.picks.flatMap((p) => [p.stream, ...(p.alternatives || [])]).filter((s) => s.size > 0 && s.cached !== false && kbps(s) > 100 && kbps(s) < 15000);
+    return copies.length ? { vid: n.key, refs: copies.sort((x, y) => x.size - y.size).slice(0, 3).map((s) => s.ref) } : null;
   }
   /** Read what's inside its file too, so that it starts at once: when this one has some seconds in hand, or is loaded to its end. */
   function warmUp() {

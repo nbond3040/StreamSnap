@@ -91,9 +91,9 @@ function card(m, prog, onRemove, onOpen) {
   const play = h('button', { class: 'playbtn', title: 'Play', 'aria-label': `Play ${m.name}`, onclick: (e) => { e.preventDefault(); e.stopPropagation(); (onOpen || quickPlay)(m); } });
   setIcon(play, 'play');
   const c = h('a', { class: 'card', href: `#/detail/${m.type}/${id}`, 'data-tt': m.type === 'series' ? id : null, 'data-anime': /^kitsu:/.test(id) ? id : null },
-    h('div', { class: 'img', style: m.poster ? `background-image:url("${encodeURI(m.poster)}")` : '' },
+    h('div', { class: 'img', style: m.poster ? `background-image:${[m.poster, m.cover].filter((u, i, a) => u && a.indexOf(u) === i).map((u) => `url("${encodeURI(u)}")`).join(',')}` : '' },
       m.imdbRating && h('span', { class: 'rate' }, '★ ' + m.imdbRating), h('div', { class: 'badges' }), play),
-    h('div', { class: 't', title: m.name }, m.name, h('small', {}, m.season ? `${m.upNext ? 'Next: ' : ''}S${m.season} E${m.episode}` : m.releaseInfo || m.year || '')));   // always two lines, so every cover in a row is the same height
+    h('div', { class: 't', title: m.name }, m.name, h('small', {}, m.season ? `${m.upNext ? 'Next: ' : ''}S${m.season} E${m.episode}` : [m.releaseInfo || m.year, m.seasons > 1 && `${m.seasons} seasons`].filter(Boolean).join(', '))));   // always two lines, so every cover in a row is the same height
   if (!onRemove && !libraryIds.has(id) && /^(tt\d+|kitsu:\d+)$/.test(id)) {
     const a = h('button', { class: 'rm add', title: 'Add to library', 'aria-label': 'Add to library', onclick: async (e) => {
       e.preventDefault(); e.stopPropagation();
@@ -229,10 +229,13 @@ async function searchView(q) {
   let found = 0;
   const done = () => { if (!found && !view.querySelector('.srch-none')) view.append(h('div', { class: 'empty srch-none' }, `Nothing found for “${q}”.`)); };
 
+  // An anime is in both lists of shows: it's shown once, as anime (subbed or dubbed), unless the other is the one in the library
+  let shows = [], animes = [];
+  const drawShows = () => { const twice = new Set(animes.filter((m) => m.type !== 'movie' && m.imdb).map((m) => m.imdb)), r = shows.filter((m) => !twice.has(m.id) || libraryIds.has(m.id)); seriesBox.replaceChildren(...(r.length ? section('Shows', grid(r)) : [])); };
   const jobs = [
     api(`/catalog?type=movie&q=${encodeURIComponent(q)}`).then((r) => { movieBox.replaceChildren(...(r.length ? section('Movies', grid(r)) : [])); found += r.length; }, (e) => movieBox.replaceChildren(...section('Movies', retryBox(e, () => searchView(q))))),
-    api(`/catalog?type=series&q=${encodeURIComponent(q)}`).then((r) => { seriesBox.replaceChildren(...(r.length ? section('Shows', grid(r)) : [])); found += r.length; }, () => {}),
-    api(`/anime/catalog?kind=trending&genre=&q=${encodeURIComponent(q)}&skip=0`).then((r) => { if (r.length) { animeBox.replaceChildren(...section('Anime', grid(r))); Anime.badges(animeBox); found += r.length; } }, () => {}),
+    api(`/catalog?type=series&q=${encodeURIComponent(q)}`).then((r) => { shows = r; drawShows(); found += r.length; }, () => {}),
+    api(`/anime/catalog?kind=trending&genre=&q=${encodeURIComponent(q)}&skip=0`).then(({ items: r }) => { if (r.length) { animes = r; drawShows(); animeBox.replaceChildren(...section('Anime', grid(r))); Anime.badges(animeBox); found += r.length; } }, () => {}),
     liveChannels().then((all) => {
       const hits = matchByWords(all, q, (c) => c.name, 12);
       if (!hits.length) return;
@@ -371,10 +374,13 @@ async function buildContext(base, vid, ep, episodes) {
   const [res, subs] = await Promise.all([api('/streams?' + q + (isAnime && Anime.pref() ? `&audio=${Anime.pref()}` : '')), api('/subtitles?' + q).catch(() => [])]);
   const idx = ep ? episodes.findIndex((e) => e.vid === vid) : -1;
   const after = idx >= 0 ? episodes[idx + 1] : null, nxt = after && !(Date.parse(after.released) > Date.now()) ? after : null;   // (one that isn't out yet can't be next)
-  const label = (e) => (isAnime ? `Episode ${e.episode}: ${e.title}` : `Season ${e.season}, episode ${e.episode}: ${e.title}`);
+  // (an anime with one season is counted by its episodes alone, and one whose name isn't known is just that)
+  const several = !isAnime || new Set((episodes || []).map((e) => e.season)).size > 1, named = (e) => (/^Episode \d+$/.test(e.title) ? '' : `: ${e.title}`);
+  const label = (e) => (several ? `Season ${e.season}, episode ${e.episode}` : `Episode ${e.episode}`) + (isAnime ? named(e) : `: ${e.title}`);
   return {
     type: base.type, vid, title: base.name, subtitleLine: ep ? label(ep) : '', key: `${base.type}:${vid}`,
-    meta: { type: base.type, id: base.id, name: base.name, poster: base.poster, videoId: vid, season: ep?.season, episode: ep?.episode },
+    // (anime: kept under the season's own entry in the catalog, so that every device finds it again)
+    meta: { type: base.type, id: AnimeShow.entryOf(vid) || base.id, name: base.name, poster: base.poster, videoId: vid, season: ep?.season, episode: ep?.episode },
     picks: res.picks, anime: res.anime || null, hidden: res.hidden, languageFallback: !!res.languageFallback, total: res.total, language: res.language, subs,
     series: ep ? { episodes, load: (e) => buildContext(base, e.vid, e, episodes) } : null,
     next: nxt ? { label: label(nxt), load: () => buildContext(base, nxt.vid, nxt, episodes) } : null,
@@ -442,10 +448,10 @@ function renderStreams(box, ctx, cfg) {
 /** Regular episodes (specials only if there is nothing else), sorted, with watched flags. */
 function buildEpisodes(meta, id) {
   const all = (meta.videos || []).filter((v) => v.season != null && v.episode != null);
-  const regular = all.filter((v) => v.season > 0);
+  const regular = all.filter((v) => v.season > 0), vidOf = (v) => (/^kitsu:/.test(id) ? v.id : `${id}:${v.season}:${v.episode}`);   // (an anime's seasons each have an entry of their own)
   return (regular.length ? regular : all)
-    .map((v) => ({ vid: /^kitsu:/.test(id) ? `${id}:${v.episode}` : `${id}:${v.season}:${v.episode}`, season: v.season, episode: v.episode, title: v.name || v.title || `Episode ${v.episode}`,
-      thumbnail: v.thumbnail || '', overview: v.overview || v.description || '', released: v.released || v.firstAired || '', watched: !!meta.watched[/^kitsu:/.test(id) ? `series:${id}:${v.episode}` : `series:${id}:${v.season}:${v.episode}`] }))
+    .map((v) => ({ vid: vidOf(v), season: v.season, episode: v.episode, title: v.name || v.title || `Episode ${v.episode}`,
+      thumbnail: v.thumbnail || '', overview: v.overview || v.description || '', released: v.released || v.firstAired || '', watched: !!meta.watched[`series:${vidOf(v)}`] }))
     .sort((a, b) => a.season - b.season || a.episode - b.episode);
 }
 
@@ -454,7 +460,9 @@ function startEpisode(meta, episodes) {
   const last = meta.lastWatched, li = last ? episodes.findIndex((e) => e.vid === last.videoId) : -1;
   // (finished: the next one not watched yet, as Continue watching offers it)
   if (li >= 0) return last.finished ? episodes.slice(li + 1).find((e) => !e.watched) || episodes[li + 1] || episodes[li] : episodes[li];
-  return episodes.find((e) => !e.watched) || episodes[0];
+  // (nothing watched yet, and a certain season was asked for: from its beginning)
+  const asked = meta.opened && !episodes.some((e) => e.watched) ? episodes.find((e) => AnimeShow.entryOf(e.vid) === meta.opened) : null;
+  return asked || episodes.find((e) => !e.watched) || episodes[0];
 }
 
 /** Play button on a cover: straight into playback with no detail page (best stream, or where you left off). */
@@ -509,7 +517,7 @@ function castCards(meta, id, { grid = false } = {}) {
   if (!names.length) return null;
   const hue = (n) => [...n].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 7);
   const initials = (n) => n.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
-  const from = meta.imdb_id || id;
+  const from = meta.imdb || meta.imdb_id || id;
   const cardFor = (c) => h('a', { class: 'cast-card', href: '#/person/' + encodeURIComponent(c.name) + '/' + from, title: `More from ${c.name}` },
     c.photo ? h('img', { src: c.photo, alt: '', loading: 'lazy' }) : h('span', { class: 'cast-ph', style: `--h:${hue(c.name)}` }, initials(c.name)),
     h('b', {}, c.name), c.character && h('small', {}, c.character));
@@ -535,10 +543,11 @@ async function detail(type, id) {
   const [meta, cfg] = await Promise.all([api(`/meta?type=${type}&id=${id}`), api('/config')]);
   setBackdrop(meta.background || meta.poster);
   if (meta.anime && meta.type) type = meta.type;   // a Kitsu title knows whether it is a film or a series
+  if (meta.anime && meta.id !== id) { meta.opened = id; id = meta.id; }   // one of a show's seasons was asked for: this is the show's page
   const base = { id, type, name: meta.name, poster: meta.poster, genres: meta.genres || [] };
   const streamsBox = h('div');
-  const seasonsBox = h('div');   // anime: the other seasons and related films, filled in when the franchise is known
-  if (/^kitsu:/.test(id)) api('/anime/franchise?id=' + id).then((fr) => Anime.renderSeasons(seasonsBox, fr)).catch(() => {});
+  const relatedBox = h('div');   // anime: its films, OVAs and specials, and the shows before and after it, once they're known
+  if (/^kitsu:/.test(id)) api('/anime/related?id=' + id).then((list) => Anime.renderRelated(relatedBox, list)).catch(() => {});
   const playBtn = h('button', { class: 'btn', disabled: true }, 'Finding streams…');
   const playBtns = [playBtn];   // series add the episode card's button: both play the selected episode
   const setPlay = (text, onclick) => { for (const b of playBtns) { b.replaceChildren(...(onclick ? [(() => { const x = h('span', { style: 'display:contents' }); setIcon(x, 'play'); return x; })()] : []), text); b.disabled = !onclick; b.onclick = onclick || null; } };
@@ -560,12 +569,12 @@ async function detail(type, id) {
   const hero = h('div', { class: 'dhero', style: meta.background ? `--hero-img:url("${encodeURI(meta.background)}")` : '' },
     h('div', { class: 'backbar' }, backBtn),
     h('div', { class: 'dwrap' },
-      meta.poster && h('img', { class: 'poster', src: meta.poster, alt: '' }),
+      meta.poster && h('img', { class: 'poster', src: meta.poster, alt: '', onerror: (e) => { const c = meta.cover; meta.cover = ''; if (c && c !== meta.poster) e.target.src = c; } }),
       h('div', { class: 'dinfo' }, h('h1', {}, meta.name),
         h('div', { class: 'meta' }, meta.imdbRating && h('span', { class: 'star' }, '★ ' + meta.imdbRating), metaLine.map((c) => h('span', { class: 'dot' }, c))),
         h('div', { class: 'chips' }, (meta.genres || []).map((g) => h('span', { class: 'chip' }, g))),
         h('p', { class: 'desc' }, meta.description || ''),
-        credits('Directed by', meta.director, meta.imdb_id || id),
+        credits('Directed by', meta.director, meta.imdb || meta.imdb_id || id),
         h('div', { class: 'actions' }, playBtn, keepBtn, libBtn))));
 
   function ready(ctx) {
@@ -583,7 +592,7 @@ async function detail(type, id) {
 
   if (type === 'movie') {
     const collBox = h('div');
-    view.replaceChildren(...[hero, seasonsBox, h('div', { style: 'margin-top:24px' }, streamsBox), castCards(meta, id), collBox].filter(Boolean));
+    view.replaceChildren(...[hero, relatedBox, h('div', { style: 'margin-top:24px' }, streamsBox), castCards(meta, id), collBox].filter(Boolean));
     loadCollection(collBox, id);
     streamsBox.replaceChildren(h('div', { class: 'panel' }, h('div', { class: 'skel', style: 'aspect-ratio:auto;height:90px;flex:none' })));
     buildContext(base, id, null).then(ready, fail);
@@ -634,7 +643,7 @@ async function detail(type, id) {
   if (!episodes.length) { view.replaceChildren(hero, h('div', { class: 'empty' }, 'No episodes listed for this series.')); return; }
   sSel.value = start.season;
   if (/^kitsu:/.test(id) && seasons.length < 2) sSel.hidden = true;   // an anime entry is a single season; the others are on the Seasons row above
-  view.replaceChildren(...[hero, seasonsBox, h('div', { class: 'dlayout' },
+  view.replaceChildren(...[hero, relatedBox, h('div', { class: 'dlayout' },
     h('div', { class: 'panel' }, h('h3', {}, 'Episodes', sSel), epBox),
     h('div', { class: 'dside' }, ...[epCard, streamsBox, castCards(meta, id, { grid: true })].filter(Boolean)))].filter(Boolean));
   pickEpisode(start);

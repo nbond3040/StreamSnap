@@ -232,3 +232,43 @@ test('mobile Torrentio config URL: stremio:// links work, HTTP is refused, the d
   answer = { streams: [{ name: 'Torrentio 1080p', title: 'Film.1080p.mkv', infoHash: 'abc' }] };
   await assert.rejects(browse(cfg, { kind: 'sources', type: 'movie', id: 'tt1' }), /no debrid service/);
 });
+
+test('mobile anime: a season\'s end leads to the next one, on Home, in the list and in what follows; records stay under their own season', async t => {
+  const { home } = require('../mobile/home-model');
+  const { progress, shown, once } = require('../mobile/model');
+  const { browse, learn, showOf } = require('../mobile/catalog');
+  const asked = [], DAY = 86400000, out = n => new Date(Date.now() + n * DAY).toISOString();
+  const entry = (n, x = {}) => ({ id: 'kitsu:' + n, type: 'series', animeType: 'TV', imdb_id: 'tt60', name: 'Mage Season ' + (n - 60), releaseInfo: String(1960 + n), links: [], videos: [1, 2].map(e => ({ id: `kitsu:${n}:${e}`, title: 'E' + e, episode: e, released: out(-90) })), ...x });
+  const film = entry(65, { type: 'movie', animeType: 'movie', imdb_id: 'tt65', name: 'Mage: The Film', videos: [{ id: 'kitsu:65' }] });
+  t.mock.method(global, 'fetch', async url => {
+    asked.push(String(url).replace(/.*strem\.fun/, ''));
+    if (/kitsu-anime-trending\.json/.test(url)) return Response.json({ metas: [entry(62), film, entry(61)] });
+    if (/kitsu-anime-popular\.json/.test(url)) return Response.json({ metas: [entry(62)] });
+    if (/\/meta\/series\/tt60\.json/.test(url)) return Response.json({ meta: { id: 'tt60', name: 'Mage', poster: 'https://img.example/m.jpg', releaseInfo: '2021–', videos: [[1, 61], [2, 62]].flatMap(([season, n]) => [1, 2, 3].slice(0, n === 62 ? 3 : 2).map(e => ({ season, episode: e, kitsu_id: String(n), kitsuEpisode: e, name: `S${season} E${e}`, released: out(e === 3 ? 5 : -90) }))) } });
+    const m = /\/meta\/anime\/kitsu:(\d+)\.json/.exec(url); if (m) return Response.json({ meta: +m[1] === 65 ? film : entry(+m[1]) });
+    return new Response('{}', { status: 404 });
+  });
+  // the list: one title for both seasons, the film beside it
+  const list = await browse({}, { kind: 'anime' });
+  assert.deepEqual(list.map(m => [m.id, m.name, m.type]), [['kitsu:61', 'Mage', 'series'], ['kitsu:65', 'Mage: The Film', 'movie']]);
+  assert.equal(list.next, 1000); assert.match(list[0].subtitle, /2 seasons/);
+  const more = await browse({}, { kind: 'anime', skip: 1000 }); assert.deepEqual([more.map(m => m.id), more.next], [['kitsu:61'], 1001]);   // (trending is one page: what's popular follows)
+  // the page: every episode, whichever season it was opened from
+  const page = await browse({}, { id: 'kitsu:62', type: 'series', anime: true, kind: 'details' });
+  assert.deepEqual([page.id, page.name], ['kitsu:61', 'Mage']);
+  assert.deepEqual(page.episodes.map(e => [e.id, e.season, e.episode, e.upcoming]), [['kitsu:61:1', 1, 1, false], ['kitsu:61:2', 1, 2, false], ['kitsu:62:1', 2, 1, false], ['kitsu:62:2', 2, 2, false], ['kitsu:62:3', 2, 3, true]]);
+  assert.equal((await browse({}, { id: 'kitsu:65', type: 'movie', anime: true, kind: 'details' })).type, 'movie');
+  // history: kept under the season, shown as the show
+  const info = new Map([['kitsu:61', page]]), now = Date.now(), rows = history => home.rows({ history, saved: [{ id: 'kitsu:62', type: 'series', anime: true, name: 'Mage Season 2' }, { id: 'kitsu:61', type: 'series', anime: true, name: 'Mage' }], dismissed: [] }, info, now, showOf);
+  let history = progress([], page, page.episodes[1], 0, 0, true); assert.equal(history[0].id, 'kitsu:61');
+  assert.deepEqual(rows(history).cont.map(c => [c.id, c.name, c.key, c.note]), [['kitsu:61', 'Mage', 'kitsu:62:1', 'Next up: season 2, episode 1']]);
+  history = progress(history, page, page.episodes[2], 300, 1400); assert.equal(history[0].id, 'kitsu:62');
+  assert.deepEqual(rows(history).cont.map(c => [c.id, c.note]), [['kitsu:61', 'Season 2, episode 1, 18 min left']]);
+  history = progress(history, page, page.episodes[3], 0, 0, true);
+  assert.deepEqual([rows(history).cont, rows(history).saved.map(m => m.name)], [[], ['Mage']]);   // caught up; two seasons saved: the show once
+  assert.deepEqual(home.seriesToCheck({ history, saved: [] }, showOf).map(m => m.id), ['kitsu:61']);
+  // a record of an older version, with its season counted as the first
+  const old = { id: 'kitsu:62', key: 'kitsu:62:2', type: 'series', anime: true, name: 'Mage Season 2', episode: { id: 'kitsu:62:2', season: 1, episode: 2 } };
+  assert.deepEqual([shown(old, showOf).name, shown(old, showOf).episode.season, shown(old, () => null)], ['Mage', 2, old]); assert.equal(once([shown(old, showOf), { id: 'kitsu:61' }]).length, 1);
+  asked.length = 0; await learn(['kitsu:61', 'kitsu:62', 'tt1']); assert.deepEqual(asked, []);   // (known already)
+});

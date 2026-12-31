@@ -101,6 +101,15 @@ function sendSlowly(from, res) {
     res.end();
   })().catch(() => {});
 }
+/** The anime catalog's entries: 1, 2 and 3 are seasons of one show, 6 is its film, 7 its OVA; 4 and 5 stand alone. */
+function animeEntry(n) {
+  const film = n === 6, ova = n === 7, day = 86400000, tt = { 1: 'tt770001', 2: 'tt770001', 7: 'tt770001', 3: undefined }, link = (what, to) => ({ name: `${what}: Mock Anime ${to}`, category: 'Franchise', url: `stremio:///detail/series/kitsu:${to}` });
+  const LINKS = { 1: [link('Sequel', 2)], 2: [link('Prequel', 1), link('Sequel', 3)], 3: [link('Prequel', 2), link('Sequel', 6)], 6: [link('Prequel', 3)] };
+  return { id: `kitsu:${n}`, kitsu_id: String(n), type: film ? 'movie' : 'series', animeType: film ? 'movie' : ova ? 'OVA' : 'TV', name: ova ? 'Mock Anime OVA' : `Mock Anime ${n}`, poster: '', background: '', description: `Anime ${n}.`, genres: n % 2 ? ['Comedy'] : ['Action'], releaseInfo: String(2019 + n),
+    ...(n in tt ? (tt[n] ? { imdb_id: tt[n] } : {}) : { imdb_id: `tt77000${n}` }), links: LINKS[n] || [],
+    videos: film ? [{ id: `kitsu:${n}`, title: 'Film' }] : Array.from({ length: ova ? 2 : 4 }, (_, i) => ({ id: `kitsu:${n}:${i + 1}`, title: `Episode ${i + 1}`, season: 1, episode: i + 1, ...(n < 3 ? { imdb_id: 'tt770001', imdbSeason: n, imdbEpisode: i + 1 } : {}),
+      released: new Date(Date.now() + (i - 2) * day - (n < 3 || ova ? (4 - n) * 365 * day + (ova ? 1000 * day : 0) : 0)).toISOString() })) };   // (seasons 1 and 2 are over; of the others the fourth episode comes tomorrow)
+}
 const realCreate = http.createServer;
 http.createServer = (handler) => realCreate((req, res) => (LAT && /\/stream\/|\/resolve\/|\/video\//.test(req.url) ? setTimeout(() => handler(req, res), LAT) : handler(req, res)));
 http.createServer((req, res) => {
@@ -113,30 +122,19 @@ http.createServer((req, res) => {
     return res.end(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${wide ? '1280 720' : '400 600'}"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="hsl(${hue},60%,38%)"/><stop offset="1" stop-color="hsl(${(hue + 70) % 360},55%,16%)"/></linearGradient></defs><rect width="100%" height="100%" fill="url(#g)"/><circle cx="${wide ? 980 : 300}" cy="${wide ? 220 : 160}" r="${wide ? 260 : 140}" fill="hsl(${(hue + 30) % 360},70%,60%)" opacity=".25"/><text x="50%" y="${wide ? '82%' : '86%'}" text-anchor="middle" font-family="sans-serif" font-weight="800" font-size="${wide ? 64 : 38}" fill="#fff" opacity=".85">${name.replace(/[<&>]/g, '')}</text></svg>`);
   }
   if (/^\/catalog\/movie\/.*boom/.test(u.pathname)) { res.writeHead(504); return res.end(); } // simulate a Cinemeta gateway timeout
-  // ---- Kitsu API stand-in: kitsu:1 -> 2 -> 3 are seasons of one show, 6 is its film; 4 and 5 stand alone ----
-  { const FR = { 1: { name: 'Mock Anime', subtype: 'TV', date: '2020-04-01', eps: 12 }, 2: { name: 'Mock Anime 2nd Season', subtype: 'TV', date: '2021-04-01', eps: 12 }, 3: { name: 'Mock Anime 3rd Season', subtype: 'TV', date: '2022-04-01', eps: 12 },
-      4: { name: 'Mock Anime 4', subtype: 'TV', date: '2023-01-01', eps: 12 }, 5: { name: 'Mock Anime 5', subtype: 'TV', date: '2024-01-01', eps: 12 }, 6: { name: 'Mock Anime The Film', subtype: 'movie', date: '2025-01-01', eps: 1 } };
-    const REL = { 1: [['sequel', 2], ['side_story', 6]], 2: [['prequel', 1], ['sequel', 3]], 3: [['prequel', 2], ['sequel', 6]], 6: [['prequel', 3]] };
-    const res = (n) => ({ id: String(n), type: 'anime', attributes: { canonicalTitle: FR[n].name, subtype: FR[n].subtype, startDate: FR[n].date, episodeCount: FR[n].eps, posterImage: { small: `http://poster.example/${n}.jpg` } } });
-    if ((m = /^\/anime\/(\d+)\/media-relationships$/.exec(u.pathname))) {
-      const rel = REL[+m[1]] || [];
-      return json({ data: rel.map(([role, to], i) => ({ id: `${m[1]}${i}`, type: 'mediaRelationships', attributes: { role }, relationships: { destination: { data: { type: 'anime', id: String(to) } } } })), included: rel.map(([, to]) => res(to)) });
-    }
-    if ((m = /^\/anime\/(\d+)$/.exec(u.pathname)) && FR[+m[1]]) return json({ data: res(+m[1]) });
-  }
   // ---- Kitsu addon + Torrentio anime stand-in ----
   if (u.pathname === '/manifest.json') return json({ id: 'mock.kitsu', catalogs: [{ type: 'anime', id: 'kitsu-anime-trending' }, { type: 'anime', id: 'kitsu-anime-popular' }, { type: 'anime', id: 'kitsu-anime-airing' }, { type: 'anime', id: 'kitsu-anime-rating' }, { type: 'anime', id: 'kitsu-anime-list', extra: [{ name: 'search' }, { name: 'genre' }, { name: 'skip' }] }] });
   if ((m = /^\/catalog\/anime\/([\w-]+)(?:\/(.*))?\.json$/.exec(u.pathname))) {
     const extra = decodeURIComponent(m[2] || ''), skip = Number((/skip=(\d+)/.exec(extra) || [])[1] || 0), q = (/search=([^&]*)/.exec(extra) || [])[1];
-    const all = Array.from({ length: 6 }, (_, i) => ({ id: `kitsu:${i + 1}`, type: i === 5 ? 'movie' : 'series', name: `Mock Anime ${i + 1}`, poster: '', genres: i % 2 ? ['Action'] : ['Comedy'], releaseInfo: String(2020 + i), description: `Anime ${i + 1}.` }));
+    const all = [1, 2, 3, 4, 5, 6].map((n) => { const { videos, links, ...x } = animeEntry(n); return x; });
     const list = (q ? all.filter((a) => a.name.toLowerCase().includes(decodeURIComponent(q).toLowerCase())) : all).slice(skip, skip + 40);
     return json({ metas: m[1] === 'kitsu-anime-airing' ? list.slice(0, 3) : list });
   }
-  if ((m = /^\/meta\/(anime|series)\/kitsu:(\d+)\.json$/.exec(u.pathname))) {
-    const n = +m[2], film = n === 6;
-    return json({ meta: { id: `kitsu:${n}`, type: film ? 'movie' : 'series', name: `Mock Anime ${n}`, poster: '', background: '', description: `Anime ${n}.`, genres: ['Action'], releaseInfo: String(2019 + n),
-      imdb_id: `tt77000${n}`, videos: film ? [{ id: `kitsu:${n}`, title: 'Film' }] : Array.from({ length: 4 }, (_, i) => ({ id: `kitsu:${n}:${i + 1}`, title: `Episode ${i + 1}`, season: 1, episode: i + 1, ...(n === 4 ? {} : { imdb_id: 'tt770001', imdbSeason: n, imdbEpisode: i + 1 }), released: new Date(Date.now() + (i - 2) * 86400000).toISOString() })) } });
-  }
+  if ((m = /^\/meta\/(anime|series)\/kitsu:(\d+)\.json$/.exec(u.pathname))) { const n = +m[2]; if (n < 1 || n > 7) { res.writeHead(404); return res.end(); } return json({ meta: animeEntry(n) }); }
+  // the whole show under its IMDb number: seasons 1 and 2, and the OVA as a special. Season 3 has just begun and isn't in it yet
+  if (u.pathname === '/meta/series/tt770001.json') return json({ meta: { id: 'tt770001', type: 'series', name: 'Mock Anime', poster: '', background: '', description: 'The whole show.', genres: ['Action'], releaseInfo: '2020–', videos:
+    [[1, 1], [2, 2], [0, 7]].flatMap(([season, n]) => animeEntry(n).videos.map((v) => ({ id: `tt770001:${season}:${v.episode}`, kitsu_id: String(n), kitsuEpisode: v.episode, season, episode: v.episode, name: `Part ${season}.${v.episode}`, released: v.released, overview: 'What happens.' }))) } });
+  if (/^\/meta\/series\/tt77000\d\.json$/.test(u.pathname)) { res.writeHead(404); return res.end(); }
   if ((m = /\/stream\/anime\/kitsu:(\d+)(?::\d+)?\.json$/.exec(u.pathname))) {
     const n = +m[1], sub = (r) => stream(r, 'SubsPlease', 'anime.mkv'), dub = (r) => stream(r, 'English.Dub', 'anime.mkv'), dual = (r) => stream(r, 'Dual.Audio', 'anime.mkv');
     const by = { 1: [sub('1080p'), sub('720p'), dub('1080p'), dub('720p')], 2: [sub('1080p'), sub('720p')], 3: [dub('1080p')], 4: [], 5: [dual('1080p'), dual('720p')], 6: [sub('1080p'), dub('1080p')] };

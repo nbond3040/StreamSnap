@@ -49,3 +49,4 @@ One section per version, newest first. The section of a version is what the apps
 - Phone: after a call, or another app's sound, the picture goes on by itself. It used to stand still and say Buffering
 - Computer: Skip intro is back (or press S), and works differently: the opening is recognized by its sound, so it’s found wherever it comes in an episode. The button is only there when it was recognized, from the second episode of a show you watch
 - Computer: the player has a Next episode button (or press N), and offers the next episode when the credits start. The next one is no longer marked watched, or skipped, while it is still loading
+- Computer and phone: an anime is one show with all its seasons. It's in lists, search and your library once, the next episode after a season's last is the next season's first, and it stays in Continue watching from one season to the next

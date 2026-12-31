@@ -18,7 +18,7 @@ test('anime: catalog, dub/sub availability, per-kind stream picks, audio-track c
   t.after(() => mock.kill());
   await new Promise((r) => setTimeout(r, 700));
   process.env.STREAMSNAP_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-anime-home-'));
-  for (const k of ['KITSU', 'KITSU_API', 'TORRENTIO', 'CINEMETA', 'SUBS']) process.env[`STREAMSNAP_${k}_URL`] = 'http://127.0.0.1:7961';
+  for (const k of ['KITSU', 'TORRENTIO', 'CINEMETA', 'SUBS']) process.env[`STREAMSNAP_${k}_URL`] = 'http://127.0.0.1:7961';
   const { createServer } = require('../src/server');
   const kitsu = require('../src/lib/kitsu');
   const app = createServer(7962);
@@ -29,33 +29,28 @@ test('anime: catalog, dub/sub availability, per-kind stream picks, audio-track c
   const get = async (p) => (await fetch(base + p)).json();
   await post('/api/config', { realDebridKey: 'KEY', verifyAudio: false });
 
-  // catalog
+  // catalog: the three seasons of one show are one title, also the third, which the show's own listing doesn't have yet
   const cat = await get('/api/anime/catalog?kind=trending');
-  assert.equal(cat.length, 6); assert.ok(cat.every((m) => m.anime && /^kitsu:\d+$/.test(m.id)));
-  assert.equal(cat.find((m) => m.id === 'kitsu:6').type, 'movie');
-  assert.deepEqual((await get('/api/anime/catalog?q=Anime%203')).map((m) => m.id), ['kitsu:3']);
-  assert.equal((await get('/api/anime/catalog?kind=airing')).length, 3);
+  assert.deepEqual(cat.items.map((m) => [m.id, m.name, m.type, m.seasons || 0]), [['kitsu:1', 'Mock Anime', 'series', 3], ['kitsu:4', 'Mock Anime 4', 'series', 0], ['kitsu:5', 'Mock Anime 5', 'series', 0], ['kitsu:6', 'Mock Anime 6', 'movie', 0]]);
+  assert.ok(cat.items.every((m) => m.anime)); assert.equal(cat.next, 1000);   // (trending is one page; what's popular follows)
+  const found = await get('/api/anime/catalog?q=Anime%203');   // a search that only finds a later season leads to the show
+  assert.deepEqual([found.items.map((m) => m.id), found.next], [['kitsu:1'], null]);
+  assert.equal((await get('/api/anime/catalog?kind=airing')).items.length, 1);
 
   // which titles have a sub and/or a dub
   const audio = await get('/api/anime/audio?ids=kitsu:1,kitsu:2,kitsu:3,kitsu:4,kitsu:5,kitsu:6');
   assert.deepEqual(audio, { 'kitsu:1': { sub: true, dub: true }, 'kitsu:2': { sub: true, dub: false }, 'kitsu:3': { sub: false, dub: true }, 'kitsu:4': { sub: false, dub: false }, 'kitsu:5': { sub: true, dub: true }, 'kitsu:6': { sub: true, dub: true } });
 
-  // seasons are one franchise: 1 -> 2 -> 3 (+ the film); 4 and 5 stand alone
-  const groups = await get('/api/anime/groups?ids=kitsu:1,kitsu:2,kitsu:3,kitsu:4,kitsu:6');
-  assert.deepEqual(['kitsu:1', 'kitsu:2', 'kitsu:3', 'kitsu:6'].map((id) => groups[id].root), ['kitsu:1', 'kitsu:1', 'kitsu:1', 'kitsu:1']);
-  assert.equal(groups['kitsu:4'], null);
-  assert.equal(groups['kitsu:2'].seasons, 3); assert.equal(groups['kitsu:2'].season, 2); assert.equal(groups['kitsu:2'].isRoot, false);
-  assert.equal(groups['kitsu:1'].isRoot, true); assert.equal(groups['kitsu:3'].season, 3); assert.equal(groups['kitsu:6'].season, 0);
-  assert.equal(groups['kitsu:3'].rootInfo.name, 'Mock Anime');
-  const fr = await get('/api/anime/franchise?id=kitsu:3');
-  assert.deepEqual(fr.members.map((m) => [m.id, m.season]), [['kitsu:1', 1], ['kitsu:2', 2], ['kitsu:3', 3], ['kitsu:6', 0]]);   // the film is related, not a season
-  assert.equal(fr.current, 'kitsu:3');
-  assert.deepEqual((await get('/api/anime/franchise?id=kitsu:5')).members, []);
-
-  // meta
-  const m1 = await get('/api/meta?type=series&id=kitsu:1');
-  assert.equal(m1.type, 'series'); assert.equal(m1.videos.length, 4); assert.equal(m1.videos[1].id, 'kitsu:1:2');
+  // a title's page: whichever season is asked for, the whole show, its episodes under the entries they're searched with
+  const m1 = await get('/api/meta?type=series&id=kitsu:2');
+  assert.deepEqual([m1.id, m1.name, m1.type], ['kitsu:1', 'Mock Anime', 'series']);
+  assert.deepEqual(m1.videos.map((v) => `${v.season}x${v.episode} ${v.id}`), [1, 2, 3].flatMap((n) => [1, 2, 3, 4].map((e) => `${n}x${e} kitsu:${n}:${e}`)));
   assert.equal((await get('/api/meta?type=series&id=kitsu:6')).type, 'movie');
+  const ova = await get('/api/meta?type=series&id=kitsu:7'); assert.deepEqual([ova.id, ova.type, ova.videos.length], ['kitsu:7', 'series', 2]);   // an OVA is a title of its own
+  assert.deepEqual((await get('/api/anime/related?id=kitsu:1')).map((m) => [m.id, m.kind]), [['kitsu:6', 'movie'], ['kitsu:7', 'ova']]);
+  assert.deepEqual((await get('/api/anime/related?id=kitsu:6')).map((m) => [m.id, m.kind]), [['kitsu:1', 'show']]);
+  assert.deepEqual(await get('/api/anime/related?id=kitsu:5'), []);
+  assert.equal((await fetch(`${base}/api/anime/related?id=x`)).status, 400);
 
   // streams per kind
   const sub = await get('/api/streams?type=series&id=kitsu:1:1');
@@ -91,7 +86,33 @@ test('anime: catalog, dub/sub availability, per-kind stream picks, audio-track c
   assert.equal((await get('/api/subtitles?type=series&id=kitsu:2:3')).length, 1);
   assert.equal((await get('/api/subtitles?type=series&id=kitsu:4:1')).length, 0);
 
-  // the library and watch history accept Kitsu ids
-  assert.equal((await post('/api/library/add', { id: 'kitsu:1', type: 'series', name: 'Mock Anime 1', poster: '', genres: [] })).status, 200);
-  assert.equal((await get('/api/library')).library[0].id, 'kitsu:1');
+  // the library: one title for the show, whichever season was saved (or two of them, one by one, by an older version)
+  const config = require('../src/lib/config'), lib = async () => (await get('/api/library')).library.map((m) => [m.id, m.name]);
+  assert.equal((await post('/api/library/add', { id: 'kitsu:2', type: 'series', name: 'Mock Anime 2', poster: '', genres: [] })).status, 200);
+  { const d = config.loadData(); d.library.push({ id: 'kitsu:1', type: 'series', name: 'Mock Anime 1', poster: '', genres: [] }, { id: 'kitsu:4', type: 'series', name: 'Mock Anime 4', poster: '', genres: [] }); config.saveData(d); }
+  assert.deepEqual(await lib(), [['kitsu:1', 'Mock Anime'], ['kitsu:4', 'Mock Anime 4']]);
+  assert.equal((await get('/api/meta?type=series&id=kitsu:3')).inLibrary, true);
+  await post('/api/library/add', { id: 'kitsu:1', type: 'series', name: 'Mock Anime', poster: '', genres: [] });
+  assert.equal(config.loadData().library.length, 3);        // (it was there)
+  await post('/api/library/remove', { id: 'kitsu:1' });
+  assert.deepEqual(await lib(), [['kitsu:4', 'Mock Anime 4']]); assert.equal(config.loadData().library.length, 1);
+
+  // watching: the end of a season leads to the next one, and the show stays in Continue watching
+  const watch = (n, e, pos) => post('/api/progress', { key: `series:kitsu:${n}:${e}`, pos, dur: 1400, meta: { type: 'series', id: 'kitsu:1', name: 'Mock Anime', poster: '', videoId: `kitsu:${n}:${e}`, season: n, episode: e } });
+  const cont = async () => (await get('/api/library')).continueWatching.map((c) => [c.id, c.name, c.season, c.episode, c.videoId, !!c.upNext, c.pos]);
+  await watch(1, 4, 1390);
+  assert.equal(config.loadData().progress['series:kitsu:1:4'].meta.id, 'kitsu:1');
+  assert.deepEqual(await cont(), [['kitsu:1', 'Mock Anime', 2, 1, 'kitsu:2:1', true, 0]]);
+  await watch(2, 4, 1390);
+  assert.equal(config.loadData().progress['series:kitsu:2:4'].meta.id, 'kitsu:2');   // (kept under the season's own entry, as every version reads it)
+  assert.deepEqual(await cont(), [['kitsu:1', 'Mock Anime', 3, 1, 'kitsu:3:1', true, 0]]);
+  await watch(3, 1, 600);
+  assert.deepEqual(await cont(), [['kitsu:1', 'Mock Anime', 3, 1, 'kitsu:3:1', false, 600]]);
+  const page = await get('/api/meta?type=series&id=kitsu:1');
+  assert.deepEqual([page.inContinue, page.lastWatched], [true, { videoId: 'kitsu:3:1', finished: false }]);
+  assert.deepEqual(await get('/api/new-episodes'), { 'kitsu:1': 3 });   // after S2 E4, the last one watched: three of season 3 are out
+  await watch(3, 3, 1390);
+  assert.deepEqual(await cont(), []);                        // caught up: the fourth comes tomorrow
+  await post('/api/continue/remove', { id: 'kitsu:1' });
+  assert.deepEqual(Object.keys(config.loadData().progress), []);   // all of its seasons
 });

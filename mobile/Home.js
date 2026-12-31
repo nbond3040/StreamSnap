@@ -2,7 +2,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, FlatList, Image, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import * as look from '../public/gamelook';
-import { browse, canStream } from './catalog';
+import { browse, canStream, learn, showOf } from './catalog';
 import { nowOn, peek, useListings } from './epg';
 import { ChannelRow } from './Live';
 import { channels as plain, find, networks, rowsOf, tag } from './model';
@@ -33,6 +33,18 @@ function useDetails(titles) {
     return () => { gone = true; };
   }, [ids]);
   return info;
+}
+
+/** Finds out which shows the anime in the library belong to (a season each, as it's kept); changes once more is known. */
+export function useShows(data) {
+  const [known, set] = useState(0);
+  const ids = [...new Set([...data.history, ...data.saved].filter(r => r.anime).map(r => r.id))].join(',');
+  useEffect(() => {
+    let gone = false;
+    if (ids) learn(ids.split(',')).then(() => { if (!gone) set(n => n + 1); }).catch(() => {});
+    return () => { gone = true; };
+  }, [ids]);
+  return known;
 }
 
 const EDGE = 16;
@@ -134,6 +146,9 @@ function Results({ query, open, channels, play, data }) {
   const now = useMinute(), hidden = useMemo(() => new Set(data.hiddenGroups || []), [data.hiddenGroups]);
   const found = useMemo(() => find(channels.index, query, { hidden, every: data.everyChannel }).slice(0, 8), [channels.index, query, hidden, data.everyChannel]);
   const kinds = [['Movies', 'movie'], ['Series', 'series'], ['Anime', 'anime']].map(([name, kind]) => [name, useRequest(signal => browse({}, { kind, query }, signal), [query])]);
+  // an anime is found as a series too: shown once, as anime, unless it's the series that was saved
+  const twice = new Set((kinds[2][1].data || []).filter(m => m.type !== 'movie' && m.imdb).map(m => m.imdb)), mine = new Set(data.saved.map(t => t.id));
+  if (kinds[1][1].data) kinds[1][1] = { ...kinds[1][1], data: kinds[1][1].data.filter(m => !twice.has(m.id) || mine.has(m.id)) };
   const nothing = !found.length && kinds.every(([, r]) => !r.busy && !r.error && !r.data?.length);
   return <ScrollView contentContainerStyle={{ gap: 22, paddingVertical: 10, paddingBottom: 24 }} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
     {!!found.length && <Row title="Live channels"><View style={{ gap: 4 }}>{found.map(c => <ChannelRow key={c.id} channel={c} now={now} play={() => play(c, found)} />)}</View></Row>}
@@ -168,9 +183,10 @@ export default function Home({ cfg, data, edit, open, sources, channels, play, w
   const { width } = useWindowDimensions(), [room, setRoom] = useState(width), now = useMinute();
   const [finding, setFinding] = useState(false), [term, type] = useState(''), [query, search] = useState('');
   const [about, showAbout] = useState(null), [game, openGame] = useState(null), [box, openBox] = useState(null);
-  const series = useMemo(() => plan.seriesToCheck(data), [data.history, data.saved]);
+  const known = useShows(data);
+  const series = useMemo(() => plan.seriesToCheck(data, showOf), [data.history, data.saved, known]);
   const info = useDetails(series);
-  const { cont, saved, hero } = useMemo(() => plan.rows(data, info, Date.now()), [data, info]);
+  const { cont, saved, hero } = useMemo(() => plan.rows(data, info, Date.now(), showOf), [data, info, known]);
   const popular = useRequest(signal => browse({}, { kind: 'movie' }, signal), []);
   const tonight = useTonight(cfg.sports, visible), best = useWatchBest({ cfg, channels, watchGame });
   // your channels: the saved ones, then the last watched, then the Lineup, in whole rows

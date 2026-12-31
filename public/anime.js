@@ -21,37 +21,15 @@ const Anime = (() => {
     }
   }
 
-  // ---------- seasons: Kitsu lists every season as its own title; a franchise is shown once, under its first entry ----------
-  const groups = new Map();      // id -> { root, isRoot, seasons, season, rootInfo } | null (stands alone)
-  const groupWaiting = new Set();
-  async function lookupGroups(ids) {
-    const need = [...new Set(ids)].filter((id) => /^kitsu:/.test(id) && !groups.has(id) && !groupWaiting.has(id));
-    need.forEach((id) => groupWaiting.add(id));
-    for (let i = 0; i < need.length; i += 16) {
-      const chunk = need.slice(i, i + 16);
-      let out = {};
-      try { out = await api('/anime/groups?ids=' + chunk.join(',')); } catch { /* shown as they are */ }
-      for (const id of chunk) { groupWaiting.delete(id); if (id in out) groups.set(id, out[id]); }
-      listeners.forEach((fn) => fn());
-    }
-  }
-  /** What a catalog entry is shown as: its franchise's first entry (once), otherwise itself. */
-  function shownAs(m) { const g = groups.get(m.id); return g && !g.isRoot ? g.rootInfo : m; }
-  const seasonsOf = (m) => { const g = groups.get(m.id) || [...groups.values()].find((x) => x && x.root === m.id); return g ? g.seasons : 0; };
-
-  const SUBTYPE = { movie: 'Film', ova: 'OVA', ona: 'ONA', special: 'Special', tv: 'TV', music: 'Music video' };
-  /** The Seasons section on a title's page: Season 1, 2, 3... as links (this one highlighted), and the films / OVAs / specials as related. */
-  function renderSeasons(box, fr) {
-    box.replaceChildren();
-    const seasons = (fr.members || []).filter((m) => m.season > 0), extras = (fr.members || []).filter((m) => !m.season);
-    if (seasons.length < 2 && !extras.length) return;
-    const link = (m, text) => h('a', { class: 'season' + (m.id === fr.current ? ' on' : ''), href: `#/detail/series/${m.id}`, title: m.name }, text, m.year && h('small', {}, m.year));
-    box.append(h('div', { class: 'panel seasons-panel' },
-      seasons.length > 1 && h('div', { class: 'seasons-row' }, h('h3', {}, 'Seasons'), h('div', { class: 'seasons-list' }, seasons.map((m) => link(m, `Season ${m.season}`)))),
-      extras.length > 0 && h('details', { class: 'alts', open: extras.some((m) => m.id === fr.current) },
-        h('summary', {}, `Related films, OVAs & specials (${extras.length})`),
-        h('div', { class: 'extras' }, extras.map((m) => h('a', { class: 'extra' + (m.id === fr.current ? ' on' : ''), href: `#/detail/series/${m.id}` },
-          h('span', {}, m.name), h('small', {}, [SUBTYPE[m.subtype] || m.subtype, m.year].filter(Boolean).join(', ')))))))); 
+  // ---------- what belongs to a show besides its seasons (those are one title: animeshow.js) ----------
+  const KIND = { movie: 'Film', ova: 'OVA', ona: 'ONA', special: 'Special', tv: 'TV', music: 'Music video', show: 'Show' };
+  /** On a title's page: its films, OVAs and specials, and the shows before and after it, as links. */
+  function renderRelated(box, list) {
+    box.replaceChildren(); if (!list.length) return;
+    box.append(h('div', { class: 'panel seasons-panel' }, h('details', { class: 'alts' },
+      h('summary', {}, list.some((m) => m.kind === 'show') ? `Related shows, films and specials (${list.length})` : `Related films, OVAs and specials (${list.length})`),
+      h('div', { class: 'extras' }, list.map((m) => h('a', { class: 'extra', href: `#/detail/${m.type}/${m.id}` },
+        h('span', {}, m.name), h('small', {}, [KIND[m.kind] || m.kind, m.year].filter(Boolean).join(', '))))))));
   }
 
   /** The SUB / DUB marks on a cover. A title with neither playable gets none. */
@@ -100,19 +78,9 @@ const Anime = (() => {
       return a === null ? true : !!a[state.audio];               // lookup failed: can't tell, so don't hide it
     };
 
-    /** The list as shown: seasons folded into their franchise's first entry, each shown once. */
-    function displayed() {
-      const seen = new Set(), out = [];
-      for (const m of entry().items) { const d = shownAs(m); if (!seen.has(d.id)) { seen.add(d.id); out.push(d); } }
-      return out;
-    }
-    function cardOf(d) {
-      let c = cardFor.get(d.id);
-      if (!c) { c = card(d); cardFor.set(d.id, c); }
-      const n = seasonsOf(d), sm = c.querySelector('.t small');
-      if (sm) sm.textContent = [d.releaseInfo || d.year, n > 1 ? `${n} seasons` : ''].filter(Boolean).join(', ');
-      return c;
-    }
+    /** The list as shown: a show that turned up again on a later page is still there once. */
+    const displayed = () => AnimeShow.fold(entry().items);
+    function cardOf(d) { let c = cardFor.get(d.id); if (!c) { c = card(d); cardFor.set(d.id, c); } return c; }
 
     function paint() {
       const e = entry(), list = displayed();
@@ -134,20 +102,20 @@ const Anime = (() => {
       if (state.audio !== 'all' && !pending && shown < 12 && !e.done && autoPages < 4 && !more.disabled) { autoPages++; load(); }
     }
 
-    async function load(attempt = 0) {
+    async function load(attempt = 0, fresh = 0, pages = 0) {
       const e = entry(), mine = token;
       more.disabled = true;
       try {
         const q = `/anime/catalog?kind=${state.kind}&genre=${encodeURIComponent(state.genre)}&q=${encodeURIComponent(state.q)}&skip=${e.skip}`;
-        let items = await api(q);
-        e.skip += items.length;
-        const seen = new Set(e.items.map((m) => m.id));
-        items = items.filter((m) => !seen.has(m.id));
-        e.items.push(...items);
-        e.done = !items.length || !!state.q;                     // a search is one page
+        const { items, next } = await api(q), seen = new Set(e.items.map((m) => m.id)), had = displayed().length;
+        e.items.push(...items.filter((m) => !seen.has(m.id)));
+        e.done = next === null; if (!e.done) e.skip = next;      // (a search is one page)
         if (mine !== token) return;
         paint();
-        refresh(items, mine);
+        // (a page can be mostly later seasons of shows that are here already: go on until there's a row or two of new ones)
+        fresh += displayed().length - had;
+        if (!e.done && fresh < 12 && ++pages < 5) return load(0, fresh, pages);
+        refresh(mine);
       } catch (err) {
         if (mine === token) status.replaceChildren(retryBox(err, () => load(attempt + 1)));
         more.disabled = false; return;
@@ -155,10 +123,8 @@ const Anime = (() => {
       more.disabled = false;
       if (mine === token) paint();
     }
-    /** Look up seasons first (so a season shows as its franchise), then which of the shown titles are subbed / dubbed. */
-    function refresh(items, mine) {
-      lookupGroups(items.map((m) => m.id)).then(() => { if (mine !== token) return; paint(); return lookup(displayed().map((d) => d.id)); }).then(() => mine === token && paint());
-    }
+    /** Look up which of the shown titles are subbed / dubbed. */
+    const refresh = (mine) => lookup(displayed().map((d) => d.id)).then(() => mine === token && paint());
     const onInfo = () => { if (document.body.contains(grid)) paint(); else listeners.delete(onInfo); };
     listeners.add(onInfo);
 
@@ -170,7 +136,7 @@ const Anime = (() => {
       grid.replaceChildren();
       paint();
       if (!e.items.length) load();
-      else refresh(e.items, token);
+      else refresh(token);
       drawFilters();
     }
 
@@ -198,5 +164,5 @@ const Anime = (() => {
   /** The list Discover's anime page opens on (a row of anime on Home leads to its own). */
   function setList(kind) { state.kind = kind; state.genre = ''; state.q = ''; store('ss.anime.kind', kind); }
 
-  return { discover, badges, pref, setPref, mark, info, renderSeasons, setList };
+  return { discover, badges, pref, setPref, mark, info, renderRelated, setList };
 })();

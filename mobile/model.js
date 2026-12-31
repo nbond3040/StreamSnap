@@ -2,6 +2,7 @@
 const lineup = require('../src/lib/lineup');
 const netlogos = require('../src/lib/netlogos');
 const events = require('../src/lib/events');
+const AnimeShow = require('../public/animeshow');
 
 function indexChannels(rows) {
   const byId = new Map(rows.map(c => [c.id, c]));
@@ -110,6 +111,14 @@ const behindLive = preset => (buffers[preset] || buffers.stable)[2];
 const startOptions = preset => ({ ...bufferOptions(preset), minBufferForPlayback: 1.5 });
 const tag = ep => ep ? 'S' + ep.season + ' E' + ep.episode : '';
 const mediaId = (title, episode) => episode?.id || title.id;
+/** A record or saved title as it's shown. An anime's seasons are kept as the catalog has them, a title each: shown as their show, with the
+ *  season's real number. `showOf`: catalog.js (null: it's shown as it is). */
+function shown(r, showOf) {
+  const show = r.anime && showOf ? showOf(r.id) : null; if (!show) return r;
+  return { ...r, id: show.id, type: 'series', name: show.name || r.name, logo: show.poster || r.logo, ...(r.episode ? { episode: { ...r.episode, ...AnimeShow.locate(show, r.episode.id) } } : {}) };
+}
+/** Titles with each show in them once, where it stood first. */
+const once = list => { const seen = new Set(); return list.filter(r => !seen.has(r.id) && seen.add(r.id)); };
 function compact(title, episode) {
   const { id, type, name, subtitle, anime, logo } = title;
   const result = { id, type, name, subtitle, anime, logo: /^https:\/\/[^?#]+$/i.test(logo) ? logo : '' };
@@ -119,7 +128,8 @@ function compact(title, episode) {
 function progress(history, title, episode, position, duration, done = false, release) {
   if (!done && (!Number.isFinite(position) || position < 1)) return history;
   const key = mediaId(title, episode);
-  const record = { ...compact(title, episode), key, position: done ? 0 : Math.floor(position),
+  // (an anime episode is kept under its season's own entry: the desktop app and older versions know it by that)
+  const record = { ...compact(title, episode), ...(AnimeShow.entryOf(key) ? { id: AnimeShow.entryOf(key) } : {}), key, position: done ? 0 : Math.floor(position),
     duration: Number.isFinite(duration) ? Math.floor(duration) : 0, done, at: Date.now() };
   // The release that was playing, so resuming picks the same file (its timing and subtitles match).
   if (release && !done) record.release = String(release).slice(0, 300);
@@ -144,4 +154,4 @@ function bestSource(rows, release, most) {
   return (release && from.find(r => r.subtitle === release)) || from[0];
 }
 module.exports = { bestSource, slices, indexChannels, networks, rowsOf, isSaved, groups, channels, find, schedule, feedsFor, bufferOptions, startOptions, behindLive,
-  tag, mediaId, compact, progress, library, changeProvider };
+  tag, mediaId, shown, once, compact, progress, library, changeProvider };

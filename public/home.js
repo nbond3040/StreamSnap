@@ -14,7 +14,7 @@ const Home = (() => {
     return { still, limit, width: width || (() => view.clientWidth - 2 * parseFloat(getComputedStyle(view).paddingLeft)),
       library: () => once('library', async () => { const l = await api('/library'); libraryIds.clear(); l.library.forEach((m) => libraryIds.add(m.id)); return l; }),
       catalog: (type, genre = '') => once(`${type}|${genre}`, () => api(`/catalog?type=${type}${genre ? `&genre=${encodeURIComponent(genre)}` : ''}`)),
-      anime: (kind) => once(`anime|${kind}`, () => api(`/anime/catalog?kind=${kind}&genre=&q=&skip=0`)) };
+      anime: (kind) => once(`anime|${kind}`, () => api(`/anime/catalog?kind=${kind}&genre=&q=&skip=0`).then((r) => r.items)) };
   }
 
   // ---------- the sections ----------

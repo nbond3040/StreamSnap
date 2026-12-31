@@ -47,7 +47,7 @@ const people = require('./lib/people');
 const kitsu = require('./lib/kitsu');
 const animeaudio = require('./lib/animeaudio');
 const anime = require('./lib/anime');
-const franchise = require('./lib/franchise');
+const AnimeShow = require('../public/animeshow');
 const diag = require('./lib/diag');
 const gpuenc = require('./lib/gpu');
 const vsr = require('./lib/vsr');
@@ -212,6 +212,14 @@ const TITLE_ID = /^(tt\d+|kitsu:\d+)$/;                          // a movie, sho
 const EPISODE_ID = /^(tt\d+(:\d+:\d+)?|kitsu:\d+(:\d+)?)$/;   // ...or one of its episodes
 const langName = (tag) => { const k = String(tag || '').toLowerCase(); return (Object.values(LANGS).find((l) => l.iso3 === k) || LANGS[k] || {}).name || ''; };
 const metaFor = (type, id) => (anime.isKitsuId(id) ? kitsu.meta(id) : cinemeta.meta(type, id));
+// Anime: the catalog has an entry per season, and what was watched or saved is kept under the entry it was in. Everything shown goes by the show
+// (public/animeshow.js): one title for all its seasons, with their real numbers. showOf: what's known of the show an entry belongs to.
+const showOf = (id) => (/^kitsu:/.test(id || '') && kitsu.known(id)) || null;
+const titleOf = (id) => { const s = showOf(id); return s ? s.id : id; };          // the title something is shown under
+const shownAs = (m) => { const s = showOf(m.id); return s ? AnimeShow.shownAs(s, m) : m; };
+const isAnime = (id) => /^kitsu:\d+$/.test(id || '');
+/** Look up the shows of what's saved, once each; never for long (what isn't known yet is shown as it is stored). */
+const knowShows = (data, ms = 3000) => kitsu.ensure([...new Set([...data.library, ...(data.pinned || []), ...Object.values(data.progress).map((p) => p.meta || {})].map((m) => m.id).filter(isAnime))], ms);
 const personCache = new Map();   // name -> { at, out }
 const resolved = new Map();     // ref -> { url, at }
 const fileHashes = new Map();   // release -> { hash, size }: OpenSubtitles' fingerprint of the file, for subtitles timed to it
@@ -389,39 +397,41 @@ async function backfillGenres(data) {
  * older episode had been left half-watched: Young Sheldon offered S1 E18 the evening after S3 E5-E7 were watched (Dec 17).
  * nextOf(meta) -> { videoId, season, episode, episodeName } | null; without it (a quick yes/no) every finished show counts.
  */
-function continueList(data, nextOf = () => ({})) {
-  const latest = new Map();
+function continueList(data, nextOf = () => ({}), show = showOf) {
+  const latest = new Map(), titleOf = (id) => { const s = show(id); return s ? s.id : id; };
   for (const [key, p] of Object.entries(data.progress)) {
     if (!p.meta || !TITLE_ID.test(p.meta.id)) continue;
-    const cur = latest.get(p.meta.id);
-    if (!cur || (p.at || 0) > (cur.p.at || 0)) latest.set(p.meta.id, { key, p });
+    const id = titleOf(p.meta.id), cur = latest.get(id);
+    if (!cur || (p.at || 0) > (cur.p.at || 0)) latest.set(id, { key, p });
   }
+  // (an anime's season is stored as a title of its own: shown as its show, under the season's real number)
+  const seen = (m) => { const s = show(m.id); return s ? { ...m, id: s.id, name: s.name || m.name, poster: s.poster || m.poster, ...AnimeShow.locate(s, m.videoId) } : m; };
   const items = new Map();
   for (const [id, { key, p }] of latest) {
     const finished = p.dur > 0 && p.pos / p.dur > 0.9;
-    if (!finished && p.pos > 10) { items.set(id, { key, pos: p.pos, dur: p.dur, at: p.at, ...p.meta }); continue; }
+    if (!finished && p.pos > 10) { items.set(id, { key, pos: p.pos, dur: p.dur, at: p.at, ...seen(p.meta) }); continue; }
     if (!p.meta.videoId) continue;   // a film: finished, or opened for a moment
     // an episode opened for a moment (the next one autoplay started, say) is where the show is up to; a finished one, the next
-    if (!finished) { items.set(id, { key, pos: 0, dur: 0, at: p.at, ...p.meta }); continue; }
+    if (!finished) { items.set(id, { key, pos: 0, dur: 0, at: p.at, ...seen(p.meta) }); continue; }
     const next = nextOf(p.meta, data);
     // (the next one started some time before and left partway: from where it was left)
     const part = next && next.videoId && data.progress[`series:${next.videoId}`];
     const resume = part && part.pos > 10 && !(part.dur && part.pos / part.dur > 0.9) ? { key: `series:${next.videoId}`, pos: part.pos, dur: part.dur } : { key: null, pos: 0, dur: 0 };
-    if (next) items.set(id, { at: p.at, ...p.meta, stream: undefined, ...next, ...resume, upNext: !resume.pos });
+    if (next) items.set(id, { at: p.at, ...seen(p.meta), stream: undefined, ...next, ...resume, upNext: !resume.pos });
   }
-  for (const m of data.pinned || []) if (!items.has(m.id)) items.set(m.id, { key: null, pos: 0, dur: 0, ...m });
+  for (const m of data.pinned || []) if (!items.has(titleOf(m.id))) items.set(titleOf(m.id), { key: null, pos: 0, dur: 0, ...seen(m) });
   return [...items.values()].sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 24);
 }
 
-/** The episode after `meta.videoId` in the order the app plays a show (regular seasons, in order; specials only if that's all
- *  there is), skipping ones already watched; aired ones only. null when the show is caught up. */
+/** The episode after `meta.videoId` in the order the app plays a show (regular seasons, in order, one after the other; specials only if
+ *  that's all there is), skipping ones already watched; aired ones only. null when the show is caught up. */
 function nextEpisode(show, meta, data, now = Date.now()) {
   const id = meta.id, kitsu = /^kitsu:/.test(id);
   const all = ((show && show.videos) || []).filter((v) => v.season != null && v.episode != null);
   const regular = all.filter((v) => v.season > 0);
-  const list = (regular.length ? regular : all).map((v) => ({ vid: kitsu ? `${id}:${v.episode}` : `${id}:${v.season}:${v.episode}`, v }))
+  const list = (regular.length ? regular : all).map((v) => ({ vid: kitsu ? v.id || `${id}:${v.episode}` : `${id}:${v.season}:${v.episode}`, v }))
     .sort((a, b) => a.v.season - b.v.season || a.v.episode - b.v.episode);
-  const i = list.findIndex((x) => x.vid === meta.videoId);
+  const i = kitsu ? AnimeShow.indexIn(list.map((x) => ({ id: x.vid })), meta.videoId) : list.findIndex((x) => x.vid === meta.videoId);
   if (i < 0) return null;
   for (const x of list.slice(i + 1)) {
     const aired = Date.parse(x.v.released || x.v.firstAired || '');
@@ -433,12 +443,13 @@ function nextEpisode(show, meta, data, now = Date.now()) {
 }
 /** Continue watching with each finished show's next episode looked up (the details are cached; a slow one is left off this time). */
 async function continueWatching(data) {
+  await knowShows(data);
   const shows = new Map();
   const quick = continueList(data);
   await Promise.all(quick.filter((c) => c.upNext).map(async (c) => {
     try { shows.set(c.id, await Promise.race([metaFor('series', c.id), new Promise((r) => setTimeout(() => r(null), 4000))])); } catch { /* left off */ }
   }));
-  return continueList(data, (meta) => nextEpisode(shows.get(meta.id), meta, data));
+  return continueList(data, (meta) => nextEpisode(shows.get(titleOf(meta.id)), meta, data));
 }
 
 /** Aired episodes after the furthest one watched; shows never started have no badge. */
@@ -678,6 +689,8 @@ async function soundStream(req, res, ref, t, how) {
 function recordProgress(key, pos, dur, meta) {
   const data = config.loadData();
   const prev = data.progress[key] || {};
+  // (an anime episode is kept under the catalog entry it's in, whatever the show's page is called: other devices read it by that)
+  const entry = meta && AnimeShow.entryOf(meta.videoId); if (entry) meta = { ...meta, id: entry };
   data.progress[key] = { ...prev, pos, dur, at: Date.now(), meta: meta || prev.meta };
   if (dur > 0 && pos / dur > 0.9) data.watched[key] = true;
   config.saveData(data);
@@ -894,11 +907,11 @@ function createServer(port) {
       const meta = await metaFor(q.get('type'), q.get('id'));
       if (!meta) throw new HttpError(404, 'Not found');
       const data = config.loadData();
-      meta.inLibrary = data.library.some((m) => m.id === meta.imdb_id);
+      meta.inLibrary = data.library.some((m) => titleOf(m.id) === meta.imdb_id);
       meta.inContinue = continueList(data).some((c) => c.id === meta.imdb_id);
       meta.watched = data.watched;
       // Most recently touched episode of this series, so the page can reopen where the user left off.
-      const last = Object.values(data.progress).filter((p) => p.meta && p.meta.id === meta.imdb_id && p.meta.videoId).sort((a, b) => b.at - a.at)[0];
+      const last = Object.values(data.progress).filter((p) => p.meta && titleOf(p.meta.id) === meta.imdb_id && p.meta.videoId).sort((a, b) => b.at - a.at)[0];
       if (last) meta.lastWatched = { videoId: last.meta.videoId, finished: last.dur > 0 && last.pos / last.dur > 0.9 };
       return meta;
     },
@@ -1206,9 +1219,10 @@ function createServer(port) {
     // Series in the library or Continue watching that have aired episodes after the last one the user watched.
     async 'GET /api/new-episodes'() {
       const data = config.loadData();
+      await knowShows(data);
       const ids = new Map();
-      for (const m of [...data.library, ...(data.pinned || [])]) if (m.type === 'series') ids.set(m.id, m);
-      for (const p of Object.values(data.progress)) if (p.meta && p.meta.type === 'series') ids.set(p.meta.id, p.meta);
+      for (const m of [...data.library, ...(data.pinned || [])]) if (m.type === 'series') ids.set(titleOf(m.id), m);
+      for (const p of Object.values(data.progress)) if (p.meta && p.meta.type === 'series') ids.set(titleOf(p.meta.id), p.meta);
       const out = {};
       await Promise.all([...ids.keys()].slice(0, 60).map(async (id) => {
         try { const n = newEpisodeCount(data, id, await metaFor('series', id)); if (n) out[id] = n; } catch { /* offline: no badge */ }
@@ -1216,35 +1230,20 @@ function createServer(port) {
       return out;
     },
     // ---- Anime (Kitsu catalog; Torrentio's anime providers for the files) ----
+    // The catalog lists every season as a title of its own; here each show is in it once. `next`: where the following page starts, null at the end.
     async 'GET /api/anime/catalog'(req, q) {
-      const kind = ['trending', 'popular', 'airing', 'rating'].includes(q.get('kind')) ? q.get('kind') : 'trending';
-      try { return await kitsu.catalog({ kind, genre: q.get('genre') || '', q: (q.get('q') || '').slice(0, 80), skip: q.get('skip') || 0 }); }
-      catch (e) { throw new HttpError(502, e.message); }
+      const kind = ['trending', 'popular', 'airing', 'rating'].includes(q.get('kind')) ? q.get('kind') : 'trending', skip = Number(q.get('skip')) || 0, words = (q.get('q') || '').slice(0, 80);
+      try {
+        const list = await kitsu.catalog({ kind, genre: q.get('genre') || '', q: words, skip });
+        await kitsu.ensure(list.map((m) => m.id), 2000);     // (the first time a show turns up; after that it's known)
+        const items = AnimeShow.fold(list, kitsu.known);
+        return { items: words ? AnimeShow.ranked(items, kitsu.known) : items, next: list.next };
+      } catch (e) { throw new HttpError(502, e.message); }
     },
-    // Seasons of one show are separate entries in Kitsu. For each id: the franchise's first entry and how many seasons it has, so the
-    // list can show it once; null when the title stands alone. Ids Kitsu couldn't be asked about are left out (shown as they are).
-    async 'GET /api/anime/groups'(req, q) {
-      const ids = [...new Set((q.get('ids') || '').split(',').filter((x) => /^kitsu:\d+$/.test(x)))].slice(0, 40);
-      const out = {};
-      let i = 0;
-      await Promise.all(Array.from({ length: 4 }, async () => {
-        while (i < ids.length) {
-          const id = ids[i++], g = await franchise.groupOf(id);
-          if (g === undefined) continue;
-          if (g === null) { out[id] = null; continue; }
-          const rootInfo = g.members.find((m) => m.id === g.root) || {};
-          out[id] = { root: g.root, isRoot: g.root === id, seasons: g.seasons, season: (g.members.find((m) => m.id === id) || {}).season || 0,
-            rootInfo: { id: g.root, type: 'series', anime: true, name: rootInfo.name || g.root, poster: rootInfo.poster || '', releaseInfo: rootInfo.year || '' } };
-        }
-      }));
-      return out;
-    },
-    // The whole franchise for a title's page: seasons in order, then films and specials.
-    async 'GET /api/anime/franchise'(req, q) {
-      const id = q.get('id');
-      if (!/^kitsu:\d+$/.test(id || '')) throw new HttpError(400, 'bad id');
-      const g = await franchise.groupOf(id);
-      return g ? { ...g, current: id } : { root: id, members: [], seasons: 0, current: id };
+    // What belongs to a title besides its seasons: films, OVAs, specials, and the shows before and after it.
+    async 'GET /api/anime/related'(req, q) {
+      if (!isAnime(q.get('id'))) throw new HttpError(400, 'bad id');
+      try { return await kitsu.related(q.get('id')); } catch (e) { throw new HttpError(502, e.message); }
     },
     // Which of these titles can be watched subbed / dubbed (looked up from the releases that exist; remembered for a day).
     async 'GET /api/anime/audio'(req, q) {
@@ -1421,14 +1420,15 @@ function createServer(port) {
       const data = config.loadData();
       const cont = await continueWatching(data);
       await backfillGenres(data);
-      return { library: data.library, continueWatching: cont, watched: data.watched };
+      const seen = new Set(), library = data.library.map(shownAs).filter((m) => !seen.has(m.id) && seen.add(m.id));   // (two seasons saved one by one: their show, once)
+      return { library, continueWatching: cont, watched: data.watched };
     },
     // Idempotent add (the toggle above is for the details page); used by the "+" on cover art.
     async 'POST /api/library/add'(req) {
       const { id, type, name, poster, genres } = await readBody(req);
       if (!TITLE_ID.test(id || '') || !/^(movie|series)$/.test(type)) throw new HttpError(400, 'bad title');
       const data = config.loadData();
-      if (!data.library.some((m) => m.id === id)) {
+      if (!data.library.some((m) => titleOf(m.id) === titleOf(id))) {
         const clean = Array.isArray(genres) ? genres.filter((g) => typeof g === 'string').slice(0, 8) : [];
         data.library.unshift({ id, type, name: String(name || ''), poster: String(poster || ''), genres: clean });
         config.saveData(data);
@@ -1438,7 +1438,7 @@ function createServer(port) {
     async 'POST /api/library/remove'(req) {
       const { id } = await readBody(req);
       const data = config.loadData();
-      data.library = data.library.filter((m) => m.id !== id);
+      data.library = data.library.filter((m) => titleOf(m.id) !== titleOf(id));
       config.saveData(data);
       return { ok: true };
     },
@@ -1447,7 +1447,7 @@ function createServer(port) {
       const { id, type, name, poster } = await readBody(req);
       if (!TITLE_ID.test(id || '') || !/^(movie|series)$/.test(type)) throw new HttpError(400, 'bad title');
       const data = config.loadData();
-      data.pinned = (data.pinned || []).filter((m) => m.id !== id);
+      data.pinned = (data.pinned || []).filter((m) => titleOf(m.id) !== titleOf(id));
       data.pinned.unshift({ id, type, name: String(name || ''), poster: String(poster || ''), at: Date.now() });
       config.saveData(data);
       return { ok: true };
@@ -1455,8 +1455,8 @@ function createServer(port) {
     async 'POST /api/continue/remove'(req) {
       const { id } = await readBody(req);
       const data = config.loadData();
-      data.pinned = (data.pinned || []).filter((m) => m.id !== id);
-      for (const [key, p] of Object.entries(data.progress)) if (p.meta && p.meta.id === id) delete data.progress[key];
+      data.pinned = (data.pinned || []).filter((m) => titleOf(m.id) !== titleOf(id));
+      for (const [key, p] of Object.entries(data.progress)) if (p.meta && titleOf(p.meta.id) === titleOf(id)) delete data.progress[key];
       config.saveData(data);
       return { ok: true };
     },
@@ -1464,11 +1464,11 @@ function createServer(port) {
       const { id, type, name, poster, genres } = await readBody(req);
       if (!TITLE_ID.test(id || '')) throw new HttpError(400, 'bad id');
       const data = config.loadData();
-      const i = data.library.findIndex((m) => m.id === id);
+      const had = data.library.some((m) => titleOf(m.id) === titleOf(id));
       const clean = Array.isArray(genres) ? genres.filter((g) => typeof g === 'string').slice(0, 8) : [];
-      if (i >= 0) data.library.splice(i, 1); else data.library.unshift({ id, type, name, poster, genres: clean });
+      if (had) data.library = data.library.filter((m) => titleOf(m.id) !== titleOf(id)); else data.library.unshift({ id, type, name, poster, genres: clean });
       config.saveData(data);
-      return { inLibrary: i < 0 };
+      return { inLibrary: !had };
     },
   };
 

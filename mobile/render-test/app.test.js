@@ -22,7 +22,9 @@ function fakeFetch(url) {
   if (url.includes('/catalog/') && url.includes('search=Jane')) return Response.json({ metas: [meta('tt8', 'Jane Film'), meta('tt9', 'Unrelated Jane')] });
   if (url.includes('cinemeta') && url.includes('/catalog/movie/')) return Response.json({ metas: url.includes('search=') ? [meta('tt7', 'Found Film')] : [meta('tt1', 'Big Movie'), meta('tt2', 'Other Movie')] });
   if (url.includes('cinemeta') && url.includes('/catalog/series/')) return Response.json({ metas: [meta('tt3', 'Big Show')] });
-  if (url.includes('kitsu') && url.includes('/catalog/')) return Response.json({ metas: [meta('kitsu:1', 'Anime One', { kitsu_id: 1 })] });
+  if (url.includes('kitsu') && url.includes('/catalog/')) return Response.json({ metas: [meta('kitsu:2', 'Anime One Season 2', { animeType: 'TV', imdb_id: 'tt50' }), meta('kitsu:1', 'Anime One', { animeType: 'TV', imdb_id: 'tt50' })] });
+  if (url.includes('kitsu') && url.includes('/meta/series/tt50')) return Response.json({ meta: meta('tt50', 'Anime One', { videos: [1, 2].flatMap(season => [1, 2].map(episode => ({ season, episode, kitsu_id: String(season), kitsuEpisode: episode, name: `Part ${season}.${episode}`, released: '2024-01-01' }))) }) });
+  if (/kitsu.*\/meta\/anime\/kitsu:[12]\.json/.test(url)) return Response.json({ meta: meta(url.match(/kitsu:\d/)[0], 'Anime One', { type: 'series', animeType: 'TV', imdb_id: 'tt50', videos: [] }) });
   if (url.includes('/meta/movie/tt8')) return Response.json({ meta: meta('tt8', 'Jane Film', { cast: ['Jane Doe'] }) });
   if (url.includes('/meta/movie/tt9')) return Response.json({ meta: meta('tt9', 'Unrelated Jane', { cast: ['Someone Else'] }) });
   if (url.includes('/meta/movie/')) return Response.json({ meta: meta('tt7', 'Found Film', { cast: ['Jane Doe', 'John Roe'], director: ['Ann Director'] }) });
@@ -190,4 +192,23 @@ test('app: Play goes straight to the best source; resume picks the same release;
   await flush();
   has(r, /Choose a source/);
   act(() => r.unmount());
+});
+
+test('app: an anime is one title: found once, its seasons on one page, and the next season follows the last episode of one', async t => {
+  t.mock.method(global, 'fetch', async url => fakeFetch(url));
+  await store.setItemAsync('streamsnap.config', JSON.stringify({ realDebridKey: 'x' }));
+  const Storage = require('@react-native-async-storage/async-storage').default;
+  // season 1 watched to its end with an older version, which kept each season as a title of its own
+  await Storage.setItem('streamsnap.library', JSON.stringify({ saved: [{ id: 'kitsu:2', type: 'series', anime: true, name: 'Anime One Season 2', logo: '' }], history: [{ id: 'kitsu:1', key: 'kitsu:1:2', type: 'series', anime: true, name: 'Anime One', logo: '', done: true, position: 0, duration: 1400, at: Date.now(), episode: { id: 'kitsu:1:2', season: 1, episode: 2, name: 'Part 1.2' } }], recent: [], downloads: [], favorites: [] }));
+  const App = require(MOBILE + '/App.js').default;
+  let r;
+  await act(async () => { r = TR.create(React.createElement(App)); });
+  for (let i = 0; i < 12 && !/Next up: season 2, episode 1/.test(words(r)); i++) await flush();
+  has(r, /Next up: season 2, episode 1/);
+  has(r, /Anime One Season 2/, false);
+  press(r, 'Anime One');
+  for (let i = 0; i < 12 && !/Season 2/.test(words(r)); i++) await flush();
+  has(r, /Season 1/); has(r, /Season 2/); has(r, /Play S2 E1/); has(r, /In my list/); has(r, /Part 2\.1/);
+  act(() => r.unmount());
+  await Storage.removeItem('streamsnap.library');
 });
